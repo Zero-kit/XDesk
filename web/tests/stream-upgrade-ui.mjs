@@ -63,6 +63,7 @@ const fixture = await build({
         send(raw) {
           const msg = JSON.parse(raw);
           window.events.push(msg.type);
+          if (msg.type === "relay.request") window.lastRelay = msg.payload;
           if (msg.type === "rtc.hangup") window.lastHangup = msg;
           if (msg.type === "rtc.offer") window.directSession = msg.session_id;
           if (msg.type === "rtc.offer") {
@@ -100,7 +101,11 @@ const fixture = await build({
           return kind === "video" ? {setCodecPreferences: caps => { this.videoCaps = caps; }} : {};
         }
         createDataChannel(label) {
-          const channel = { readyState: "open", send() {} };
+          const channel = { readyState: "open", send(raw) {
+            if (location.search !== "?rtc-444" || typeof raw !== "string") return;
+            const msg = JSON.parse(raw);
+            if (msg.type === "abr.telemetry") (window.feedback ??= []).push([msg.rtt_ms, window.reads]);
+          } };
           if (label === "ctrl-reliable") this.ctrl = channel;
           if (location.search === "?direct") {
             channel.readyState = "connecting";
@@ -116,6 +121,7 @@ const fixture = await build({
             "a=rtpmap:"+(42+i)+" "+c.mimeType.split("/")[1]+"/90000").join("\\r\\n")};
         }
         async setLocalDescription() {
+          window.receiveRTC = packet => this.ctrl.onmessage({data:JSON.stringify(packet)});
           window.failDirect = () => {
             this.connectionState = "failed";
             this.onconnectionstatechange?.();
@@ -132,9 +138,13 @@ const fixture = await build({
         }
         async getStats() {
           if (this.connectionState === "connected") events.push("probe-checked");
+          if (location.search === "?rtc-444") {
+            window.reads = (window.reads ?? 0) + 1;
+            await new Promise(resolve => setTimeout(resolve, 35));
+          }
           return new Map([
             ["transport",{type:"transport",selectedCandidatePairId:"pair"}],
-            ["pair",{localCandidateId:"local",remoteCandidateId:"remote"}],
+            ["pair",{localCandidateId:"local",remoteCandidateId:"remote",currentRoundTripTime:window.reads ? 0.028 : undefined}],
             ["local",{candidateType:"host"}],
             ["remote",{candidateType: location.search === "?turn" ? "relay" : "srflx"}],
           ]);
@@ -152,9 +162,18 @@ const fixture = await build({
         clipToastTimerRef: ref(null), relayCanUpgrade: ref(() => window.canUpgrade),
         retryRef: ref({cancel(){}, reset(){}}),
         setConnStage(){}, setConnError(){}, setAudioHint(){}, setAudioOn(){},
+        pendingCodecProbe: ref(null), relayPreferences: () => ({type:"stream.prefs"}), autoAV1: () => false, codecs: ref({}),
         setStats(){}, resetReportedState(){}, cancelPendingPaste(){}, sendCtrl(){ return true; },
         sendStreamPrefs(){ return true; }, handleControlMessage(){}, onChromaFailure(){return false;},
       };
+      if (location.search === "?relay-stall") {
+        window.holdRelayFrame = true;
+        window.canUpgrade = false;
+        window.relayStall = () => {
+          const watch = shared.watchRef.current = new VideoWatch();
+          watch.start(performance.now() - 6500);
+        };
+      }
       if (location.search === "?stall") {
         shared.transportPrefRef.current = "turn";
         shared.chroma444Ref.current = true;
@@ -190,13 +209,24 @@ const fixture = await build({
       }
       const fixed = location.search.startsWith("?mobile");
       const rtc444 = location.search === "?rtc-444";
+      const autoAV1 = location.search.startsWith("?auto-av1");
+      if (autoAV1) Object.defineProperty(navigator, "mediaCapabilities", {value:{
+        decodingInfo: async ({video}) => ({supported:true, smooth:video.framerate <= 120, powerEfficient:true}),
+      }});
+      if (autoAV1) window.VideoDecoder = class {
+        static async isConfigSupported(config) {
+          await new Promise(resolve => setTimeout(resolve, 12));
+          return {supported:config.hardwareAcceleration === "prefer-hardware"};
+        }
+      };
       const blackout = location.search === "?blackout";
-      createRoot(document.querySelector("#root")).render(location.search === "?unknown" ? <LateMobile /> : blackout || ["?view", "?mobile", "?mobile-auto", "?rtc-444", "?chroma", "?overlay"].includes(location.search) ? (
+      createRoot(document.querySelector("#root")).render(location.search === "?unknown" ? <LateMobile /> : autoAV1 || blackout || ["?view", "?mobile", "?mobile-auto", "?rtc-444", "?chroma", "?overlay"].includes(location.search) ? (
         <Profiler id="stream" onRender={() => window.streamRenders++}>
           <StreamPage mode="web" device={{id:"fixture", name:"Device", os: fixed ? "Android 14" : blackout ? "darwin" : location.search === "?overlay" ? "linux" : "windows"}} initialViewOnly={!blackout && location.search !== "?overlay"}
-            prefs={{...DEFAULT_PREFS, fpsCap:30, videoLimitKbps:1500,
-              transportMode:rtc444 ? "turn" : blackout || location.search === "?mobile-auto" ? "auto" : "ws-relay",
-              chroma:rtc444 || fixed ? "444" : "420", codec:"h264"}} iceServers={[]} onDisconnect={() => {}}
+            prefs={{...DEFAULT_PREFS, fpsCap:autoAV1 ? (location.search.endsWith("-144") ? 144 : 120) : 30,
+              videoLimitKbps:autoAV1 ? 0 : 1500, quality:location.search === "?auto-av1-network" ? "original" : "balanced",
+              transportMode:rtc444 || location.search === "?auto-av1-turn" ? "turn" : blackout || location.search === "?mobile-auto" ? "auto" : "ws-relay",
+              chroma:rtc444 || fixed ? "444" : "420", codec:autoAV1 ? "auto" : "h264"}} iceServers={[]} onDisconnect={() => {}}
             onDevicePrefsChange={change => { window.savedChroma = change.chroma; }} />
         </Profiler>
       ) : <Demo />);
@@ -356,8 +386,61 @@ try {
     } else {
       assert.equal(payload.codec, "h264");
       assert.equal(payload.chroma_444, true);
+      await page.waitForFunction(() => window.feedback?.length);
+      assert.deepEqual(await page.evaluate(() => feedback), [[28, 1]], "send the current RTC reading in its own poll");
+      await page.waitForFunction(() => reads >= 2);
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(() => feedback.length), 1, "never replay a cached RTT");
+      const previous = await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", {value:true, configurable:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+        return reads;
+      });
+      await page.waitForFunction(n => reads > n, previous);
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(() => feedback.length), 1, "resuming does not refresh the same ICE response");
     }
   }
+  for (const transport of ["ws", "turn"]) {
+    await page.goto("http://localhost/?auto-av1-" + transport);
+    await page.addScriptTag({ content: fixture.outputFiles[0].text });
+    await page.waitForFunction(() => window.lastRelay || window.lastOffer);
+    const payload = await page.evaluate(() => window.lastRelay || window.lastOffer);
+    assert.equal(payload.codec, "av1");
+    assert.equal(payload.auto_av1, true);
+    if (transport === "ws") {
+      assert.equal(payload.fps_cap, 120);
+      await page.evaluate(() => receiveControl({type:"stream.metrics",av1_overloaded:true}));
+      assert.equal(await page.evaluate(() => controlPackets.at(-1).codec), "h265");
+      assert.equal(await page.evaluate(() => controlPackets.at(-1).fps_cap), 120);
+      assert.equal(await page.evaluate(() => controlPackets.at(-1).auto_av1), false);
+    } else {
+      await page.waitForFunction(() => events.includes("rtc.offer") && events.includes("probe-checked"));
+      await page.evaluate(() => receiveRTC({type:"stream.metrics",av1_overloaded:true}));
+      await page.waitForFunction(() => offers.length >= 2);
+      assert.deepEqual(await page.evaluate(() => offers), ["av1", "h265"]);
+    }
+  }
+  await page.goto("http://localhost/?auto-av1-144");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => window.lastRelay);
+  assert.equal(await page.evaluate(() => lastRelay.codec), "h265");
+  await page.goto("http://localhost/?auto-av1-network");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => typeof receiveStats === "function");
+  assert.equal(await page.evaluate(() => lastRelay.codec), "h265");
+  const codecs = await page.evaluate(() => {
+    const sample = (codec, rttMs, decodeBacklog = false) => {
+      receiveStats({codec, rttMs, rttFresh:true, decodeBacklog, fps:115, videoKbps:10000});
+      return controlPackets.findLast(p => p.type === "stream.prefs").codec;
+    };
+    return [10, 120, 125, 110].map(ms => sample("H.265", ms))
+      .concat([10, 10, 10].map(ms => sample("AV1", ms, true)));
+  });
+  assert.deepEqual(codecs, ["h265","h265","h265","av1","av1","av1","h265"]);
+  console.log("Verified 120 FPS automatic AV1, 144 FPS capability rejection, congestion and overload recovery.");
   await page.goto("http://localhost/?unknown");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.waitForFunction(() => events.includes("relay.request"));
@@ -460,6 +543,12 @@ try {
   await page.getByText(/4:4:4 playback failed/).waitFor();
   assert.equal(await page.evaluate(() => savedChroma), "420");
   console.log("Verified mobile direct offers and 4:4:4 confirmation, stale state and downgrade.");
+  await page.goto("http://localhost/?relay-stall");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => events.includes("relay.request"));
+  await page.evaluate(() => relayStall());
+  await page.waitForFunction(() => events.includes("rtc.offer"));
+  assert.equal(await page.evaluate(() => events.filter(e => e === "relay.request").length), 1);
   await page.goto("http://localhost/?stall");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.locator('[data-mode="p2p"][data-state="connected"]').waitFor();
@@ -517,15 +606,21 @@ try {
   await page.goto("http://localhost/?av1-retry");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.locator('[data-mode="p2p"][data-state="connected"]').waitFor();
-  assert.deepEqual(await page.evaluate(() => offers), ["av1", "h264"]);
+  assert.deepEqual(await page.evaluate(() => offers), ["av1", "h265"]);
   assert.ok(await page.evaluate(() => !events.includes("relay-closed")));
-  console.log("Re-offered H.264 once after AV1 encoder failure, keeping the original relay active.");
+  console.log("Re-offered H.265 once after AV1 encoder failure, keeping the original relay active.");
   await page.goto("http://localhost/?view");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.waitForFunction(() => controlPackets.some(packet => packet.type === "stream.prefs"));
   assert.deepEqual(await page.evaluate(() => controlPackets.filter(packet => packet.type === "stream.prefs").map(p => p.remote_cursor)), [false]);
   const prefs = await page.evaluate(() => controlPackets.find(packet => packet.type === "stream.prefs"));
   assert.equal(prefs.video_limit_kbps, 1500);
+  const startup = await page.evaluate(() => lastRelay);
+  assert.equal(startup.type, "stream.prefs");
+  assert.equal(startup.bitrate_kbps, 1500);
+  assert.equal(startup.fps_cap, prefs.fps_cap);
+  assert.equal(startup.remote_cursor, false);
+  assert.equal(startup.clipboard_mode, undefined);
   assert.ok(prefs.bitrate_kbps > 0 && prefs.bitrate_kbps <= 1500);
   assert.equal(prefs.fps_cap, 30);
   assert.equal(prefs.clipboard_mode, "off");

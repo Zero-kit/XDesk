@@ -110,12 +110,9 @@ func withInputDesktop(fn func()) {
 	fn()
 }
 
-// activeInputDesktopName returns the active input desktop name (e.g. "Default" or "Winlogon")
-// when running as a Windows SYSTEM service worker.
+// Both interactive hosts and service workers must identify the input desktop
+// before overlapping captures. Only a worker explicitly attaches a child to it.
 func activeInputDesktopName() string {
-	if !serviceWorkerMode.Load() {
-		return ""
-	}
 	const maximumAllowed = 0x02000000
 	const desktopAllAccess = 0x01FF
 	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, maximumAllowed)
@@ -405,15 +402,55 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 		return err
 	}
 	cmd := windows.ComposeCommandLine(append([]string{exePath}, args...))
-	return applyWindowsServiceCommand(existing, old.BinaryPathName, cmd)
+	return applyWindowsServiceCommand(existing, old.BinaryPathName, cmd, false)
 }
 
-func applyWindowsServiceCommand(existing *mgr.Service, oldCommand, cmd string) error {
+func SyncWindowsService(exePath string, binding ServiceBinding) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(WindowsServiceName)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	old, err := s.Config()
+	if err != nil {
+		return err
+	}
+	argv, err := windows.DecomposeCommandLine(old.BinaryPathName)
+	if err != nil || len(argv) < 2 || !strings.EqualFold(argv[0], exePath) {
+		return errServiceBinding
+	}
+	next, err := binding.syncArgs(argv[1:])
+	if err != nil || next == nil {
+		return err
+	}
+	scope := serviceAccountIdentityPath(binding.Server, binding.Token, binding.SettingsPath)
+	if readServiceDeviceID(scope, "") != binding.DeviceID {
+		return errServiceBinding
+	}
+	cmd := windows.ComposeCommandLine(append([]string{exePath}, next...))
+	return applyWindowsServiceCommand(s, old.BinaryPathName, cmd, true)
+}
+
+func applyWindowsServiceCommand(existing *mgr.Service, oldCommand, cmd string, syncOnly bool) error {
+	if syncOnly {
+		latest, err := existing.Config()
+		if err != nil || latest.BinaryPathName != oldCommand || latest.StartType == mgr.StartDisabled {
+			return errServiceBinding
+		}
+	}
 	st, err := existing.Query()
 	if err != nil {
 		return err
 	}
 	running := st.State == svc.Running
+	if syncOnly && !running {
+		return errServiceBinding
+	}
 	if running {
 		if _, err = existing.Control(svc.Stop); err != nil {
 			return err
@@ -486,6 +523,24 @@ func quoteWinArg(s string) string {
 }
 
 func readServiceDeviceID(path, previous string) string {
+	return readServiceSetting(path, previous, decodeServiceDeviceID)
+}
+
+// The SCM command already contains the installing user's settings path.
+// Read only the encoder enum, as that user, once per new capture. Changing
+// the preference never restarts SCM or mutates a running capture.
+func captureEncoderPreference(path string) string {
+	preference := os.Getenv("XDESK_ENCODER")
+	if serviceWorkerMode.Load() && filepath.IsAbs(path) {
+		_ = withSessionDescriptorUser(func() error {
+			preference = readServiceSetting(path, preference, decodeServiceEncoder)
+			return nil
+		})
+	}
+	return preference
+}
+
+func readServiceSetting(path, previous string, decode func(io.Reader, string) string) string {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return previous
@@ -505,7 +560,7 @@ func readServiceDeviceID(path, previous string) string {
 		info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		return previous
 	}
-	return decodeServiceDeviceID(file, previous)
+	return decode(file, previous)
 }
 
 func spawnWorkerInSession(sessionID uint32, exePath string, workerArgs []string) (windows.Handle, error) {

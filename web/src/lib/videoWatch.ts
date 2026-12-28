@@ -15,6 +15,8 @@ export class VideoWatch {
     this.stage = 0;
   }
 
+  get awaitingFirstFrame() { return !this.shown; }
+
   get waitingForFrame() { return this.pending; }
 
   packet(now: number) {

@@ -1,3 +1,4 @@
+import { RelayDelay } from "./routeTelemetry";
 import { RelaySender } from "./wsRelaySender";
 import { type MessageKey, tr } from "../i18n/index.ts";
 import { fetchWSTicket } from "./api";
@@ -11,6 +12,8 @@ interface WSRelayStats {
   audioKbps: number;
   codec: string;
   rttMs: number | null;
+  rttFresh: boolean;
+  decodeBacklog: boolean;
 }
 
 interface WSRelayPlayerOptions {
@@ -18,7 +21,8 @@ interface WSRelayPlayerOptions {
   canvas: HTMLCanvasElement | null;
   replaceCanvas: () => HTMLCanvasElement | null;
   fixedProfile: boolean;
-  onRelayCodecFailure: () => void;
+  allowSoftwareAV1: boolean;
+  onRelayCodecFailure: (codec: string) => void;
   onChromaFailure: () => void;
   audioEnabled: boolean;
   onOpen?: () => void;
@@ -41,7 +45,7 @@ export class WSRelayPlayer {
   private handshakeTimer: number | null = null;
   private videoWorker: Worker | null = null;
   private video?: RelayVideo;
-  private requestedAvc = false;
+  private failedCodec = "";
   private firstFrameFired = false;
   private forced2D = false;
   private closed = false;
@@ -56,8 +60,9 @@ export class WSRelayPlayer {
   private audioBytes = 0;
   private statsTimer: number | null = null;
   private pingTimer: number | null = null;
-  private lastRttMs: number | null = null;
-  private lastPongAt = 0;
+  readonly delay = new RelayDelay();
+  private lastPingAck = -1;
+  private decodeBacklog = false;
   private activeCodecLabel = "";
 
   constructor(private opts: WSRelayPlayerOptions) {
@@ -91,7 +96,7 @@ export class WSRelayPlayer {
           // Worker loading failures do not imply WebGL is unavailable.
           this.onVideoEvent("unsupported");
         };
-        worker.postMessage(offscreen, [offscreen]);
+        worker.postMessage({ canvas: offscreen, allowSoftwareAV1: this.opts.allowSoftwareAV1 }, [offscreen]);
         this.videoWorker = worker;
         return;
       } catch {
@@ -106,7 +111,7 @@ export class WSRelayPlayer {
     this.forced2D = force2D;
     if (canvas) {
       try {
-        this.video = new RelayVideo(canvas, this.onVideoEvent, force2D);
+        this.video = new RelayVideo(canvas, this.onVideoEvent, force2D, this.opts.allowSoftwareAV1);
         return;
       } catch { /* Report failure after the player has been registered. */ }
     }
@@ -116,26 +121,31 @@ export class WSRelayPlayer {
   private onVideoEvent = (event: VideoEvent) => {
     if (this.closed) return;
     if (event === "presented") {
+      this.failedCodec = "";
       this.frameCount++;
       this.opts.onFrame?.();
       if (!this.firstFrameFired) {
         this.firstFrameFired = true;
         this.opts.onFirstFrame?.();
       }
+    } else if (event === "av1.backlog") {
+      this.decodeBacklog = true;
     } else if (event === "keyframe.req") {
       this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
     } else if (event === "chroma.failed" && !this.opts.fixedProfile) {
       this.opts.onChromaFailure();
-    } else if (event === "codec.failed" || event === "chroma.failed") {
+    } else if (event === "codec.failed" || event === "av1.failed" || event === "chroma.failed") {
       // Mobile shares use one encoder for all viewers. A per-viewer
       // preference cannot change the format of an existing share.
       if (this.opts.fixedProfile) {
         this.close();
         this.opts.onError?.(tr("fixedShareUnsupported"));
-      } else if (!this.requestedAvc) {
-        this.requestedAvc = true;
-        this.opts.onRelayCodecFailure();
-        this.sendCtrl(JSON.stringify({ type: "stream.prefs", ws_hevc: false, codec: "h264" }));
+      } else {
+        // A worker may report a failure after a newer packet has arrived.
+        const codec = event === "av1.failed" ? "AV1" : "H.265";
+        if (this.failedCodec === codec) return;
+        this.failedCodec = codec;
+        this.opts.onRelayCodecFailure(codec);
       }
     } else if (this.videoWorker || (event === "render.failed" && !this.forced2D)) {
       // A canvas cannot change context types. Skip the failing WebGL path
@@ -268,10 +278,11 @@ export class WSRelayPlayer {
         try {
           const parsed = JSON.parse(text) as { type?: string; ts?: number };
           if (parsed.type === "relay.pong" && typeof parsed.ts === "number") {
-            const rtt = Math.round(performance.now() - parsed.ts);
-            if (rtt >= 0 && rtt < 60000) {
-              this.lastRttMs = rtt;
-              this.lastPongAt = performance.now();
+            const now = performance.now();
+            const rtt = Math.round(now - parsed.ts);
+            if (rtt >= 0 && rtt < 60000 && parsed.ts > this.lastPingAck) {
+              this.lastPingAck = parsed.ts;
+              this.delay.record(rtt, now);
             }
             return;
           }
@@ -304,6 +315,7 @@ export class WSRelayPlayer {
       window.clearInterval(this.pingTimer);
     }
     let lastTs = performance.now();
+    let sampledAck = -1;
     this.statsTimer = window.setInterval(() => {
       const now = performance.now();
       const dt = Math.max(0.1, (now - lastTs) / 1000);
@@ -319,9 +331,13 @@ export class WSRelayPlayer {
         videoKbps,
         audioKbps,
         codec: this.activeCodecLabel,
+        decodeBacklog: this.decodeBacklog,
+        rttFresh: this.lastPingAck !== sampledAck,
         // Pings run every two seconds. Discard stale RTT after three intervals.
-        rttMs: now - this.lastPongAt < 6000 ? this.lastRttMs : null,
+        rttMs: this.delay.recent(now),
       });
+      sampledAck = this.lastPingAck;
+      this.decodeBacklog = false;
     }, 1000);
     this.sendCtrl(JSON.stringify({ type: "relay.ping", ts: performance.now() }));
     this.pingTimer = window.setInterval(() => {

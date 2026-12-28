@@ -50,6 +50,13 @@ func (s *Session) fallbackToWebRTC(a *attempt) {
 		if s.ctx.Err() != nil || s.connected.Load() || s.getMode() == "quic" {
 			return
 		}
+		if s.probeHDR10 && !s.hdr10Rejected.Load() {
+			// WebRTC is SDR-only. Avoid a second capture and a range
+			// downgrade while an HDR relay is delivering video.
+			log.Printf("[transport] session=%s retaining HDR10 relay after QUIC probe", a.id)
+			s.cancel()
+			return
+		}
 		// QUIC and WS do not need ICE or a PeerConnection. A broken TURN
 		// configuration must not prevent connecting via the signaling server.
 		servers := s.fetchICEServers()
@@ -312,8 +319,21 @@ func (s *Session) startWSRelay(a *attempt) {
 	defer writer.stop()
 	defer conn.Close()
 
+	// Start capture with the requested codec and dynamic range. The normal
+	// control packet still synchronizes changes made during the handshake.
+	var initial json.RawMessage
+	initiallyHidden := s.hidden.Load()
+	if !s.fixedShare.Load() {
+		s.prefsMu.Lock()
+		q, fps := s.quality, s.fpsCap
+		s.prefsMu.Unlock()
+		fields := s.videoPreferences(q, fps, s.preferredCodec(), "ws-relay")
+		fields["hidden"] = initiallyHidden
+		initial, _ = json.Marshal(fields)
+	}
 	s.sendSignaling(signalingMsg{
 		Type:      "relay.request",
+		Payload:   initial,
 		To:        s.cfg.DeviceID,
 		SessionID: a.id,
 	})
@@ -345,7 +365,16 @@ func (s *Session) startWSRelay(a *attempt) {
 			// The first preference packet can precede the host joining the relay.
 			if !relayReady {
 				relayReady = true
+				if initiallyHidden && !s.hidden.Load() {
+					// A restore sent before the host joined may have been lost.
+					s.sendVisibility()
+				}
 				s.sendCurrentPrefs()
+				// Establish a baseline with video flowing before the first
+				// automatic probe. The relay writer queues this without a wait.
+				if pref := s.preferredTransport(); s.handover != nil && (pref == "auto" || pref == "") {
+					s.pingTransport()
+				}
 			}
 			s.modeMu.Lock()
 			s.activeCodec = codec

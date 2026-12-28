@@ -152,6 +152,11 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: server/go.sum
 
+      - name: Check Windows HDR10 negotiation and D3D11 pixel output
+        if: matrix.target == 'windows'
+        working-directory: server
+        run: go test -count=1 -run 'Test(WinHDR10|HDR10|DXGIOutputLayout|ActiveHDR10Output)' ./internal/viewer ./internal/winvideo
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2

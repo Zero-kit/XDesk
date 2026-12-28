@@ -22,6 +22,8 @@ interface StreamControlPacket extends ControlMessages {
   can_send_cad?: boolean;
   paste_id?: string;
   requested_chroma_444?: boolean;
+  av1_fallback?: boolean;
+  av1_overloaded?: boolean;
   remote_cursor_unavailable?: boolean;
   cursor_overlay?: boolean;
   visible?: boolean;
@@ -75,6 +77,7 @@ export interface StreamRates {
   send?: number;
   videoSendKbps?: number;
   audioFailed?: boolean;
+  av1Overloaded?: boolean;
 }
 
 interface StreamControlContext {
@@ -114,6 +117,7 @@ interface StreamControlContext {
   applyPointerLock: (shouldLock: boolean, x?: unknown, y?: unknown) => Promise<void>;
   setCanSendCAD: (allowed: boolean) => void;
   onRemoteCursorUnavailable: () => void;
+  onAV1Fallback: () => void;
   onChromaState: (requested: boolean, actual: boolean) => void;
   onPasteAck: (id: string, ok: boolean) => void;
   onGamepadRumble: (index: number, large: number, small: number) => void;
@@ -138,10 +142,14 @@ export async function dispatchControlMessage(
     if (pkt.type === "privacy.state" && typeof pkt.enabled === "boolean" && typeof pkt.complete === "boolean") {
       ctx.onPrivacyState(pkt.enabled, pkt.complete, pkt.id);
     } else if (pkt.type === "stream.metrics") {
-      ctx.reportRates({ capture: pkt.capture_fps, send: pkt.send_fps, videoSendKbps: pkt.video_send_kbps, audioFailed: pkt.audio_failed });
+      ctx.reportRates({
+        capture: pkt.capture_fps, send: pkt.send_fps, videoSendKbps: pkt.video_send_kbps,
+        audioFailed: pkt.audio_failed, av1Overloaded: pkt.av1_overloaded === true,
+      });
     } else if (pkt.type === "stream.state") {
       ctx.setCanSendCAD(pkt.can_send_cad === true);
       if (pkt.pipeline && !pkt.error) {
+        if (pkt.av1_fallback === true) ctx.onAV1Fallback();
         ctx.onCursorOverlay(pkt.cursor_overlay === true && !pkt.remote_cursor_unavailable && !ctx.viewOnlyRef.current);
         if (pkt.remote_cursor_unavailable === true) ctx.onRemoteCursorUnavailable();
       }

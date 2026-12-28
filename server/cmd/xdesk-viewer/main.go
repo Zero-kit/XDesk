@@ -9,10 +9,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
@@ -25,6 +27,36 @@ func nativeCodecPreference(preference string, av1 bool) string {
 		return "auto"
 	}
 	return preference
+}
+
+// The device list is only a hint. The renderer rechecks actual dimensions
+// on the decoder device before accepting automatic hardware AV1.
+func nativeDisplayHints(resolution, refreshRate string) (width, height, refresh int) {
+	size := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(resolution)), "×", "x")
+	w, h, _ := strings.Cut(size, "x")
+	width, _ = strconv.Atoi(strings.TrimSpace(w))
+	height, _ = strconv.Atoi(strings.TrimSpace(h))
+	if width <= 0 || height <= 0 || width > 16384 || height > 16384 {
+		width, height = 1920, 1080
+	}
+	refresh, _ = strconv.Atoi(strings.TrimSpace(refreshRate))
+	if refresh <= 1 || refresh > 1000 {
+		refresh = 0
+	}
+	return
+}
+
+// A slow driver must not hold up the default session. A late result can
+// still be used after the first picture, without opening a second decoder.
+func startAutomaticAV1Probe(probe func() bool, budget time.Duration) (bool, func() bool) {
+	result := make(chan bool, 1)
+	go func() { result <- probe() }()
+	select {
+	case available := <-result:
+		return available, nil
+	case <-time.After(budget):
+		return false, func() bool { return <-result }
+	}
 }
 
 func main() {
@@ -57,12 +89,25 @@ func main() {
 	var hdr10Active atomic.Bool
 	preference := strings.ToLower(strings.TrimSpace(os.Getenv("XDESK_CODEC")))
 	deviceOS := strings.ToLower(strings.TrimSpace(os.Getenv("XDESK_DEVICE_OS")))
-	// Desktop hosts only start AV1 on request. A mobile screen share
-	// uses a fixed encoder, so automatic mode must probe there too.
-	av1 := (preference == "av1" || viewer.IsMobileShare(deviceOS)) && viewer.NativeAV1Supported()
-	hdr10 := os.Getenv("XDESK_HDR10") == "1" && viewer.NativeHDR10Supported()
+	wantHDR10 := os.Getenv("XDESK_HDR10") == "1"
+	hdr10 := wantHDR10 && viewer.NativeHDR10Supported()
+	width, height, refresh := nativeDisplayHints(os.Getenv("XDESK_DEVICE_RESOLUTION"), os.Getenv("XDESK_DEVICE_REFRESH"))
+	chroma444 := os.Getenv("XDESK_CHROMA_444") == "1"
+	auto := !hdr10 && (preference == "" || preference == "auto")
+	av1 := false
+	var probeLater func() bool
+	switch {
+	case preference == "av1" || viewer.IsMobileShare(deviceOS):
+		av1 = viewer.NativeAV1Supported(false, width, height)
+	case auto:
+		probeLater = func() bool { return viewer.NativeAV1Supported(true, width, height) }
+		if !chroma444 && viewer.AutoAV1Candidate(deviceOS, *quality, *videoLimit) {
+			av1, probeLater = startAutomaticAV1Probe(probeLater, 40*time.Millisecond)
+		}
+	}
 
-	sess := viewer.NewSession(viewer.Config{
+	var sess *viewer.Session
+	sess = viewer.NewSession(viewer.Config{
 		WaitForPresentation: true,
 		NativeFileClipboard: true,
 		ParallelDirect:      true,
@@ -71,11 +116,15 @@ func main() {
 		AudioEnabled:        os.Getenv("XDESK_AUDIO") == "1",
 		ClipboardMode:       os.Getenv("XDESK_CLIPBOARD_MODE"),
 		DeviceOS:            deviceOS,
+		DeviceRefresh:       refresh,
 		ABREnabled:          os.Getenv("XDESK_ABR") == "1",
 		CmdCtrlSwap:         os.Getenv("XDESK_CMD_CTRL_SWAP") == "1",
-		Chroma444:           os.Getenv("XDESK_CHROMA_444") == "1",
+		Chroma444:           chroma444,
 		Codec:               nativeCodecPreference(preference, av1),
 		AV1:                 av1,
+		ProbeAV1:            probeLater,
+		AV1Unavailable:      preference == "av1" && !av1,
+		HDR10Unavailable:    wantHDR10 && !hdr10,
 		HDR10:               hdr10,
 		SmartMouseMode:      os.Getenv("XDESK_SMART_MOUSE"),
 		TransportMode:       os.Getenv("XDESK_TRANSPORT"),
@@ -92,8 +141,18 @@ func main() {
 		OnClipboardImage:          viewer.SetNativeClipboardImage,
 		OnStreamState:             viewer.SetNativeStreamState,
 		OnRemoteCursorUnavailable: viewer.RestoreNativePointer,
-		OnDisplays:                viewer.SetNativeDisplays,
-		OnHDR10:                   hdr10Active.Store,
+		OnDisplays: func(tabs []viewer.DisplayTab) {
+			// The active desktop may have a different refresh rate from
+			// the primary display advertised when the viewer was launched.
+			for _, tab := range tabs {
+				if tab.Active {
+					sess.SetAV1Display(0, tab.RefreshRate)
+					break
+				}
+			}
+			viewer.SetNativeDisplays(tabs)
+		},
+		OnHDR10: hdr10Active.Store,
 		OnVideoFrame: func(data []byte, codec string) {
 			viewer.EnqueueNativeFrame(data, codec, hdr10Active.Load())
 		},

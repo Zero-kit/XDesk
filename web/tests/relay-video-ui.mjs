@@ -14,7 +14,7 @@ const fixture = await build({
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), contents: `
     import { WSRelayPlayer } from "./src/lib/wsRelayPlayer";
-    window.newPlayer = function(fixedProfile = false) {
+    window.newPlayer = function(fixedProfile = false, allowSoftwareAV1 = false) {
       const player = new WSRelayPlayer({
         canvas: document.querySelector("canvas"), audioEnabled: false, sessionId: "test",
         replaceCanvas() {
@@ -23,7 +23,7 @@ const fixture = await build({
           replacements++;
           return fresh;
         },
-        fixedProfile, onRelayCodecFailure() { window.fallbacks++; },
+        fixedProfile, allowSoftwareAV1, onRelayCodecFailure() { window.fallbacks++; },
         onChromaFailure() { window.chromaFallbacks++; },
         onFrame() { painted++; },
         onFirstFrame() { first++; },
@@ -85,14 +85,15 @@ try {
     codec: "av01.0.08M.08", hardwareAcceleration: "no-preference", optimizeForLatency: true,
   })).supported);
   for (let iteration = 1; iteration <= 3; iteration++) {
-    await page.evaluate(disableWorker => {
+    const av1 = iteration === 2 && hasAV1;
+    await page.evaluate(({disableWorker, av1}) => {
       window.player?.close();
       if (disableWorker) window.Worker = undefined;
       window.socket = null;
-      window.player = newPlayer();
-    }, iteration === 3);
+      // This fixture deliberately selects AV1 even on CPU-only CI.
+      window.player = newPlayer(false, av1);
+    }, {disableWorker: iteration === 3, av1});
     await page.waitForFunction(() => window.socket || errors.length, null, { timeout: 3000 });
-    const av1 = iteration === 2 && hasAV1;
     const detached = await sendFrame(av1);
     assert.equal(detached, iteration !== 3);
     await page.waitForFunction(n => first === n || errors.length, iteration, { timeout: 5000 });

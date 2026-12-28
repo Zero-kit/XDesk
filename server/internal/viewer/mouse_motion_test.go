@@ -92,6 +92,38 @@ func TestMouseMotionMicrobatch(t *testing.T) {
 	}
 }
 
+func TestPointerBudgetTracksDirectRefreshRate(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	for _, tc := range []struct {
+		mode string
+		fps  int
+		want time.Duration
+	}{
+		{"ws-relay", 120, 8 * time.Millisecond},
+		{"quic", 120, 4 * time.Millisecond},
+		{"quic", 60, 8 * time.Millisecond},
+		{"quic", 90, 4 * time.Millisecond},
+		{"ws-relay", 120, 8 * time.Millisecond},
+	} {
+		s.transportMode = tc.mode
+		s.applyStreamPrefs("original", tc.fps, false)
+		s.mouse.reset()
+		now := time.Now()
+		s.SendMouseAbs(.2, .4)
+		if p, _ := s.mouse.take(now); len(p) == 0 {
+			t.Fatal("first movement was delayed")
+		}
+		s.SendMouseAbs(.3, .7)
+		if p, delay := s.mouse.take(now); len(p) != 0 || delay != tc.want {
+			t.Fatalf("%s %d Hz: unexpected delay %v", tc.mode, tc.fps, delay)
+		}
+		s.SendMouseAbs(.7, .8)
+		if p, _ := s.mouse.take(now.Add(tc.want)); len(p) != 9 || [9]byte(p) != stream.EncodeMouseAbs(.7, .8, s.mouse.pointerSeq) {
+			t.Fatal("batch did not carry the latest position")
+		}
+	}
+}
+
 func TestMouseMotionDiscardsStaleBatches(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{})
 	now := time.Now()
@@ -116,6 +148,75 @@ func TestMouseMotionDiscardsStaleBatches(t *testing.T) {
 	s.SetViewOnly(false)
 	if p, _ := s.mouse.take(now.Add(time.Second)); len(p) != 0 {
 		t.Fatalf("pending input survived view-only: %x", p)
+	}
+}
+
+func TestPointerBudgetRespectsAppliedCaptureAndSelectedICE(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	s.transportMode = "quic"
+	s.handleControlText([]byte(`{"type":"stream.state","fps_cap":120}`))
+	if !s.mouse.fastAbs {
+		t.Fatal("automatic 120 Hz direct stream retained slow batching")
+	}
+	s.handleControlText([]byte(`{"type":"stream.state","fps_cap":60}`))
+	s.applyStreamPrefs("balanced", 120, false)
+	if s.mouse.fastAbs {
+		t.Fatal("unconfirmed 120 FPS request increased pointer traffic")
+	}
+	s.transportMode = "p2p"
+	s.handleControlText([]byte(`{"type":"stream.state","fps_cap":120}`))
+	if s.mouse.fastAbs {
+		t.Fatal("unverified ICE route enabled high polling")
+	}
+	s.directICE = true
+	s.configureMouse()
+	if !s.mouse.fastAbs {
+		t.Fatal("verified direct ICE stream retained slow batching")
+	}
+	s.SetAV1Display(0, 60)
+	if s.mouse.fastAbs {
+		t.Fatal("display refresh reduction ignored")
+	}
+	s.SetAV1Display(0, 120)
+	s.resetAttempt()
+	if s.mouse.fastAbs || s.directICE || s.hostFPS != 0 {
+		t.Fatal("fast polling leaked across reconnect")
+	}
+}
+
+func TestMouseWheelOrdersPendingPositionAndModifiers(t *testing.T) {
+	active := NewSession(Config{}, Callbacks{})
+	root := NewSession(Config{ParallelDirect: true}, Callbacks{})
+	root.handover.active.Store(active)
+	conn := stallRelay(t, active)
+	root.SendMouseAbs(.12, .34)
+	root.SendMouseAbs(.56, .78)
+	active.mouse.next = time.Now().Add(time.Hour)
+	root.SendMouseWheelXY(20, -60)
+	root.SendKey(0x11, true)
+	root.SendMouseWheel(120)
+	root.SendKey(0x11, false)
+	root.SendMouseRel(12, -4)
+	root.SendMouseWheel(-120)
+	close(conn.resume)
+	active.relayWS.stop()
+	awaitRelaySignal(t, active.relayWS.done)
+	if len(conn.packets) != 6 {
+		t.Fatalf("unexpected packet count: %d", len(conn.packets))
+	}
+	for i, p := range conn.packets {
+		if (p[0] == 3) != (i < 5) {
+			t.Fatalf("wrong control channel for packet %d: %x", i, p)
+		}
+	}
+	if [stream.MouseAbsSize]byte(conn.packets[0][1:]) != stream.EncodeMouseAbs(.56, .78, 2) ||
+		[5]byte(conn.packets[1][1:]) != stream.EncodeMouseWheel(20, -60) ||
+		[5]byte(conn.packets[3][1:]) != stream.EncodeMouseWheel(0, 120) ||
+		[5]byte(conn.packets[5][1:]) != stream.EncodeMouseWheel(0, -120) {
+		t.Fatalf("unexpected wheel order: %x", conn.packets)
+	}
+	if p, _ := active.mouse.take(time.Now()); len(p) != 5 || [5]byte(p) != stream.EncodeMouseRel(12, -4) {
+		t.Fatal("scroll consumed pending relative aim")
 	}
 }
 

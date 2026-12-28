@@ -34,7 +34,8 @@
         [layer insertSublayer:vLayer atIndex:0];
         _videoLayer = vLayer;
 
-        _decodeQueue = dispatch_queue_create("io.xdesk.viewer.decode", DISPATCH_QUEUE_SERIAL);
+        _decodeQueue = dispatch_queue_create("io.xdesk.viewer.decode",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         _remoteCursor = [NSCursor arrowCursor];
         _localKeys = [NSMutableIndexSet indexSet];
         _awaitingIDR = YES;

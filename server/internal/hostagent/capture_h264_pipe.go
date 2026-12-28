@@ -111,7 +111,11 @@ func streamVideoProcess(ctx context.Context, bin string, args []string, read fun
 	defer stopClose()
 	// Only bound startup. Once the first frame is available, a static
 	// desktop may stay quiet indefinitely.
-	timeout := time.AfterFunc(5*time.Second, cancel)
+	wait := 5 * time.Second
+	if ctrl := controls(ctx); ctrl.autoAV1 && ctrl.av1 && len(args) >= 2 && args[len(args)-2] == "ivf" {
+		wait = autoAV1StartTimeout
+	}
+	timeout := time.AfterFunc(wait, cancel)
 	r := bufio.NewReaderSize(stdout, 64<<10)
 	frame, err := read(r)
 	timedOut := !timeout.Stop()

@@ -118,13 +118,18 @@ func TestGPUSharingAndIsolation(t *testing.T) {
 		return &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 1), states: make(chan captureState, 1)}
 	}
 	run := func(ctx context.Context, _ SampleWriter, _, _ int) error { <-ctx.Done(); return ctx.Err() }
-	key := gpuProfile{1, 60, 5000, false, false}
+	key := gpuProfile{display: 1, fps: 60, kbps: 5000}
 	a, b := makeSub(), makeSub()
 	g := pool.join(key, a, run)
 	if pool.join(key, b, run) != g {
 		t.Fatal("capture not shared")
 	}
-	for _, other := range []gpuProfile{{2, 60, 5000, false, false}, {1, 30, 5000, false, false}, {1, 60, 8000, false, false}, {1, 60, 5000, true, false}, {1, 60, 5000, true, true}} {
+	for _, other := range []gpuProfile{
+		{display: 2, fps: 60, kbps: 5000}, {display: 1, fps: 30, kbps: 5000},
+		{display: 1, fps: 60, kbps: 8000}, {display: 1, fps: 60, kbps: 5000, hevc: true},
+		{display: 1, fps: 60, kbps: 5000, hevc: true, hdr10: true},
+		{display: 1, fps: 60, kbps: 5000, encoder: "nvenc"},
+	} {
 		c := makeSub()
 		separate := pool.join(other, c, run)
 		if separate == g {

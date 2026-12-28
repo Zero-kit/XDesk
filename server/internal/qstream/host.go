@@ -33,6 +33,7 @@ type HostConn struct {
 	videoSent        atomic.Uint64
 	videoBytesSent   atomic.Uint64
 	slowWriteStreak  int
+	lastSlowWrite    time.Time
 	lastEarlyCongest time.Time
 	lastHealthyTick  time.Time
 
@@ -187,12 +188,12 @@ func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 }
 
 func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) error {
-	return hc.WriteTrackedVideo(annexB, codec, isIDR, nil)
+	return hc.WriteTrackedVideo(annexB, codec, isIDR, 0, nil)
 }
 
 // WriteTrackedVideo acknowledges only a fully written keyframe, including
 // when transient deadlines are intentionally hidden from the encoder.
-func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, first *atomic.Bool) error {
+func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, framePeriod time.Duration, first *atomic.Bool) error {
 	if len(annexB) > MaxVideoFrameSize {
 		return fmt.Errorf("video frame exceeds %d bytes", MaxVideoFrameSize)
 	}
@@ -261,27 +262,7 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fir
 		}
 		hc.endWaitLocked(time.Now(), true)
 	}
-	// Proactive congestion early-warning: if 3 consecutive non-IDR frames stall >20ms
-	// in QUIC flow control, step down ABR without forcing an IDR storm.
-	// Conversely, when writes stay fast (<10ms) with no recent congestion, notify ABR to recover.
-	var earlyCB func(bool)
-	var healthyCB func()
-	writeDur := time.Since(writeStart)
-	now := time.Now()
-	if !isIDR && writeDur > 20*time.Millisecond {
-		hc.slowWriteStreak++
-		if hc.slowWriteStreak >= 3 && now.Sub(hc.lastEarlyCongest) >= 1500*time.Millisecond {
-			hc.slowWriteStreak = 0
-			hc.lastEarlyCongest = now
-			earlyCB = hc.onCongestion
-		}
-	} else {
-		hc.slowWriteStreak = 0
-		if writeDur < 10*time.Millisecond && now.Sub(hc.lastEarlyCongest) >= 3*time.Second && now.Sub(hc.lastHealthyTick) >= 3*time.Second {
-			hc.lastHealthyTick = now
-			healthyCB = hc.onHealthy
-		}
-	}
+	earlyCB, healthyCB := hc.videoFeedbackLocked(isIDR, framePeriod, writeStart, time.Now())
 	hc.streamMu.Unlock()
 	if earlyCB != nil {
 		go earlyCB(false)
@@ -289,6 +270,37 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fir
 		go healthyCB()
 	}
 	return nil
+}
+
+// A 9 ms write can fall behind at 120 Hz even though it looks fast at 30 Hz.
+// Capture reports the nominal frame period, including on a mostly idle desktop.
+// Require back-to-back overruns so isolated updates cannot build a streak.
+func (hc *HostConn) videoFeedbackLocked(isIDR bool, framePeriod time.Duration, start, now time.Time) (func(bool), func()) {
+	budget := 20 * time.Millisecond
+	if framePeriod >= time.Second/144 && framePeriod <= time.Second {
+		budget = framePeriod
+	}
+	elapsed := now.Sub(start)
+	if !isIDR && elapsed > budget {
+		if hc.slowWriteStreak > 0 && start.Sub(hc.lastSlowWrite) >= budget/2 {
+			hc.slowWriteStreak = 0
+		}
+		hc.lastSlowWrite = now
+		hc.slowWriteStreak++
+		if hc.slowWriteStreak >= 3 && now.Sub(hc.lastEarlyCongest) >= 1500*time.Millisecond {
+			hc.slowWriteStreak = 0
+			hc.lastEarlyCongest = now
+			return hc.onCongestion, nil
+		}
+		return nil, nil
+	}
+	hc.slowWriteStreak = 0
+	if elapsed < min(10*time.Millisecond, budget/2) &&
+		now.Sub(hc.lastEarlyCongest) >= 3*time.Second && now.Sub(hc.lastHealthyTick) >= 3*time.Second {
+		hc.lastHealthyTick = now
+		return nil, hc.onHealthy
+	}
+	return nil, nil
 }
 
 func (hc *HostConn) SendCtrl(payload []byte) bool {

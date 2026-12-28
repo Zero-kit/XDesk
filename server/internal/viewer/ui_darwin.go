@@ -96,7 +96,7 @@ func xdeskViewerInputFocus(focused C.int) {
 	if s != nil {
 		s.gamepadBlurred.Store(focused == 0)
 		if focused == 0 {
-			s.ResetInput()
+			s.resetInputAsync()
 		}
 	}
 }
@@ -282,24 +282,26 @@ func xdeskViewerHidden(hidden C.int) {
 // recovery still starts a new generation, so an old image cannot acknowledge
 // a new presentation or trigger recovery on the replacement transport.
 type macFrameRoute struct {
-	id      C.uint64_t
-	source  *Session
-	attempt *attempt
+	id    C.uint64_t
+	codec string
+	hdr10 bool
+	VideoOwner
 }
 
-func macFrameID() C.uint64_t {
+func macFrameID(codec string, hdr10 bool) C.uint64_t {
 	uiMu.Lock()
 	defer uiMu.Unlock()
 	if uiSession == nil {
 		return 0
 	}
-	source := uiSession.routed()
-	a := source.attempt.Load()
-	if !source.live(a) {
+	owner := uiSession.VideoOwner()
+	if owner.source == nil {
 		return 0
 	}
-	if uiVideo.source != source || uiVideo.attempt != a {
-		uiVideo = macFrameRoute{id: uiVideo.id + 1, source: source, attempt: a}
+	// An asynchronous error from the previous format must not trigger
+	// another fallback after AV1 or Main10 has already been replaced.
+	if uiVideo.VideoOwner != owner || uiVideo.codec != codec || uiVideo.hdr10 != hdr10 {
+		uiVideo = macFrameRoute{id: uiVideo.id + 1, VideoOwner: owner, codec: codec, hdr10: hdr10}
 	}
 	return uiVideo.id
 }
@@ -308,7 +310,7 @@ func macFrameOwner(id C.uint64_t) (*Session, macFrameRoute) {
 	uiMu.RLock()
 	root, owner := uiSession, uiVideo
 	uiMu.RUnlock()
-	if root == nil || owner.id != id || root.routed() != owner.source || !owner.source.live(owner.attempt) {
+	if root == nil || owner.id != id || !root.ownsVideo(owner.VideoOwner) {
 		return nil, macFrameRoute{}
 	}
 	return root, owner
@@ -318,6 +320,13 @@ func macFrameOwner(id C.uint64_t) (*Session, macFrameRoute) {
 func xdeskViewerPresented(id C.uint64_t) {
 	if _, owner := macFrameOwner(id); owner.source != nil {
 		owner.source.presentedFor(owner.attempt)
+	}
+}
+
+//export xdeskViewerOnAV1Backlog
+func xdeskViewerOnAV1Backlog(id C.uint64_t) {
+	if _, owner := macFrameOwner(id); owner.source != nil {
+		owner.attempt.lateAV1.Add(1)
 	}
 }
 
@@ -340,13 +349,13 @@ func xdeskViewerOnWindowClosed() {
 	}
 }
 
-func NativeAV1Supported() bool   { return C.xdesk_av1_supported() != 0 }
-func NativeHDR10Supported() bool { return C.xdesk_hdr10_supported() != 0 }
+func NativeAV1Supported(_ bool, _, _ int) bool { return C.xdesk_av1_supported() != 0 }
+func NativeHDR10Supported() bool               { return C.xdesk_hdr10_supported() != 0 }
 
 //export xdeskViewerOnDecoderUnavailable
-func xdeskViewerOnDecoderUnavailable(id C.uint64_t, avc444 C.int) {
+func xdeskViewerOnDecoderUnavailable(id C.uint64_t, format C.int) {
 	if root, owner := macFrameOwner(id); root != nil {
-		root.nativeDecoderFailedFor(owner.source, avc444 != 0)
+		root.VideoDecoderFailedFor(owner.VideoOwner, format == C.XDeskHDR10, format == C.XDeskAVC)
 	}
 }
 
@@ -354,7 +363,7 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	if len(data) == 0 {
 		return
 	}
-	id := macFrameID()
+	id := macFrameID(codec, hdr10)
 	if id == 0 {
 		return
 	}
@@ -367,7 +376,7 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 			var ok bool
 			width, height, config, ok = stream.AV1Config(data)
 			if !ok {
-				xdeskViewerOnDecoderUnavailable(id, 0)
+				xdeskViewerOnDecoderUnavailable(id, C.XDeskAV1)
 				return
 			}
 		}
@@ -379,7 +388,13 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	default:
 		format = C.XDeskAVC
 	}
-	C.xdesk_viewer_enqueue_frame(id, (*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), C.int(format),
+	// Only a complete random access unit can supersede queued references.
+	// Bound the scan on ordinary slices. Larger headers just skip this optimization.
+	var independent C.int
+	if config != nil || (codec != "AV1" && decoderReady(data[:min(len(data), 4096)], codec)) {
+		independent = 1
+	}
+	C.xdesk_viewer_enqueue_frame(id, independent, (*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), C.int(format),
 		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(config))), C.int(len(config)), C.int(width), C.int(height))
 }
 

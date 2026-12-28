@@ -50,6 +50,7 @@ var linuxSymbols = [256]uint32{
 // Bind permissions to the specific portal session. An ungranted input
 // must not reach an unrelated XWayland root or another viewer.
 type portalInput struct {
+	setFPS         func(int) bool // nonblocking, called with peer.capLock held
 	cursor         func() cursorObservation
 	cursorFailed   atomic.Bool
 	send           func(kind byte, x, y float64)

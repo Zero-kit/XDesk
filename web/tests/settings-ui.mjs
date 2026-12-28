@@ -41,7 +41,6 @@ const fixture = await build({
         window.releaseChecks.push(args.preview);
         return { tag_name: "v0.6.1", assets: [] };
       }
-      if (cmd === "get_windows_service_status") return { installed: true, running: true };
       if (cmd === "steam_games") return [{ name: "Demo".repeat(50), kind: "steam", target: "123" }];
       return null;
     } };
@@ -54,7 +53,7 @@ const fixture = await build({
       window.showPalette = () => setPalette(true);
       return <>
       <LoginPage mode="desktop" health={null} theme="system" onLoginIntent={() => {}} onServerUrlChange={async () => {}} />
-      {hostVisible && <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostRunning
+      {hostVisible && <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostState="online" winSvc={{ installed:true, running:true, supported:true }}
         onChange={() => {}} draft={draft} setDraft={setDraft} svcBusy={svcBusy} setSvcBusy={setSvcBusy} /></div>}
       <div id="audit"><AuditLogsPage /></div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} devices={[]}
@@ -339,27 +338,34 @@ try {
     await page.waitForFunction(() => window.releaseChecks.at(-1) === false);
     assert.equal(await stable.getAttribute("aria-checked"), "true");
     assert.equal(await page.locator("aside").getByRole("button", { name: "Preview", exact: true }).count(), 0);
-    for (const mode of ["web", "video"]) {
+    for (const [mode, platform, userAgent, hasHDR] of [
+      ["web", "Win32", "Windows NT 10.0", false],
+      ["web", "MacIntel", "Macintosh", false],
+      ["video", "Linux x86_64", "Linux", false],
+      ["video", "Win32", "Windows NT 10.0", true],
+      ["video", "MacIntel", "Macintosh", true],
+    ]) {
       await page.goto("http://localhost/?" + mode);
-      await page.evaluate(() => {
-        Object.defineProperty(navigator, "platform", { value: "MacIntel" });
-        Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
-      });
+      await page.evaluate(({ platform, userAgent }) => {
+        Object.defineProperty(navigator, "platform", { value: platform });
+        Object.defineProperty(navigator, "userAgent", { value: userAgent });
+      }, { platform, userAgent });
       await page.addScriptTag({ content: fixture.outputFiles[0].text });
       const choose = name => page.getByRole("radio", { name }).click();
       const hdr = page.getByRole("switch", { name: /HDR10/ });
       await page.getByRole("radio", { name: "AV1" }).waitFor();
-      if (mode === "web") {
+      if (!hasHDR) {
         assert.equal(await hdr.count(), 0);
         continue;
       }
+      assert.equal(await hdr.getAttribute("aria-checked"), "false");
       await hdr.click();
       assert.equal(await hdr.getAttribute("aria-checked"), "true");
-      if (!hasTouch && process.env.XDESK_CODEC_SHOT) {
+      if (!hasTouch && platform === "Win32" && process.env.XDESK_CODEC_SHOT) {
         await page.setViewportSize({ width: 960, height: 1040 });
         await page.screenshot({ path: process.env.XDESK_CODEC_SHOT });
       }
-      for (const [incompatible, compatible] of [["AV1", "H.265"], [/4:4:4/, /4:2:0/], ["TURN relay", "WS relay"]]) {
+      for (const [incompatible, compatible] of [["AV1", "H.265"], ["H.264", "H.265"], [/4:4:4/, /4:2:0/], ["TURN relay", "WS relay"]]) {
         await choose(incompatible);
         assert.ok(await hdr.isDisabled());
         assert.equal(await hdr.getAttribute("aria-checked"), "false");

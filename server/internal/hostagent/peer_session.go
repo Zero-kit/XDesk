@@ -51,6 +51,7 @@ type peerSession struct {
 	applied             captureState
 	targetQuality       string
 	targetCodec         string
+	autoAV1             bool
 	hdr10               bool
 	extending           atomic.Bool
 	manualDisplays      sync.Map
@@ -63,7 +64,7 @@ type peerSession struct {
 	cursorAckPending    atomic.Bool
 	cursorOverlayRev    uint64
 	chroma444           bool
-	wsHEVC              bool
+	hevcHint            *bool
 	lastKey             time.Time
 	lastRestart         time.Time
 	background          bool

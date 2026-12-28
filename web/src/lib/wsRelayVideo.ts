@@ -1,8 +1,8 @@
 import { extractAvcCodecFromAnnexB, extractHevcCodecFromAnnexB, WS_DECODE_BACKLOG, WS_KEY_RETRY_MS } from "./wsRelayCodec.ts";
-import { av1Main } from "./videoNegotiation.ts";
+import { av1FrameCodec } from "./av1.ts";
 import { WebGL2FrameRenderer } from "./wsRelayWebGL.ts";
 
-export type VideoEvent = "presented" | "keyframe.req" | "codec.failed" | "chroma.failed" | "unsupported" | "render.failed";
+export type VideoEvent = "presented" | "keyframe.req" | "codec.failed" | "av1.failed" | "av1.backlog" | "chroma.failed" | "unsupported" | "render.failed";
 
 type Canvas = HTMLCanvasElement | OffscreenCanvas;
 type Notify = (event: VideoEvent) => void;
@@ -12,9 +12,11 @@ type Notify = (event: VideoEvent) => void;
 export class RelayVideo {
   private decoder?: VideoDecoder;
   private codec = "";
-  private useDefaultDecoder = false;
+  private defaultDecoderFor = "";
+  private allowSoftwareAV1: boolean;
   private startup?: EncodedVideoChunk[];
   private lastKeyRequest = -Infinity;
+  private backlogSince?: number;
   private pending?: VideoFrame;
   private scheduled?: number;
   private closed = false;
@@ -23,7 +25,8 @@ export class RelayVideo {
   private canvas: Canvas;
   private notify: Notify;
 
-  constructor(canvas: Canvas, notify: Notify, force2D = false) {
+  constructor(canvas: Canvas, notify: Notify, force2D = false, allowSoftwareAV1 = false) {
+    this.allowSoftwareAV1 = allowSoftwareAV1;
     this.canvas = canvas;
     this.notify = notify;
     let gl;
@@ -50,6 +53,7 @@ export class RelayVideo {
     this.pending?.close();
     this.pending = undefined;
     this.startup = undefined;
+    this.backlogSince = undefined;
     this.codec = "";
   }
 
@@ -79,11 +83,11 @@ export class RelayVideo {
     }
   }
 
-  private recover(failure?: "codec.failed" | "chroma.failed") {
+  private recover(failure?: "codec.failed" | "av1.failed" | "chroma.failed") {
     this.reset();
     if (failure) {
       // The default decoder failing on an advanced profile says nothing about AVC 4:2:0 hardware.
-      this.useDefaultDecoder = false;
+      this.defaultDecoderFor = "";
       this.notify(failure);
     }
     this.requestKeyframe();
@@ -113,10 +117,12 @@ export class RelayVideo {
 
   private configure(codec: string, first: EncodedVideoChunk) {
     this.reset();
-    const tryHardware = !this.useDefaultDecoder;
+    const tryHardware = this.defaultDecoderFor !== codec;
     // Some WebViews reject "prefer-hardware" even though the platform
     // default can decode AVC. Hold only the startup window until first output.
-    if (tryHardware && !codec.startsWith("hvc1.")) this.startup = [first];
+    if (tryHardware && (codec.startsWith("avc1.") || (this.allowSoftwareAV1 && codec.startsWith("av01.")))) {
+      this.startup = [first];
+    }
     const decoder = new VideoDecoder({
       output: frame => {
         if (this.closed || this.decoder !== decoder) {
@@ -143,7 +149,7 @@ export class RelayVideo {
   private decoderError(error: unknown) {
     const replay = this.startup;
     if (replay) {
-      this.useDefaultDecoder = true;
+      this.defaultDecoderFor = this.codec;
       try {
         this.configure(this.codec, replay[0]);
         for (const chunk of replay) this.decoder!.decode(chunk);
@@ -152,15 +158,18 @@ export class RelayVideo {
         error = retryError;
       }
     }
-    const advanced = this.codec.startsWith("hvc1.") || this.codec.startsWith("av01.");
     // The host's High 4:4:4 Predictive AVC stream uses profile_idc 244.
     if (this.codec.startsWith("avc1.f4")) {
       this.recover("chroma.failed");
-    } else if (!advanced && error instanceof DOMException && error.name === "NotSupportedError") {
+    } else if (this.codec.startsWith("av01.")) {
+      this.recover("av1.failed");
+    } else if (this.codec.startsWith("hvc1.")) {
+      this.recover("codec.failed");
+    } else if (error instanceof DOMException && error.name === "NotSupportedError") {
       this.reset();
       this.notify("unsupported");
     } else {
-      this.recover(advanced ? "codec.failed" : undefined);
+      this.recover();
     }
   }
 
@@ -175,6 +184,18 @@ export class RelayVideo {
     const key = !!(flags & 1);
     const hevc = !!(flags & 2);
     const av1 = !!(flags & 4);
+    if (av1 && !this.allowSoftwareAV1 && this.decoder?.state === "configured" && this.codec.startsWith("av01.")) {
+      // A burst of packets delivered in one task is not evidence of a slow
+      // decoder. Count only queues which build up over several frame times.
+      if (this.decoder.decodeQueueSize < 2) this.backlogSince = undefined;
+      else {
+        const now = performance.now();
+        this.backlogSince ??= now;
+        if (this.decoder.decodeQueueSize >= WS_DECODE_BACKLOG && now - this.backlogSince >= 30) {
+          this.notify("av1.backlog");
+        }
+      }
+    }
     if (this.decoder && (this.decoder.state !== "configured" || this.decoder.decodeQueueSize >= WS_DECODE_BACKLOG)) {
       this.reset();
     }
@@ -187,7 +208,8 @@ export class RelayVideo {
       const tsMs = new DataView(packet.buffer, packet.byteOffset, 6).getUint32(2);
       const chunk = new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: tsMs * 1000, data });
       if (key) {
-        const codec = av1 ? av1Main : hevc ? extractHevcCodecFromAnnexB(data) : extractAvcCodecFromAnnexB(data);
+        const codec = av1 ? av1FrameCodec(data) ?? (this.codec.startsWith("av01.") ? this.codec : "av01.0.08M.08")
+          : hevc ? extractHevcCodecFromAnnexB(data) : extractAvcCodecFromAnnexB(data);
         if (codec !== this.codec) this.configure(codec, chunk);
         else if (this.startup) this.startup = [chunk];
       } else if (this.startup) {

@@ -38,6 +38,12 @@ export function isMacDesktop(mode: ClientMode): boolean {
   return mode === "desktop" && isApplePlatform();
 }
 
+// The native viewer checks the current display and decoder at runtime.
+export function hasHDR10Viewer(mode: ClientMode): boolean {
+  const platform = localPlatform();
+  return mode === "desktop" && (platform === "windows" || platform === "macos");
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }

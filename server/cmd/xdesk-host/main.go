@@ -55,6 +55,7 @@ func main() {
 	privacyScreen := flag.Bool("privacy-screen", false, "Mute local speakers while remote viewer is connected")
 	ppid := flag.Int("ppid", 0, "Parent PID to monitor; exit automatically if parent dies")
 	serviceInstall := flag.Bool("service-install", false, "Install and start Windows SYSTEM host service")
+	serviceSync := flag.String("service-sync", "", "Reconcile a running Windows service after registration (restore or login)")
 	serviceUninstall := flag.Bool("service-uninstall", false, "Stop and uninstall Windows SYSTEM host service")
 	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
 	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
@@ -101,6 +102,22 @@ func main() {
 		return
 	}
 
+	if *serviceSync != "" {
+		if *serviceSync != "login" && *serviceSync != "restore" {
+			log.Fatal("[service] invalid sync mode")
+		}
+		exePath, err := os.Executable()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = hostagent.SyncWindowsService(exePath, hostagent.ServiceBinding{
+			Server: *serverURL, Token: *token, DeviceID: *deviceID, SettingsPath: *forwardSettings,
+			InsecureTLS: *insecureTLS, FreshLogin: *serviceSync == "login",
+		}); err != nil {
+			log.Fatalf("[service] sync failed: %v", err)
+		}
+		return
+	}
 	if *serviceUninstall {
 		if err := hostagent.UninstallWindowsService(); err != nil {
 			log.Fatalf("[service] uninstall failed: %v", err)

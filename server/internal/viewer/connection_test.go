@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,12 @@ func TestRelayPresentationAndInput(t *testing.T) {
 				t.Error("invalid relay request")
 				return
 			}
+			var initial map[string]any
+			if json.Unmarshal(m.Payload, &initial) != nil || initial["type"] != "stream.prefs" ||
+				initial["hdr10"] != true || initial["codec"] != "h265" || initial["ws_hevc"] != true ||
+				initial["fps_cap"] != float64(60) || initial["bitrate_kbps"] != float64(1500) {
+				t.Errorf("missing relay startup preferences: %s", m.Payload)
+			}
 		case <-time.After(3 * time.Second):
 			return
 		}
@@ -91,7 +98,10 @@ func TestRelayPresentationAndInput(t *testing.T) {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected request %s", r.URL.Path) })
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	sess := NewSession(Config{ServerURL: srv.URL, Token: "test", DeviceID: "host", TransportMode: "ws-relay", WaitForPresentation: true}, Callbacks{
+	sess := NewSession(Config{
+		ServerURL: srv.URL, Token: "test", DeviceID: "host", TransportMode: "ws-relay", WaitForPresentation: true,
+		HDR10: true, Codec: "auto", FPSCap: 60, Quality: "high", VideoLimitKbps: 1500,
+	}, Callbacks{
 		OnStatus: func(s string) {
 			if s == "" {
 				cleared <- struct{}{}

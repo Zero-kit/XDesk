@@ -78,3 +78,33 @@ func TestRouteChangesPreserveFPS(t *testing.T) {
 		check(15000)
 	}
 }
+
+func TestHostABRPathFeedbackLifetime(t *testing.T) {
+	a := new(Agent)
+	ps := &peerSession{abr: newHostABR(5000), requestedKbps: 5000, targetBitrateKbps: 5000, targetQuality: "balanced"}
+	pair := &webrtc.ICECandidatePair{Local: &webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeHost, Port: 4501}, Remote: &webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeHost, Port: 4502}}
+	t0 := time.Unix(1000, 0)
+	ps.abr.ObserveBandwidth(3200, t0)
+	ps.abr.ObserveBandwidth(3200, t0.Add(time.Second))
+	rate := ps.abr.Current()
+	a.selectedPairChanged(ps, pair)
+	a.selectedPairChanged(ps, pair)
+	if _, ok := ps.abr.ObserveLoss(0, t0.Add(3*time.Second)); ok {
+		t.Fatal("first or repeated notification cleared valid feedback")
+	}
+	pair.Remote.Port++
+	a.selectedPairChanged(ps, pair)
+	if ps.abr.Current() != rate {
+		t.Fatal("equal-cap path change reset live encoder rate")
+	}
+	if _, ok := ps.abr.ObserveLoss(0, t0.Add(3*time.Second)); !ok {
+		t.Fatal("new path inherited old estimate")
+	}
+	ps.abr.ObserveBandwidth(2500, t0.Add(4*time.Second))
+	ps.abr.ObserveBandwidth(2500, t0.Add(5*time.Second))
+	ps.abr.SetEnabled(false)
+	ps.abr.SetEnabled(true)
+	if !ps.abr.latest.at.IsZero() || !ps.abr.lastDrop.IsZero() {
+		t.Fatal("ABR toggle retained prior feedback")
+	}
+}

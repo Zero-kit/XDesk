@@ -12,6 +12,76 @@ class DecoderFrameQueueTest {
         EncodedFrame(byteArrayOf(0, 0, 1, if (key) 0x65 else 0x41, 1), "video/avc")
     private val queue = DecoderFrameQueue()
 
+    @Test fun droppedCountsOnlyPicturesOnTheSameRouteAndIsConsumedOnce() {
+        val key = EncodedFrame(frame(true).data, "video/avc", routeId = 10)
+        val delta = EncodedFrame(frame().data, "video/avc", routeId = 10)
+        queue.offer(key)
+        repeat(4) { queue.offer(delta) }
+        assertEquals(0L, queue.takeDropped(9))
+        assertEquals(2L, queue.takeDropped(10))
+        assertEquals(0L, queue.takeDropped(10))
+        queue.offer(key)
+        assertEquals(3L, queue.takeDropped(10))
+        queue.inputDropped(10)
+        queue.offer(EncodedFrame(frame(true).data, "video/avc", routeId = 11))
+        assertEquals(0L, queue.takeDropped(11))
+    }
+
+    @Test fun decoderReportsOnlyTrustworthyLateAv1Timestamps() {
+        val now = 5_000_000L
+        assertFalse(lateAv1Output(0, now))
+        assertFalse(lateAv1Output(now + 1, now))
+        assertFalse(lateAv1Output(now - 64_999, now))
+        assertTrue(lateAv1Output(now - 65_000, now))
+        assertTrue(lateAv1Output(now - 250_000, now))
+        assertFalse(lateAv1Output(now - 3_000_000, now))
+    }
+
+    @Test fun newRouteEvictsOldConfigAndDelayedFramesBeforePlayback() {
+        val config = byteArrayOf(0, 0, 1, 0x67, 1)
+        val delayed = EncodedFrame(frame(true).data, "video/avc", routeId = 10)
+        queue.offer(EncodedFrame(config, "video/avc", routeId = 10))
+        queue.offer(delayed)
+        val fresh = EncodedFrame(frame(true).data, "video/avc", routeId = 11)
+        queue.offer(fresh)
+        queue.offer(delayed)
+        assertEquals(11L, queue.routeId)
+        assertSame(fresh, queue.poll(0))
+        assertNull(queue.poll(0))
+        queue.inputDropped(delayed.routeId)
+        assertFalse(queue.needsKeyframe(0))
+    }
+
+    @Test(timeout = 2000) fun idleWorkerWakesForARecoveryRequestEvenWithoutAPicture() {
+        val ready = java.util.concurrent.CountDownLatch(1)
+        val worker = java.util.concurrent.FutureTask {
+            ready.countDown()
+            queue.poll(Long.MAX_VALUE)
+        }
+        val thread = Thread(worker).apply { start() }
+        try {
+            ready.await()
+            queue.offer(EncodedFrame(frame().data, "video/avc", routeId = 15))
+            assertNull(worker.get(1, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(queue.needsKeyframe(10))
+            assertFalse(queue.needsKeyframe(500))
+        } finally {
+            thread.interrupt()
+        }
+    }
+
+    @Test fun returningToRelayDoesNotReuseTheDirectReferenceChain() {
+        val key = frame(true).data
+        queue.offer(EncodedFrame(key, "video/avc", routeId = 2))
+        queue.offer(EncodedFrame(frame().data, "video/avc", routeId = 3))
+        assertNull(queue.poll(0))
+        assertTrue(queue.needsKeyframe(0))
+        val resumed = EncodedFrame(key, "video/avc", routeId = 3)
+        queue.offer(resumed)
+        assertFalse(queue.needsKeyframe(1000))
+        assertSame(resumed, queue.poll(0))
+    }
+
     @Test fun decoderWaitsForReadyPictureButNeverWhenInputIsQueued() {
         val window = DecoderOutputWindow()
         assertEquals(0L, window.dequeueWaitUs(0, false))
@@ -20,7 +90,7 @@ class DecoderFrameQueueTest {
         assertEquals(2_000L, window.dequeueWaitUs(11, false))
         assertEquals(0L, window.dequeueWaitUs(22, false))
         window.presented(0, 23)
-        assertEquals(250L, window.queueWaitMs())
+        assertEquals(Long.MAX_VALUE, window.queueWaitMs(23))
         assertFalse(window.stalled(5000))
     }
 
@@ -30,7 +100,8 @@ class DecoderFrameQueueTest {
         window.queued(16_667, 8)
         window.presented(0, 10)
         assertEquals(2_000L, window.dequeueWaitUs(11, false))
-        assertEquals(25L, window.queueWaitMs())
+        assertEquals(2L, window.queueWaitMs(21))
+        assertEquals(25L, window.queueWaitMs(52))
         assertTrue(window.stalled(2510))
         window.clear()
         assertFalse(window.stalled(2511))

@@ -11,6 +11,7 @@
 #include <libavutil/imgutils.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@ typedef struct {
     int len;
     int format;
     int av1_key;
+    uint64_t owner;
 } LinuxFrameNode;
 
 typedef struct {
@@ -68,6 +70,7 @@ typedef struct {
 
     // Decoded YUV/NV12 frame handoff to SDL main thread
     int frame_ready;
+    uint64_t frame_owner;
     int frame_is_nv12;
     int frame_w;
     int frame_h;
@@ -81,7 +84,7 @@ typedef struct {
     size_t buf_u_cap;
     size_t buf_v_cap;
 
-    // Decode queue (latest-first bounded ring of 3 frames)
+    // Preserve an intact prefix until a new keyframe supersedes it.
     #define LINUX_FRAME_Q_CAP 3
     pthread_mutex_t q_mu;
     pthread_cond_t q_cond;
@@ -90,7 +93,8 @@ typedef struct {
     int q_tail;
     int q_count;
     int q_stop;
-    int q_dropped;
+    int q_wait_key;
+    _Atomic uint64_t q_owner;
 
     // Audio
     pthread_mutex_t audio_mu;
@@ -255,7 +259,8 @@ static inline uint8_t clamp_u8(int v) {
     return (uint8_t)v;
 }
 
-static int publish_avframe(AVFrame *f) {
+static int publish_avframe(AVFrame *f, uint64_t owner) {
+    if (owner != atomic_load(&g_state.q_owner)) return 0;
     if (!f || f->width <= 0 || f->height <= 0) return AVERROR_INVALIDDATA;
     int is_nv12 = (f->format == AV_PIX_FMT_NV12);
     int is_yuv420 = (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P);
@@ -296,6 +301,7 @@ static int publish_avframe(AVFrame *f) {
             g_state.frame_h = h;
             g_state.video_w = w;
             g_state.video_h = h;
+            g_state.frame_owner = owner;
             g_state.frame_ready = 1;
         }
         pthread_mutex_unlock(&g_state.mu);
@@ -330,6 +336,7 @@ static int publish_avframe(AVFrame *f) {
         g_state.frame_h = h;
         g_state.video_w = w;
         g_state.video_h = h;
+        g_state.frame_owner = owner;
         g_state.frame_ready = 1;
     }
     pthread_mutex_unlock(&g_state.mu);
@@ -401,15 +408,15 @@ int xdesk_linux_supports_av1(void) {
     return 1;
 }
 
-static int drain_decoded_frames(AVCodecContext *ctx, AVFrame *frame, AVFrame *sw_frame, int *failures) {
+static int drain_decoded_frames(AVCodecContext *ctx, AVFrame *frame, AVFrame *sw_frame, int *failures, uint64_t owner) {
     int rc;
     while ((rc = avcodec_receive_frame(ctx, frame)) == 0) {
         if (frame->hw_frames_ctx != NULL) {
             av_frame_unref(sw_frame);
             rc = av_hwframe_transfer_data(sw_frame, frame, 0);
-            if (rc == 0) rc = publish_avframe(sw_frame);
+            if (rc == 0) rc = publish_avframe(sw_frame, owner);
         } else {
-            rc = publish_avframe(frame);
+            rc = publish_avframe(frame, owner);
         }
         av_frame_unref(frame);
         if (rc < 0) return rc;
@@ -438,6 +445,7 @@ static void *decode_worker(void *arg) {
     AVFrame *frame = av_frame_alloc();
     AVFrame *sw_frame = av_frame_alloc();
     int cur_format = -1;
+    uint64_t cur_owner = 0;
     int awaiting_idr = 1, software_only = 0, failures = 0;
     uint32_t last_kf_ms = 0;
 
@@ -454,10 +462,6 @@ static void *decode_worker(void *arg) {
         g_state.q[g_state.q_head].data = NULL;
         g_state.q_head = (g_state.q_head + 1) % LINUX_FRAME_Q_CAP;
         g_state.q_count--;
-        if (g_state.q_dropped) {
-            awaiting_idr = 1;
-            g_state.q_dropped = 0;
-        }
         pthread_mutex_unlock(&g_state.q_mu);
 
         if (!node.data || node.len <= 0) {
@@ -465,7 +469,10 @@ static void *decode_worker(void *arg) {
             continue;
         }
 
-        if (cur_format != node.format) {
+        if (cur_owner != node.owner || cur_format != node.format) {
+            // A decoder may still hold delayed output on a same-codec handover.
+            cur_owner = node.owner;
+            last_kf_ms = SDL_GetTicks() - 350;
             avcodec_free_context(&ctx);
             av_buffer_unref(&hw_dev);
             cur_format = node.format;
@@ -480,7 +487,7 @@ static void *decode_worker(void *arg) {
                 uint32_t now = SDL_GetTicks();
                 if (now - last_kf_ms >= 350) {
                     last_kf_ms = now;
-                    xdeskLinuxOnRequestKeyframe();
+                    xdeskLinuxOnRequestKeyframe(node.owner);
                 }
                 free(node.data);
                 continue;
@@ -490,7 +497,7 @@ static void *decode_worker(void *arg) {
 
         if (!ctx) ctx = open_decoder(node.format, &hw_dev, software_only);
         if (!ctx) {
-            xdeskLinuxOnDecoderUnavailable(node.format == XD_CODEC_H264);
+            xdeskLinuxOnDecoderUnavailable(node.owner, node.format == XD_CODEC_H264);
             awaiting_idr = 1;
             free(node.data);
             continue;
@@ -501,10 +508,10 @@ static void *decode_worker(void *arg) {
 
         int send_rc = avcodec_send_packet(ctx, pkt);
         if (send_rc == AVERROR(EAGAIN)) {
-            send_rc = drain_decoded_frames(ctx, frame, sw_frame, &failures);
+            send_rc = drain_decoded_frames(ctx, frame, sw_frame, &failures, node.owner);
             if (send_rc == 0) send_rc = avcodec_send_packet(ctx, pkt);
         }
-        if (send_rc == 0) send_rc = drain_decoded_frames(ctx, frame, sw_frame, &failures);
+        if (send_rc == 0) send_rc = drain_decoded_frames(ctx, frame, sw_frame, &failures, node.owner);
         if (send_rc < 0) {
             awaiting_idr = 1;
             enum decode_recovery recovery = decode_failure(node.format, hw_dev != NULL, send_rc, ++failures);
@@ -514,12 +521,12 @@ static void *decode_worker(void *arg) {
                 software_only = 1;
                 failures = 0;
             } else if (recovery == FALLBACK_CODEC || recovery == FALLBACK_CHROMA) {
-                xdeskLinuxOnDecoderUnavailable(recovery == FALLBACK_CHROMA);
+                xdeskLinuxOnDecoderUnavailable(node.owner, recovery == FALLBACK_CHROMA);
             }
             uint32_t now = SDL_GetTicks();
             if (now - last_kf_ms >= 350) {
                 last_kf_ms = now;
-                xdeskLinuxOnRequestKeyframe();
+                xdeskLinuxOnRequestKeyframe(node.owner);
             }
         }
         free(node.data);
@@ -744,6 +751,7 @@ void xdesk_linux_gamepad_rumble(int index, uint8_t large, uint8_t small) {
 
 void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels) {
     memset(&g_state, 0, sizeof(g_state));
+    atomic_init(&g_state.q_owner, 0);
     pthread_mutex_init(&g_state.mu, NULL);
     pthread_mutex_init(&g_state.q_mu, NULL);
     pthread_cond_init(&g_state.q_cond, NULL);
@@ -1355,8 +1363,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         }
 
         // Upload & render latest decoded frame if ready
-        int has_frame = 0;
+        uint64_t frame_owner = 0;
         pthread_mutex_lock(&g_state.mu);
+        if (g_state.frame_ready && g_state.frame_owner != atomic_load(&g_state.q_owner)) {
+            g_state.frame_ready = 0;
+        }
         if (g_state.frame_ready && g_state.frame_w > 0 && g_state.frame_h > 0) {
             if (!tex || tex_w != g_state.frame_w || tex_h != g_state.frame_h || tex_nv12 != g_state.frame_is_nv12) {
                 if (tex) SDL_DestroyTexture(tex);
@@ -1367,14 +1378,15 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 tex_nv12 = g_state.frame_is_nv12;
             }
             if (tex) {
+                int uploaded;
                 if (g_state.frame_is_nv12 == 2) {
-                    SDL_UpdateTexture(tex, NULL, g_state.plane_y, g_state.stride_y);
+                    uploaded = SDL_UpdateTexture(tex, NULL, g_state.plane_y, g_state.stride_y);
                 } else if (g_state.frame_is_nv12 == 1) {
-                    SDL_UpdateNVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u);
+                    uploaded = SDL_UpdateNVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u);
                 } else {
-                    SDL_UpdateYUVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u, g_state.plane_v, g_state.stride_v);
+                    uploaded = SDL_UpdateYUVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u, g_state.plane_v, g_state.stride_v);
                 }
-                has_frame = 1;
+                if (uploaded == 0) frame_owner = g_state.frame_owner;
             }
             g_state.frame_ready = 0;
         }
@@ -1412,7 +1424,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             xdeskLinuxScreenshot(NULL, 0, 0, 0, 0);
             screenshot = 0;
         }
-        if ((has_frame || needs_redraw) && tex) {
+        if ((frame_owner || needs_redraw) && tex) {
             needs_redraw = 0;
             int out_w = 0, out_h = 0;
             SDL_GetRendererOutputSize(ren, &out_w, &out_h);
@@ -1477,8 +1489,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 SDL_RenderCopy(ren, stream_hint, NULL, &dst_hint);
             }
             SDL_RenderPresent(ren);
-            if (has_frame) {
-                xdeskLinuxPresented();
+            if (frame_owner && rendered == 0 && frame_owner == atomic_load(&g_state.q_owner)) {
+                xdeskLinuxPresented(frame_owner);
                 if (!presented) {
                     presented = 1;
                     last_tick = SDL_GetTicks();
@@ -1546,35 +1558,55 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     xdeskLinuxOnWindowClosed();
 }
 
-void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int format, int av1_key) {
-    if (!data || len <= 0) return;
+int xdesk_linux_enqueue_frame(const uint8_t *data, int len, int format, int av1_key, uint64_t owner) {
+    if (!data || len <= 0) return 0;
     // Allocate AV_INPUT_BUFFER_PADDING_SIZE zeroed tail bytes as required by FFmpeg bitstream readers.
     uint8_t *cp = (uint8_t *)malloc((size_t)len + AV_INPUT_BUFFER_PADDING_SIZE);
-    if (!cp) return;
+    if (!cp) return 0;
     memcpy(cp, data, (size_t)len);
     memset(cp + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
 
     pthread_mutex_lock(&g_state.q_mu);
-    if (g_state.q_stop) {
+    uint64_t previous = atomic_load(&g_state.q_owner);
+    if (g_state.q_stop || !owner || owner < previous) {
         pthread_mutex_unlock(&g_state.q_mu);
         free(cp);
-        return;
+        return 0;
     }
-    if (g_state.q_count == LINUX_FRAME_Q_CAP) {
-        g_state.q_dropped = 1;
-        free(g_state.q[g_state.q_head].data);
-        g_state.q[g_state.q_head].data = NULL;
-        g_state.q_head = (g_state.q_head + 1) % LINUX_FRAME_Q_CAP;
-        g_state.q_count--;
+    int dropped = 0;
+    int refresh = g_state.q_wait_key || g_state.q_count == LINUX_FRAME_Q_CAP;
+    if (owner == previous && refresh) {
+        // Losing a delta invalidates subsequent deltas, not the prefix the
+        // decoder still has. It may contain the only usable initial IDR.
+        int key = format == XD_CODEC_AV1 ? av1_key : annexb_has_idr(cp, len, format == XD_CODEC_HEVC);
+        if (!key) {
+            g_state.q_wait_key = 1;
+            pthread_mutex_unlock(&g_state.q_mu);
+            free(cp);
+            return -1;
+        }
+        dropped = g_state.q_count;
+    }
+    if (owner != previous || refresh) {
+        atomic_store(&g_state.q_owner, owner);
+        // Preserve the new route's first IDR even if the previous queue
+        // was full. A worker may still hold one old node outside this lock.
+        for (int i = 0; i < LINUX_FRAME_Q_CAP; ++i) {
+            free(g_state.q[i].data);
+            g_state.q[i].data = NULL;
+        }
+        g_state.q_head = g_state.q_tail = g_state.q_count = g_state.q_wait_key = 0;
     }
     g_state.q[g_state.q_tail].data = cp;
     g_state.q[g_state.q_tail].len = len;
     g_state.q[g_state.q_tail].format = format;
     g_state.q[g_state.q_tail].av1_key = av1_key;
+    g_state.q[g_state.q_tail].owner = owner;
     g_state.q_tail = (g_state.q_tail + 1) % LINUX_FRAME_Q_CAP;
     g_state.q_count++;
     pthread_cond_signal(&g_state.q_cond);
     pthread_mutex_unlock(&g_state.q_mu);
+    return dropped;
 }
 
 void xdesk_linux_pcm(const int16_t *samples, int frames) {

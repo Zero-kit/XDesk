@@ -1,3 +1,4 @@
+import type { HostStatus } from "../lib/hostStatus";
 import { UpdateDownload } from "./UpdateDownload";
 import { useLocalizedText } from "../i18n/useLocalizedText";
 import { LanguageSelect } from "../i18n/LanguageSelect";
@@ -69,7 +70,7 @@ interface AppShellProps {
   onOpenTool: (device:Device,tool:"files"|"terminal")=>void;
   onConnectDevice: (device: Device) => void;
   health: HealthInfo | null;
-  hostRunning: boolean | null;
+  hostState: HostStatus;
   guideNeedsAttention?: boolean;
   children: React.ReactNode;
 }
@@ -85,7 +86,7 @@ export function AppShell({
   onOpenTool,
   onConnectDevice,
   health,
-  hostRunning,
+  hostState = "unknown",
   guideNeedsAttention,
   children,
 }: AppShellProps) {
@@ -499,8 +500,8 @@ export function AppShell({
                   onClick={() => onTabChange("local-host")}
                   className="flex items-center gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 >
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${hostRunning ? "bg-online" : "bg-light-muted-text"}`} />
-                  {tr("hostPrefix")} {hostRunning == null ? "—" : hostRunning ? tr("running") : tr("stopped")}
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${hostState === "online" ? "bg-online" : "bg-light-muted-text"}`} />
+                  {tr("hostPrefix")} {hostState === "unknown" ? "—" : tr(hostState)}
                   <ChevronRight className="ml-auto w-3.5 h-3.5" aria-hidden="true" />
                 </button>
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">

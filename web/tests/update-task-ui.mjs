@@ -38,6 +38,7 @@ try {
     update_channel: "", update_channel_locked: false, reported_update_channel: "stable", reported_update_channel_rev: 3,
     reported_update_version: "1.0.0", reported_build_code: 0,
     latest_update_task_status: id === "timeout" ? "timed_out" : id === "pending" ? "pending" : "",
+    latest_update_task_version: id === "pending" ? "1.2.3" : "",
   })) };
   await page.route("**/*", route => {
     const path = new URL(route.request().url()).pathname;
@@ -58,6 +59,9 @@ try {
   await page.evaluate(data => { window.snapshot = data; }, snapshot);
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   const button = name => page.getByRole("button", { name, exact: true });
+  const pending = page.locator('[data-preview-id="pending"]');
+  await pending.getByText("v1.0.0", { exact: true }).waitFor();
+  await pending.getByText("v1.2.3 · Waiting for an update check", { exact: true }).waitFor();
   await button("Update all (2)").click();
   await page.getByText(/Scheduled v1\.2\.3/).waitFor();
   await page.getByText(/Check the latest task/).waitFor();

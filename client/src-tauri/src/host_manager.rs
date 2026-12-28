@@ -37,6 +37,40 @@ struct HostLaunchParams {
     resource_dir: Option<PathBuf>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub struct ServiceSession {
+    server_url: String,
+    device_id: String,
+    token: String,
+}
+
+#[cfg(any(windows, test))]
+impl ServiceSession {
+    fn matches(&self, params: &HostLaunchParams) -> bool {
+        !self.token.is_empty() && !self.device_id.is_empty()
+            && self.server_url == params.server_url
+            && self.device_id == params.device_id
+            && self.token == params.token
+    }
+}
+
+#[cfg(windows)]
+fn service_command(params: &HostLaunchParams) -> Result<Command, String> {
+    let bin = HostProcessManager::resolve_binary(params.resource_dir.clone())
+        .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
+    let mut cmd = Command::new(bin);
+    cmd.env("XDESK_LANGUAGE", crate::i18n::locale())
+        .env("XDESK_TOKEN", &params.token)
+        .env("XDESK_INSECURE_TLS", if params.insecure_tls { "1" } else { "0" })
+        .arg("-server").arg(&params.server_url)
+        .arg("-id").arg(&params.device_id)
+        .arg("-port-forward-settings").arg(crate::config::config_path())
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
+}
+
 #[derive(Default)]
 pub struct HostProcessManager {
     child: Mutex<Option<Child>>,
@@ -207,18 +241,22 @@ impl HostProcessManager {
         }
     }
 
-    pub fn install_windows_service(&self, _config: Option<crate::config::HostConfig>) -> Result<WinServiceStatus, String> {
+    pub fn install_windows_service(&self, _config: Option<crate::config::HostConfig>, _session: ServiceSession) -> Result<WinServiceStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
             Err(crate::i18n::text("仅 Windows 支持系统服务模式", "Service mode requires Windows").to_string())
         }
         #[cfg(target_os = "windows")]
         {
+            let mut child = self.child.lock().map_err(|e| e.to_string())?;
+            let saved = crate::config::load_host_config();
             let mut params = self
                 .last_params
                 .lock()
                 .ok()
                 .and_then(|g| g.clone())
+                .filter(|params| saved.allow_remote_control && _session.matches(params)
+                    && crate::config::effective_server_url(&saved) == params.server_url)
                 .ok_or_else(|| crate::i18n::text("请先登录并开启「允许同账号控制本设备」后再安装系统服务", "Sign in and allow remote control from this account before installing the service").to_string())?;
             if let Some(cfg) = _config {
                 params.allow_terminal = cfg.allow_terminal;
@@ -229,31 +267,12 @@ impl HostProcessManager {
                 params.virtual_display = cfg.virtual_display;
                 params.virtual_display_res = cfg.virtual_display_res.clone();
                 params.virtual_display_hz = cfg.virtual_display_hz;
-                params.insecure_tls =
-                    crate::config::effective_insecure_tls(&cfg, &params.server_url);
             }
-            let bin = Self::resolve_binary(params.resource_dir.clone())
-                .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
-
-            self.stop();
+            params.insecure_tls = crate::config::effective_insecure_tls(&saved, &params.server_url);
+            let mut cmd = service_command(&params)?;
+            Self::stop_locked(&mut child)?;
             Self::kill_stale_pid();
-
-            let mut cmd = Command::new(bin);
-            cmd.env("XDESK_LANGUAGE", crate::i18n::locale())
-                .arg("-service-install")
-                .arg("-server")
-                .arg(&params.server_url)
-                .arg("-token")
-                .arg(&params.token)
-                .arg("-id")
-                .arg(&params.device_id)
-                .arg("-name")
-                .arg(&params.device_name)
-                .creation_flags(CREATE_NO_WINDOW);
-            cmd.arg("-port-forward-settings").arg(crate::config::config_path());
-            if params.insecure_tls {
-                cmd.arg("-insecure-tls");
-            }
+            cmd.arg("-service-install").arg("-name").arg(&params.device_name);
             cmd.arg("-launchers").arg(&params.launchers);
             if params.allow_terminal {
                 cmd.arg("-allow-terminal");
@@ -279,6 +298,7 @@ impl HostProcessManager {
                     detail
                 });
             }
+            *self.last_params.lock().map_err(|e| e.to_string())? = Some(params);
             Ok(Self::query_windows_service_status())
         }
     }
@@ -330,6 +350,7 @@ impl HostProcessManager {
                     params.privacy_screen,
                     &params.encoder,
                     params.resource_dir,
+                    None,
                 );
             }
             Ok(status)
@@ -354,6 +375,7 @@ impl HostProcessManager {
         privacy_screen: bool,
         encoder: &str,
         resource_dir: Option<PathBuf>,
+        _service_sync: Option<&str>,
     ) -> Result<bool, String> {
         // Keep the whole check / stop / spawn / publish transaction atomic.
         let mut child = self.child.lock().map_err(|e| e.to_string())?;
@@ -375,19 +397,27 @@ impl HostProcessManager {
             encoder: encoder.to_string(),
             resource_dir: resource_dir.clone(),
         };
-        let unchanged = {
-            let mut last = self.last_params.lock().map_err(|e| e.to_string())?;
-            let same = last.as_ref() == Some(&params);
-            *last = Some(params);
-            same
-        };
+        let mut last = self.last_params.lock().map_err(|e| e.to_string())?;
+        let unchanged = last.as_ref() == Some(&params);
+        let _current = last.insert(params);
         #[cfg(target_os = "windows")]
         {
             if Self::query_windows_service_status().running {
                 Self::stop_locked(&mut child)?;
+                // Only a completed device registration requests reconciliation.
+                // Normal settings changes and process polling never restart SCM.
+                if let Some(mode) = _service_sync {
+                    let result = service_command(_current)?
+                        .args(["-service-sync", mode])
+                        .output().map_err(|e| e.to_string())?;
+                    if !result.status.success() {
+                        return Err("service_sync_failed".to_string());
+                    }
+                }
                 return Ok(true);
             }
         }
+        drop(last);
         if unchanged {
             if let Some(current) = child.as_mut() {
                 if current.try_wait().map_err(|e| e.to_string())?.is_none() {
@@ -492,6 +522,9 @@ impl HostProcessManager {
 
     pub fn stop(&self) {
         if let Ok(mut child) = self.child.lock() {
+            if let Ok(mut params) = self.last_params.lock() {
+                *params = None;
+            }
             if let Err(err) = Self::stop_locked(&mut child) {
                 eprintln!("[host] stop: {err}");
             }
@@ -558,14 +591,22 @@ mod runtime_status_tests {
         fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
         let manager = HostProcessManager::default();
         let start = |hz| manager.start("local", false, "test", "id", "host", "[]", false, false,
-            false, true, "1920x1080", hz, false, "auto", Some(dir.clone())).unwrap();
+            false, true, "1920x1080", hz, false, "auto", Some(dir.clone()), None).unwrap();
         thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| assert!(start(60)));
             }
         });
         assert!(start(120));
+        let session = ServiceSession { server_url: "local".into(), token: "test".into(), device_id: "id".into() };
+        {
+            let cached = manager.last_params.lock().unwrap();
+            let current = cached.as_ref().unwrap();
+            assert!(session.matches(current));
+            assert!(!ServiceSession { token: "old".into(), ..session }.matches(current));
+        }
         manager.stop();
+        assert!(manager.last_params.lock().unwrap().is_none());
         assert_eq!(fs::read_to_string(dir.join("events")).unwrap(), "start\nstop\nstart\nstop\n");
         assert!(!HostProcessManager::pid_file_path().exists());
     }

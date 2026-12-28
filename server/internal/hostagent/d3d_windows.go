@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"syscall"
 	"unsafe"
+
+	"xdesk/server/internal/winvideo"
 )
 
 // All COM calls here use the 64-bit Windows ABI. The vtable indices follow
@@ -48,13 +50,9 @@ type adapterDesc struct {
 	Video, System, Shared            uintptr
 	LUID                             uint64
 }
-type outputDesc struct {
-	Name                     [32]uint16
-	Left, Top, Right, Bottom int32
-	Attached, Rotation       uint32
-	Monitor                  uintptr
-}
+type outputDesc = winvideo.OutputDesc
 type desktopGPU struct {
+	resize          *resizePlan
 	adapter, output *comObj
 	rotation        int
 	comScope

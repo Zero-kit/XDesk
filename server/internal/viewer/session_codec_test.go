@@ -78,17 +78,22 @@ func TestAV1RTCReassemblyAndHandover(t *testing.T) {
 	}
 }
 
-func TestAV1UnavailableLocksReconnectToH264(t *testing.T) {
-	for _, codec := range []string{"av1", "hevc"} {
-		s := NewSession(Config{Codec: codec, AV1: true}, Callbacks{})
+func TestUnavailableCodecRenegotiatesNextSupportedFormat(t *testing.T) {
+	for _, tc := range []struct{ codec, host, want string }{
+		{"av1", "Windows", "h265"},
+		{"av1", "Linux", "h264"},
+		{"hevc", "Windows", "h264"},
+	} {
+		codec := tc.codec
+		s := NewSession(Config{Codec: codec, DeviceOS: tc.host, AV1: true}, Callbacks{})
 		s.handleControlText([]byte(`{"type":"host.status","status":"error","error":"` + codec + `_unavailable"}`))
 		select {
 		case <-s.reconnectCh:
 		case <-time.After(time.Second):
 			t.Fatal("missing RTC renegotiation")
 		}
-		if got := s.preferredCodec(); got != "h264" {
-			t.Fatalf("failed decoder selected again: %s", got)
+		if got := s.preferredCodec(); got != tc.want {
+			t.Fatalf("%s unavailable on %s, got %s want %s", codec, tc.host, got, tc.want)
 		}
 	}
 }
@@ -123,6 +128,124 @@ func TestHDR10ModeAndFrameTransitions(t *testing.T) {
 	}
 	if changes != 2 || frames != 4 {
 		t.Fatalf("changes %d frames %d", changes, frames)
+	}
+}
+
+func TestHDR10RejectionKeepsHEVCAndSurvivesHandover(t *testing.T) {
+	root := NewSession(Config{HDR10: true, ParallelDirect: true}, Callbacks{})
+	child := NewSession(Config{HDR10: true}, Callbacks{})
+	child.hdr10Rejected = root.hdr10Rejected
+	root.handover.active.Store(child)
+	conn := stallRelay(t, child)
+	root.rejectHDR10(root.attempt.Load())
+	if root.hdr10Rejected.Load() {
+		t.Fatal("stale decoder disabled the active route's HDR")
+	}
+	for range 8 {
+		root.rejectHDR10(child.attempt.Load())
+	}
+	awaitRelaySignal(t, conn.started)
+	close(conn.resume)
+	child.relayWS.stop()
+	awaitRelaySignal(t, child.relayWS.done)
+	if len(conn.packets) != 1 {
+		t.Fatalf("expected a single SDR preference, got %q", conn.packets)
+	}
+	var fields map[string]any
+	if json.Unmarshal(conn.packets[0][1:], &fields) != nil || fields["type"] != "stream.prefs" ||
+		fields["codec"] != "h265" || fields["hdr10"] != false || fields["ws_hevc"] != true {
+		t.Fatalf("bad SDR request: %s", conn.packets[0])
+	}
+	q := decoderQueue{frames: make(chan encodedFrame, 2)}
+	q.push(root, []byte{0, 0, 1, 0x26, 1}, "H.265", true)
+	if len(q.frames) != 0 {
+		t.Fatal("retried a Main10 frame after HDR output failed")
+	}
+	root.handover.active.Store(nil)
+	root.resetAttempt()
+	for _, mode := range []string{"ws-relay", "quic"} {
+		prefs := map[string]any{}
+		root.addCodecPrefs(prefs, root.preferredCodec(), mode)
+		if prefs["hdr10"] != false || prefs["ws_hevc"] != true || prefs["codec"] != "h265" || root.preferH264.Load() {
+			t.Fatalf("%s forgot SDR fallback or rejected HEVC: %v", mode, prefs)
+		}
+	}
+	if NewSession(root.cfg, Callbacks{}).hdr10Rejected.Load() {
+		t.Fatal("renderer failure leaked into a new viewer")
+	}
+}
+
+func TestHDR10MetricsFollowPresentedRoute(t *testing.T) {
+	s := NewSession(Config{HDR10: true}, Callbacks{})
+	s.gotFirstFrame.Store(true)
+	owner := s.attempt.Load()
+	s.deliverVideo([]byte{1}, "H.265", true)
+	if got := s.presentedCodecLabel("H.265"); got != "H.265" {
+		t.Fatalf("claimed a display range before first presentation: %q", got)
+	}
+	s.presentedWithHDR10(newAttempt(), "H.265", true)
+	if got := s.presentedCodecLabel("H.265"); got != "H.265" {
+		t.Fatalf("stale presentation altered the active route: %q", got)
+	}
+	s.presentedWithHDR10(owner, "H.265", true)
+	s.deliverVideo([]byte{1}, "H.265", false)
+	if got := s.presentedCodecLabel("H.265"); got != "H.265 · HDR10" {
+		t.Fatalf("wire state replaced the presented HDR picture: %q", got)
+	}
+	s.presentedWithHDR10(owner, "H.265", false)
+	if s.presentedCodecLabel("H.265") != "H.265 · SDR" || s.presentedCodecLabel("AV1") != "AV1" {
+		t.Fatal("bad SDR label on return to 8-bit output")
+	}
+	s.presentedWithHDR10(owner, "H.264", false)
+	if s.presentedCodecLabel("H.265") != "H.265" {
+		t.Fatal("AVC presentation was incorrectly attached to the next HEVC frame")
+	}
+	s.presentedWithHDR10(owner, "H.265", true)
+	s.resetAttempt()
+	if s.presentedCodecLabel("H.265") != "H.265" {
+		t.Fatal("stale display range on reconnect")
+	}
+}
+
+func TestHDR10FallbackReassertedOnActiveRoute(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		name := "promotion"
+		if resume {
+			name = "warm relay"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := NewSession(Config{HDR10: true, ParallelDirect: true}, Callbacks{})
+			child := NewSession(Config{HDR10: true}, Callbacks{})
+			child.hdr10Rejected = root.hdr10Rejected
+			before, after := root, child
+			if resume {
+				before, after = child, root
+			}
+			// A rejection was scheduled on the old connection. The new
+			// connection already negotiated HDR when that happened.
+			before.hdr10Rejected.Store(true)
+			before.attempt.Load().sdrRequest.Store(true)
+			if !resume {
+				root.handover.active.Store(child)
+			}
+			conn := stallRelay(t, after)
+			q := decoderQueue{frames: make(chan encodedFrame, 3)}
+			idr := []byte{0, 0, 1, 0x26, 1}
+			for range 20 {
+				q.push(root, idr, "H.265", true)
+			}
+			awaitRelaySignal(t, conn.started)
+			q.push(root, idr, "H.265", false)
+			if len(q.frames) != 1 || (<-q.frames).hdr10 {
+				t.Fatal("the replacement route failed to deliver its first SDR frame")
+			}
+			close(conn.resume)
+			after.relayWS.stop()
+			awaitRelaySignal(t, after.relayWS.done)
+			if len(conn.packets) != 1 || !bytes.Contains(conn.packets[0], []byte(`"hdr10":false`)) {
+				t.Fatalf("expected one SDR request on the active route, got %q", conn.packets)
+			}
+		})
 	}
 }
 
@@ -281,5 +404,64 @@ func TestHDR10CursorAndMobileAudioPreferences(t *testing.T) {
 	share.sendCurrentPrefs()
 	if next("stream.visibility")["hidden"] != true || next("audio.prefs")["audio_enabled"] != false {
 		t.Fatal("hidden or mute setting lost on reconnect")
+	}
+}
+
+// A TURN-only session starts with WebRTC, so there is no relay frame to
+// tell the offer which codec to request. Exercise real Pion SDP and the
+// fast retry path when the hardware encoder refuses this format.
+func TestAutoAV1InitialTURNOfferAndFallback(t *testing.T) {
+	offers := make(chan signalingMsg, 3)
+	up := websocket.Upgrader{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ice", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ice_servers":[]}`))
+	})
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if conn.WriteJSON(signalingMsg{Type: "ws.ready", To: "controller"}) != nil {
+			return
+		}
+		var m signalingMsg
+		if conn.ReadJSON(&m) == nil {
+			offers <- m
+		}
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	s := NewSession(Config{
+		ServerURL: server.URL, DeviceID: "host", DeviceOS: "windows amd64",
+		TransportMode: "turn", Quality: "balanced", FPSCap: 120, AV1: true, AV1MaxFPS: 120,
+	}, Callbacks{})
+	s.StartAsync(t.Context())
+	defer s.Close()
+	for _, codec := range []string{"av1", "h265"} {
+		select {
+		case m := <-offers:
+			var offer struct {
+				SDP, Codec string
+				AutoAV1    bool `json:"auto_av1"`
+			}
+			if m.Type != "rtc.offer" || json.Unmarshal(m.Payload, &offer) != nil ||
+				offer.Codec != codec || offer.AutoAV1 != (codec == "av1") ||
+				strings.Contains(offer.SDP, " AV1/90000") != (codec == "av1") ||
+				!strings.Contains(offer.SDP, " H265/90000") {
+				t.Fatalf("unexpected %s offer, codec=%s auto_av1=%v", m.Type, offer.Codec, offer.AutoAV1)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no immediate RTC offer for %s", codec)
+		}
+		if codec == "av1" {
+			s.handleControlText([]byte(`{"type":"host.status","status":"error","error":"av1_unavailable"}`))
+		}
 	}
 }

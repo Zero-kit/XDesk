@@ -75,6 +75,8 @@ type shareViewer struct {
 	relayCtrl   chan []byte
 	relayAudio  chan []byte
 	directAudio chan []byte
+	directVideo chan shareVideoFrame
+	mediaMu     sync.Mutex // queue publication, pause and recovery. Never held across I/O.
 	quicConn    *qstream.HostConn
 	quicClose   func()
 	opusAudio   bool
@@ -548,9 +550,15 @@ func (h *ScreenHost) addViewer(ctx context.Context, v *shareViewer, offer *share
 			sendAudio = v.writeWebRTCAudio
 		}
 	}
+	// QUIC control packets may already be arriving while the viewer attaches.
+	v.mediaMu.Lock()
+	if v.quicConn != nil || v.track != nil {
+		v.directVideo = make(chan shareVideoFrame, 2)
+	}
 	if sendAudio != nil {
 		v.directAudio = make(chan []byte, shareAudioQueueFrames)
 	}
+	v.mediaMu.Unlock()
 	h.viewersMu.Lock()
 	if h.viewers == nil || h.offers[v.id] != offer || ctx.Err() != nil {
 		h.viewersMu.Unlock()
@@ -571,6 +579,9 @@ func (h *ScreenHost) addViewer(ctx context.Context, v *shareViewer, offer *share
 	}
 	if old != nil {
 		old.close()
+	}
+	if v.directVideo != nil {
+		go h.sendDirectVideo(ctx, v, v.writeDirectVideo)
 	}
 	if sendAudio != nil {
 		go v.sendDirectAudio(ctx, sendAudio)

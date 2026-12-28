@@ -4,12 +4,12 @@
 - (void)updateVideoLayerLayout { self.videoLayer.bounds = CGRectMake(0, 0, self.videoWidth, self.videoHeight); }
 @end
 static XDeskVideoView *source;
-static int stage, testErrors, rejectedCodec, rejectedChroma;
+static int stage, testErrors, rejectedCodec, rejectedChroma, rejectedHDR;
 static BOOL burst, switching;
 static NSArray<NSData *> *samples;
 static void submit(void) {
     int format[] = { XDeskAVC, XDeskHDR10, XDeskHDR10, XDeskAVC, XDeskHDR10 };
-    [source enqueueFrame:samples[stage] owner:1 format:format[stage] config:nil width:0 height:0];
+    [source enqueueFrame:samples[stage] owner:1 independent:YES format:format[stage] config:nil width:0 height:0];
 }
 void xdeskViewerPresented(uint64_t owner) {
     if (switching) exit(owner == 2 && source.latestPixelBuffer ? 0 : 20);
@@ -34,17 +34,19 @@ void xdeskViewerPresented(uint64_t owner) {
     stage++;
     submit();
 }
-void xdeskViewerOnDecoderUnavailable(uint64_t owner, int avc444) {
+void xdeskViewerOnDecoderUnavailable(uint64_t owner, int format) {
     if (owner != 1) exit(22);
     if (testErrors) {
-        if (avc444) ++rejectedChroma;
+        if (format == XDeskAVC) ++rejectedChroma;
+        else if (format == XDeskHDR10) ++rejectedHDR;
         else ++rejectedCodec;
         return;
     }
-    if (avc444) exit(10);
+    if (format != XDeskHDR10) exit(10);
     printf("SDR fallback at stage=%d\n",stage);
     exit(stage==4 ? 0 : 9);
 }
+void xdeskViewerOnAV1Backlog(uint64_t owner) { exit(31); }
 void xdeskViewerOnRequestKeyframe(uint64_t owner) { exit(5); }
 
 // Simulate a full decode queue, with time expressed as a large uptime.
@@ -89,9 +91,11 @@ int main(int argc, const char **argv) {
             xdeskVTDecodeCallback((__bridge void *)route, (void *)&avc444FrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
             xdeskVTDecodeCallback((__bridge void *)route, (void *)&otherFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
             xdeskVTDecodeCallback((__bridge void *)route, NULL, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
+            if (!rejectVTFormat(1, XDeskHDR10, nil)) return 13;
+            xdeskVTDecodeCallback((__bridge void *)route, (void *)&hdrFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
             source.frameRoute = nil;
             xdeskVTDecodeCallback((__bridge void *)route, (void *)&otherFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
-            return rejectedChroma == 2 && rejectedCodec == 1 ? 0 : 12;
+            return rejectedChroma == 2 && rejectedCodec == 1 && rejectedHDR == 2 ? 0 : 12;
         }
         if (argc == 2 && strcmp(argv[1], "backlog") == 0) {
             BOOL passed = YES;
@@ -110,7 +114,8 @@ int main(int argc, const char **argv) {
             return 0;
         }
         switching = argc == 3 && strcmp(argv[1], "switch") == 0;
-        burst = argc == 10 && strcmp(argv[1], "burst") == 0;
+        BOOL hevcBurst = argc == 10 && strcmp(argv[1], "hevc-burst") == 0;
+        burst = hevcBurst || (argc == 10 && strcmp(argv[1], "burst") == 0);
         if (!switching && !burst && argc != 4) return 2;
         if (!switching && !burst && !VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) return 77;
         source = [[XDeskVideoView alloc] initWithFrame:NSZeroRect];
@@ -119,13 +124,13 @@ int main(int argc, const char **argv) {
         if (switching) {
             NSData *idr = [NSData dataWithContentsOfFile:@(argv[2])];
             // Finish real VT decode while the main queue cannot display it.
-            [source enqueueFrame:idr owner:1 format:XDeskAVC config:nil width:0 height:0];
+            [source enqueueFrame:idr owner:1 independent:YES format:XDeskAVC config:nil width:0 height:0];
             dispatch_sync(source.decodeQueue, ^{});
             XDeskDecodeRoute *old = source.frameRoute;
             if (!old || !atomic_load(&old->pendingImage)) return 25;
             dispatch_suspend(source.decodeQueue);
-            [source enqueueFrame:idr owner:2 format:XDeskAVC config:nil width:0 height:0];
-            [source enqueueFrame:idr owner:1 format:XDeskAVC config:nil width:0 height:0];
+            [source enqueueFrame:idr owner:2 independent:YES format:XDeskAVC config:nil width:0 height:0];
+            [source enqueueFrame:idr owner:1 independent:YES format:XDeskAVC config:nil width:0 height:0];
             dispatch_async(dispatch_get_main_queue(), ^{
                 // The stale presentation block has now run. Its pixel buffer
                 // must be released, without display or acknowledgement.
@@ -137,9 +142,17 @@ int main(int argc, const char **argv) {
         }
         if (burst) {
             dispatch_suspend(source.decodeQueue);
+            int format = hevcBurst ? XDeskHEVC : XDeskAVC;
+            // The old GOP must not even initialize the decoder if a newer
+            // independent IDR is already waiting behind it.
+            [source enqueueFrame:[NSData dataWithContentsOfFile:@(argv[2])] owner:1 independent:YES format:format config:nil width:0 height:0];
+            dispatch_async(source.decodeQueue, ^{ if (source.decoderRoute) exit(29); });
             for (int i = 2; i < argc; i++) {
-                [source enqueueFrame:[NSData dataWithContentsOfFile:@(argv[i])] owner:1 format:XDeskAVC config:nil width:0 height:0];
+                [source enqueueFrame:[NSData dataWithContentsOfFile:@(argv[i])] owner:1 independent:(i == 2) format:format config:nil width:0 height:0];
             }
+            // Simulate a slow cold start. A complete burst must still drain
+            // even after waiting longer than the steady-state queue budget.
+            [NSThread sleepForTimeInterval:0.12];
             dispatch_resume(source.decodeQueue);
             [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3]];
             return 14;

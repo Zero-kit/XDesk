@@ -326,36 +326,8 @@ func ReadFramed(r io.Reader, maxLen int) (byte, []byte, error) {
 }
 
 func ContainsIDR(annexB []byte, isHEVC bool) bool {
-	i := 0
-	n := len(annexB)
-	for i+3 < n {
-		if annexB[i] == 0x00 && annexB[i+1] == 0x00 {
-			sc := 0
-			if annexB[i+2] == 0x01 {
-				sc = 3
-			} else if i+4 < n && annexB[i+2] == 0x00 && annexB[i+3] == 0x01 {
-				sc = 4
-			}
-			if sc > 0 && i+sc < n {
-				b := annexB[i+sc]
-				if isHEVC {
-					nt := (b >> 1) & 0x3F
-					if nt >= 16 && nt <= 21 {
-						return true
-					}
-				} else {
-					nt := b & 0x1F
-					if nt == 5 {
-						return true
-					}
-				}
-				i += sc + 1
-				continue
-			}
-		}
-		i++
-	}
-	return false
+	key, _ := stream.AnnexBFrameKind(annexB, isHEVC)
+	return key
 }
 
 // Cancel blocked stream I/O as well as stream creation during authentication.

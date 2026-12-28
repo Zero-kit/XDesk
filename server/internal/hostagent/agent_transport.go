@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -31,6 +32,10 @@ func supportsHotBitrate(pipeline string) bool {
 		strings.HasPrefix(pipeline, "DXGI + D3D11 + Hardware MFT")
 }
 
+func supportsAdaptiveBitrate(pipeline string) bool {
+	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline)
+}
+
 func sendLatestBitrate(ch chan int, kbps int) {
 	if ch == nil || kbps <= 0 {
 		return
@@ -56,12 +61,12 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 		ps.capLock.Unlock()
 		return
 	}
-	if ps.bitrateCh == nil || ps.applied.FPS <= 0 || !supportsHotBitrate(ps.applied.Pipeline) {
+	if ps.bitrateCh == nil || ps.applied.FPS <= 0 || !supportsAdaptiveBitrate(ps.applied.Pipeline) {
 		ps.capLock.Unlock()
 		return
 	}
-	// Always apply ABR bitrate adjustments hot in-place; tearing down capture/encoder via
-	// switchDisplay on REMB fluctuations causes 0.5-1.5s freeze stutters on WebRTC LAN.
+	// Let the active encoder consume the target. Native pipelines adjust
+	// in place. CLI pipelines debounce and reuse the same source and codec.
 	ps.applied.Bitrate = kbps
 	sendLatestBitrate(ps.bitrateCh, kbps)
 	// Serialize the requested target with the subsequent encoder acknowledgement.
@@ -83,6 +88,11 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	}
 	relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
 	ps.capLock.Lock()
+	if ps.abr != nil {
+		ps.abr.selectPath(fmt.Sprintf("%s:%d/%d/%d|%s:%d/%d/%d",
+			pair.Local.Address, pair.Local.Port, pair.Local.Protocol, pair.Local.Typ,
+			pair.Remote.Address, pair.Remote.Port, pair.Remote.Protocol, pair.Remote.Typ))
+	}
 	ps.usingTURN = relay
 	target := ps.routeBitrate(ps.targetQuality)
 	if target <= 0 || target == ps.targetBitrateKbps {
@@ -91,7 +101,7 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	}
 	ps.targetBitrateKbps = target
 	ps.abr.SetCeiling(target)
-	if ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) {
+	if ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsAdaptiveBitrate(ps.applied.Pipeline) {
 		ps.applied.Bitrate = target
 		sendLatestBitrate(ps.bitrateCh, target)
 		a.sendCaptureState(ps, ps.applied)
@@ -132,6 +142,19 @@ func rtcOfferCodec(sdp, requested string) string {
 	return codecH264
 }
 
+// A negotiated RTP payload is immutable. Do not start a track the host
+// cannot encode, even if the viewer offers it ahead of AVC.
+func rtcCaptureCodec(sdp, request, platform string, wayland, nativeOnly bool) string {
+	codec := rtcOfferCodec(sdp, request)
+	if codec == codecAV1 && (platform != "windows" && platform != "linux" || wayland || nativeOnly) {
+		codec = rtcOfferCodec(sdp, "")
+	}
+	if codec == codecHEVC && platform != "windows" && platform != "darwin" {
+		return codecH264
+	}
+	return codec
+}
+
 func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 	var offer webrtc.SessionDescription
@@ -141,10 +164,12 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 	var prefs struct {
 		Codec     string `json:"codec"`
+		AutoAV1   bool   `json:"auto_av1"`
 		Chroma444 bool   `json:"chroma_444"`
 	}
 	_ = json.Unmarshal(env.Payload, &prefs)
-	codec := rtcOfferCodec(offer.SDP, prefs.Codec)
+	nativeOnly := runtime.GOOS == "windows" && prefs.Codec == codecAV1 && nativeWindowsCapture(captureEncoderPreference(a.cfg.SessionSettings))
+	codec := rtcCaptureCodec(offer.SDP, prefs.Codec, runtime.GOOS, isLinuxWayland(), nativeOnly)
 
 	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token, env.Candidate)
 	if rootCtx.Err() != nil {
@@ -244,6 +269,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		cancel:             cancel,
 		videoTrack:         videoTrack,
 		targetCodec:        codec,
+		autoAV1:            codec == codecAV1 && prefs.AutoAV1,
 		chroma444:          codec == codecH264 && prefs.Chroma444,
 		audioTrack:         audioTrack,
 		rootCtx:            sessCtx,
@@ -532,6 +558,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		a.sendCtrlJSON(ps, readyMsg)
 	} else {
 		a.muteFor(slot)
+		a.seedRelayMedia(ps, env.Payload)
 		a.startCapture(ps, true)
 		if ps.audioTrack != nil {
 			ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
@@ -569,9 +596,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		AuthToken string `json:"auth_token"`
 		Opus      bool   `json:"opus_datagrams"`
 		Audio     bool   `json:"audio_enabled"`
-		Codec     string `json:"codec"`
-		HDR10     bool   `json:"hdr10"`
-		Chroma444 bool   `json:"chroma_444"`
+		videoPreferences
 	}
 	_ = json.Unmarshal(env.Payload, &req)
 	if req.AuthToken == "" {
@@ -648,9 +673,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	ps.probing.Store(env.Candidate)
 
 	ps.audioMuted.Store(!req.Audio)
-	ps.targetCodec = normalizeTargetCodec(req.Codec)
-	ps.chroma444 = req.Chroma444 && ps.targetCodec == codecH264
-	ps.hdr10 = req.HDR10 && supportsHDR10(true, ps.targetCodec, ps.chroma444)
+	ps.seedQUICMedia(req.videoPreferences)
 	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
 	ready := make(chan struct{})
 	active := func() bool {

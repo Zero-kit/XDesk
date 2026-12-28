@@ -16,6 +16,7 @@ type winOutput struct {
 	adapter, index, rotation int
 	device                   string
 	monitor                  uintptr
+	vendor                   uint32
 }
 
 var outputCache atomic.Pointer[map[uint32]winOutput]
@@ -105,7 +106,7 @@ func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func
 					}
 					info.Modes = supportedWindowsModes(adapter.ownedID, d.Name)
 				}
-				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation, strings.ToUpper(name), d.Monitor}, a, o) {
+				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation, strings.ToUpper(name), d.Monitor, 0}, a, o) {
 					o.release()
 					a.release()
 					return nil
@@ -190,7 +191,12 @@ func findOutput(id uint32, owner *desktopGPU) (winOutput, error) {
 			return false
 		}
 		selected = d
-		if owner != nil {
+		if owner == nil {
+			var desc adapterDesc
+			if int32(a.call(8, unsafe.Pointer(&desc))) >= 0 {
+				selected.vendor = desc.Vendor
+			}
+		} else {
 			a.call(1)
 			o.call(1)
 			owner.keep(a)

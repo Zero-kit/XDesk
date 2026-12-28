@@ -244,7 +244,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 
 	ctrl := controls(ctx)
-	only := nativeWindowsCapture()
+	only := nativeWindowsCapture(ctrl.encoder)
 	// AV1 currently uses FFmpeg hardware encoders. Do not let an
 	// existing AVC/HEVC MFT session override the requested codec.
 	if ctrl.av1 {

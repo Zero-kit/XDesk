@@ -38,7 +38,8 @@ try {
   const props = {
     theme: "system", health: { version: APP_VERSION, rttMs: 123 }, serverVersion: APP_VERSION,
     prefs: DEFAULT_PREFS, config: DEFAULT_HOST_CONFIG, user: { id: 1, username: name, is_admin: true },
-    device, devices: [device], deviceName: name, deviceOs: "macOS", displays: [], connState: "connected", hostRunning: true,
+    device, devices: [device], deviceName: name, deviceOs: "macOS", displays: [], connState: "connected", hostState: "offline",
+    draft: {}, winSvc: { installed: true, running: true, supported: true },
     perms: { supported: true, screen_recording: false, accessibility: false },
     signStatus: { supported: true, has_cert: false, app_signed: false, can_sign_app: true, app_path: "/Applications/XDesk.app" },
     adminCfg: null, publicHost: "", turnPublicPort: "3478", closeRegAfterSetup: true,

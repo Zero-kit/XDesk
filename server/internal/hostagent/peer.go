@@ -130,8 +130,10 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		ps.targetQuality = original.targetQuality
 		ps.targetFPS = original.targetFPS
 		ps.targetBitrateKbps = original.targetBitrateKbps
+		active := original.applied
 		if ps.targetCodec == "" {
 			ps.targetCodec = original.targetCodec
+			ps.autoAV1 = original.autoAV1
 			ps.chroma444 = original.chroma444
 			ps.hdr10 = original.hdr10
 		}
@@ -139,6 +141,26 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		ps.cursorOverlay = original.cursorOverlay
 		ps.activeDisplayID = original.activeDisplayID
 		original.capLock.Unlock()
+
+		// The pool key tracks the actual rate, or a pending resize target.
+		// A queued ABR request is not yet confirmation from the encoder.
+		// Keep the inherited hard cap separate: reducing it to the probe
+		// rate would also reduce the shared group's reconfiguration limit.
+		rate := 0
+		if active.FPS > 0 {
+			rate = active.poolBitrate()
+			if active.TargetKbps <= 0 && active.EncoderKbps > 0 {
+				rate = active.EncoderKbps
+			}
+		}
+		if ps.targetBitrateKbps <= 0 {
+			ps.targetBitrateKbps = rate
+		}
+		if ps.abr != nil && ps.targetBitrateKbps > 0 {
+			// Leave requestedKbps unset. The first direct preferences
+			// own the actual direct ceiling and handover ramp.
+			ps.abr.setCeiling(ps.targetBitrateKbps, rate)
+		}
 	}
 	a.peersMu.Lock()
 	ok := a.peers[slot.id] == slot && slot.ctx.Err() == nil && slot.peer == nil

@@ -146,8 +146,16 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 			var packet struct {
 				Type    string
 				Standby bool
+				TS      int64
 			}
-			if json.Unmarshal(data[1:], &packet) == nil && packet.Type == "stream.standby" {
+			if json.Unmarshal(data[1:], &packet) != nil {
+				continue
+			}
+			switch packet.Type {
+			case "relay.ping":
+				pong, _ := json.Marshal(map[string]any{"type": "relay.pong", "ts": packet.TS})
+				send(append([]byte{3}, pong...))
+			case "stream.standby":
 				standby <- packet.Standby
 				if !packet.Standby {
 					send([]byte{1, flags, 0, 0, 0, 0, 0x23})
@@ -186,6 +194,15 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 		t.Fatal("missing host blackout state on the initial relay")
 	}
 	root.VideoPresented()
+	// Even if auto mode promotes on its very first stats tick, the relay
+	// should have received a ping while it was still carrying the picture.
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for root.MetricsData(0, 0).RTTMs < 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if root.MetricsData(0, 0).RTTMs < 0 {
+		t.Fatal("automatic mode did not measure the active video relay")
+	}
 	root.SendGamepadState(0, 1, 0, 0, 0, 0, 0, 0)
 	if root.nativeHandoverIdle() {
 		t.Fatal("held gamepad should defer probing")
@@ -232,6 +249,12 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 		expectFrame(0x25)
 	}()
 	expectFrame(0x22)
+	root.handover.mu.Lock()
+	baseline := root.handover.delay.relayMS
+	root.handover.mu.Unlock()
+	if baseline < 0 {
+		t.Fatal("missing live relay RTT at promotion")
+	}
 	if !root.routed().privacyMode.Load() {
 		t.Fatal("promotion lost the host blackout state")
 	}
@@ -375,7 +398,31 @@ func TestNativeHandoverRetainsRelayUntilPresentation(t *testing.T) {
 	if !root.confirmNativeDirect(child) || m.warm != firstTimer {
 		t.Fatal("additional presentation callbacks restarted the standby window")
 	}
-	root.completeNativeDirect(child, nil)
+	// Disconnect after entering the last video callback, before the
+	// decoder queue reads the active attempt. The frame is still direct.
+	m.frameMu.Lock()
+	finished := make(chan struct{})
+	go func() {
+		root.completeNativeDirect(child, nil)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		m.frameMu.Unlock()
+		t.Fatal("fallback relabeled an in-flight direct frame as relay output")
+	case <-time.After(20 * time.Millisecond):
+	}
+	q := decoderQueue{frames: make(chan encodedFrame, 1)}
+	q.push(root, []byte{0, 0, 1, 0x26, 1}, "H.265", false)
+	m.frameMu.Unlock()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("relay did not resume after the direct callback returned")
+	}
+	if (<-q.frames).owner != child.attempt.Load() {
+		t.Fatal("the last direct frame crossed into the fallback decoder")
+	}
 	if root.routed() != root || m.warm != nil {
 		t.Fatal("candidate closure must restore the relay route")
 	}

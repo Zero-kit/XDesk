@@ -168,6 +168,11 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
 
     // --- 30s Live FPS Sparkline Chart ---
     CGFloat chartTop = gridTop + rowH * 3.0 + 4.0;
+    NSString *fallback = m[@"fallback_reason"];
+    if ([fallback isKindOfClass:[NSString class]] && fallback.length) {
+        drawMetricsText(fallback, NSMakeRect(pad, chartTop - 2, w - 2 * pad, 14), fontLbl, cMuted, NSTextAlignmentLeft);
+        chartTop += 16;
+    }
     NSRect chartRC = NSMakeRect(pad, chartTop, w - pad * 2.0, h - chartTop - 10.0);
     NSBezierPath *chartBox = [NSBezierPath bezierPathWithRoundedRect:chartRC xRadius:6.0 yRadius:6.0];
     [cSubtle setFill];

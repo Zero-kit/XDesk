@@ -294,7 +294,7 @@ export function fetchDevices(): Promise<{ devices: Device[] }> {
 }
 
 export function registerDevice(payload: Partial<Device> & { id: string; name: string }): Promise<{ device: Device }> {
-  return request("/api/devices/register", {
+  return timedRequest("/api/devices/register", {
     method: "POST",
     body: JSON.stringify(payload),
   });

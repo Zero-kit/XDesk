@@ -37,7 +37,7 @@ static BOOL presentHDR(XDeskVideoView *view, CVPixelBufferRef buf, uint64_t owne
         !matchesAttachment(buf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020) ||
         !matchesAttachment(buf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020) ||
         (view.window.screen && view.window.screen.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1.0)) {
-        xdeskViewerOnDecoderUnavailable(owner, 0);
+        xdeskViewerOnDecoderUnavailable(owner, XDeskHDR10);
         return NO;
     }
     AVSampleBufferDisplayLayer *layer = view.hdrLayer;
@@ -64,7 +64,7 @@ static BOOL presentHDR(XDeskVideoView *view, CVPixelBufferRef buf, uint64_t owne
 #pragma clang diagnostic pop
     }
     if (status == AVQueuedSampleBufferRenderingStatusFailed) {
-        xdeskViewerOnDecoderUnavailable(owner, 0);
+        xdeskViewerOnDecoderUnavailable(owner, XDeskHDR10);
         return NO;
     }
     if (!renderer.readyForMoreMediaData) return NO;
@@ -73,7 +73,7 @@ static BOOL presentHDR(XDeskVideoView *view, CVPixelBufferRef buf, uint64_t owne
     CMVideoFormatDescriptionRef desc = (__bridge CMVideoFormatDescriptionRef)view.hdrImageFormat;
     if (!desc || !CMVideoFormatDescriptionMatchesImageBuffer(desc, buf)) {
         if (CMVideoFormatDescriptionCreateForImageBuffer(NULL, buf, &desc) != noErr || !desc) {
-            xdeskViewerOnDecoderUnavailable(owner, 0);
+            xdeskViewerOnDecoderUnavailable(owner, XDeskHDR10);
             return NO;
         }
         view.hdrImageFormat = CFBridgingRelease(desc);
@@ -82,7 +82,7 @@ static BOOL presentHDR(XDeskVideoView *view, CVPixelBufferRef buf, uint64_t owne
     CMSampleTimingInfo timing = {kCMTimeInvalid, CMClockGetTime(CMClockGetHostTimeClock()), kCMTimeInvalid};
     CMSampleBufferCreateReadyWithImageBuffer(NULL, buf, desc, &timing, &sample);
     if (!sample) {
-        xdeskViewerOnDecoderUnavailable(owner, 0);
+        xdeskViewerOnDecoderUnavailable(owner, XDeskHDR10);
         return NO;
     }
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
@@ -105,7 +105,10 @@ static void releaseAV1Data(void *ref, void *block, size_t size) {
 @public
     _Atomic(void *) pendingImage;
     _Atomic(int32_t) queued;
+    _Atomic(uint64_t) generation;
     CFTimeInterval outputDue; // serial decode queue
+    CFTimeInterval lastSyncDecode;
+    CFTimeInterval lastBacklogLog;
 }
 @property (nonatomic, assign) uint64_t owner;
 @property (nonatomic, weak) XDeskVideoView *view;
@@ -126,7 +129,7 @@ static BOOL isAVC444Profile(NSData *sps) {
 
 static BOOL rejectVTFormat(uint64_t owner, int format, NSData *sps) {
     if (format == XDeskAVC && !isAVC444Profile(sps)) return NO;
-    xdeskViewerOnDecoderUnavailable(owner, format == XDeskAVC);
+    xdeskViewerOnDecoderUnavailable(owner, format);
     return YES;
 }
 
@@ -143,7 +146,11 @@ static void xdeskVTDecodeCallback(
     XDeskVideoView *view = route.view;
     if (!view || view.frameRoute != route) return;
     if (status != noErr || imageBuffer == NULL) {
-        if (status != noErr && sourceFrameRefCon) xdeskViewerOnDecoderUnavailable(route.owner, sourceFrameRefCon == &avc444FrameKey);
+        if (status != noErr && sourceFrameRefCon) {
+            int format = sourceFrameRefCon == &hdrFrameKey ? XDeskHDR10
+                : sourceFrameRefCon == &avc444FrameKey ? XDeskAVC : XDeskHEVC;
+            xdeskViewerOnDecoderUnavailable(route.owner, format);
+        }
         return;
     }
     if (sourceFrameRefCon == &hdrFrameKey) {
@@ -252,7 +259,7 @@ static CFTimeInterval nextVTOutput(int32_t queuedBehind, BOOL hasIDR, CFTimeInte
     return MAX(due + interval, now + interval / 4);
 }
 
-- (void)enqueueFrame:(NSData *)data owner:(uint64_t)owner format:(int)format config:(NSData *)config width:(int)width height:(int)height {
+- (void)enqueueFrame:(NSData *)data owner:(uint64_t)owner independent:(BOOL)independent format:(int)format config:(NSData *)config width:(int)width height:(int)height {
     if (owner == 0) return;
     XDeskDecodeRoute *route = self.frameRoute;
     if (route.owner != owner) {
@@ -267,12 +274,15 @@ static CFTimeInterval nextVTOutput(int32_t queuedBehind, BOOL hasIDR, CFTimeInte
             }
         }
     }
+    // A complete new GOP already in hand supersedes the pending work.
+    // Never skip a delta if an upcoming keyframe still needs cached headers.
+    uint64_t generation = independent ? atomic_fetch_add(&route->generation, 1) + 1 : atomic_load(&route->generation);
     CFTimeInterval queuedAt = CACurrentMediaTime();
     atomic_fetch_add(&route->queued, 1);
     dispatch_async(self.decodeQueue, ^{
         @autoreleasepool {
         int32_t queuedBehind = atomic_fetch_sub(&route->queued, 1) - 1;
-        if (self.frameRoute != route) return;
+        if (self.frameRoute != route || generation != atomic_load(&route->generation)) return;
         if (self.decoderRoute != route) {
             // Keep the prior callback context alive through VT invalidation.
             // A matching codec alone cannot establish reference continuity.
@@ -302,7 +312,7 @@ static CFTimeInterval nextVTOutput(int32_t queuedBehind, BOOL hasIDR, CFTimeInte
                 };
                 if (CMVideoFormatDescriptionCreate(NULL, 'av01', width, height,
                         (__bridge CFDictionaryRef)extensions, &desc) != noErr || !desc) {
-                    xdeskViewerOnDecoderUnavailable(owner, 0);
+                    xdeskViewerOnDecoderUnavailable(owner, XDeskAV1);
                     return;
                 }
                 self.cachedAV1Config = config;
@@ -382,7 +392,17 @@ static CFTimeInterval nextVTOutput(int32_t queuedBehind, BOOL hasIDR, CFTimeInte
         // once. Decode the references without presenting their stale images.
         // Only abandon the chain when the decoder has fallen behind in time.
         CFTimeInterval now = CACurrentMediaTime();
-        if (!hasIDR && queuedBehind >= 3 && now - queuedAt >= 0.100) {
+        // Creating a cold VT session can take longer than the entire queue
+        // budget. Give dependents a chance to catch up once their IDR decodes.
+        CFTimeInterval wait = now - MAX(queuedAt, route->lastSyncDecode);
+        if (!hasIDR && queuedBehind >= 2 && wait >= 0.033 && now - route->lastBacklogLog >= 10) {
+            route->lastBacklogLog = now;
+            NSLog(@"[viewer] VT decode backlog %.1f ms, %d newer frames", 1000 * wait, queuedBehind);
+        }
+        if (av1 && !hasIDR && queuedBehind >= 2 && wait >= 0.065) {
+            xdeskViewerOnAV1Backlog(owner);
+        }
+        if (!hasIDR && queuedBehind >= 3 && wait >= 0.100) {
             self.awaitingIDR = YES;
         }
         if (self.awaitingIDR) {
@@ -455,6 +475,7 @@ static CFTimeInterval nextVTOutput(int32_t queuedBehind, BOOL hasIDR, CFTimeInte
         OSStatus dSt = VTDecompressionSessionDecodeFrame(self.vtSession, sampleBuf, flags, tag, &flagsOut);
         CFRelease(sampleBuf);
         if (dSt == noErr) {
+            if (hasIDR) route->lastSyncDecode = CACurrentMediaTime();
             if (next != 0 && !(flagsOut & kVTDecodeInfo_FrameDropped)) route->outputDue = next;
             self.consecutiveDecodeErrors = 0;
         } else {

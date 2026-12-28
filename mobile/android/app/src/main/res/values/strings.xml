@@ -152,7 +152,10 @@
     <string name="balanced">"Balanced"</string>
     <string name="original">"Original"</string>
     <string name="frame_rate_limit">"Frame rate limit"</string>
-    <string name="hdr10_note">HDR10 requires Auto or H.265, 4:2:0 color, and QUIC or WebSocket. The stream uses SDR in view-only mode, when the host embeds the cursor in the video, or when HDR is unavailable.</string>
+    <string name="auto_codec_note">For Windows or Linux hosts, Balanced and Data saver try AV1 at frame rates supported by both devices. Original also tries AV1 with a bitrate limit or sustained congestion. HDR10 and 4:4:4 take priority.</string>
+    <string name="hdr10_display_required">This display does not report HDR10 support. The stream uses SDR.</string>
+    <string name="hdr10_decoder_required">This device lacks an H.265 Main10 hardware decoder. The stream uses SDR.</string>
+    <string name="hdr10_note">Enable HDR on the Windows host. Choose Auto or H.265, 4:2:0 color, and QUIC or WebSocket. The stream uses SDR in view-only mode, when the host embeds the cursor in the video, or when HDR is unavailable.</string>
     <string name="screen_encoder_failed">Screen sharing stopped because the video encoder failed. Try H.264 or a lower resolution.</string>
     <string name="shared_codec_unsupported">This phone cannot decode %1$s. Restart sharing on the source device using H.264.</string>
     <string name="video_codec">"Video codec"</string>
@@ -465,7 +468,7 @@
     <string name="install_update_failed">Could not open the Android package installer.</string>
     <string name="remote_update_scheduled">Remote update scheduled · v%1$s</string>
     <string name="remote_update_schedule">Schedule update</string>
-    <string name="remote_update_pending">Waiting for the device</string>
+    <string name="remote_update_pending">Waiting for an update check</string>
     <string name="remote_update_verifying">Verifying</string>
     <string name="remote_update_installing">Installing</string>
     <string name="remote_update_succeeded">Updated</string>

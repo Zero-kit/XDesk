@@ -27,7 +27,7 @@ Web 控制端 v0.6.1 实际运行画面，设备列表使用演示数据。[观�
 - **中英文界面**
   各端默认跟随系统语言。Web 和桌面端可在登录页或主界面顶栏的主题按钮旁切换简体中文和英语，Android 可在登录页或账号页切换。新开的原生 Viewer 和文件管理器沿用桌面端语言。详见[国际化维护说明](docs/i18n.md)。
 - **三端原生高性能 Viewer + 高帧率网页端**
-  macOS（VideoToolbox + Cocoa）、Windows（MediaFoundation 硬解 + D3D11 NV12 Shader + WASAPI）、Linux（FFmpeg VA-API/NVDEC + SDL2）全部提供原生硬解串流窗口；内置网页端支持 WebRTC H.265 优先协商、WS 中继动态 H.265、独立 `Web Worker + OffscreenCanvas WebGL2` 解码渲染与 `AudioWorklet` 低抖动音频播放，打开浏览器即可远控。
+  macOS（VideoToolbox + Cocoa）、Windows（Media Foundation 硬解 + D3D11 NV12 / P010 渲染 + WASAPI）、Linux（FFmpeg VA-API/NVDEC + SDL2）全部提供原生硬解串流窗口。内置网页端支持 WebRTC H.265 优先协商、WS 中继动态 H.265、独立 `Web Worker + OffscreenCanvas WebGL2` 解码渲染与 `AudioWorklet` 低抖动音频播放，打开浏览器即可远控。
 - **设备墙与多端会话**
   设备卡片显示系统、显卡和可用的 CPU、内存数据。桌面主机上报本次进程已实际输出过的编码，首次串流前可能为空。手机上报本次共享使用的编码。桌面预览按可见范围加载，触屏可点按预览右上角刷新。开启隐私模式后，在线设备墙会隐藏该主机的预览，仍可连接。服务端、桌面端和 Android 端需配套升级。在「账号与安全」中可按设备名、系统和最近活跃时间识别并注销会话。
 - **Android 控制与屏幕共享**
@@ -35,7 +35,7 @@ Web 控制端 v0.6.1 实际运行画面，设备列表使用演示数据。[观�
 - **多路径智能传输与优先级队列**
   支持 QUIC、WebRTC P2P、TURN 和单端口 WS 中转。连接桌面主屏时，自动模式可先通过 WS 中转出画面，再在后台探测直连。观看 Android 共享时优先尝试直连，浏览器使用 WebRTC，原生端可先尝试 QUIC。WebRTC 异步发送 RTP 视频包，WS 中转将控制、音频和视频分开排队。遇到视频积压时，两条路径都会丢弃过时画面并请求关键帧，减少操作后的等待时间。
 - **硬件编解码与自适应码率（ABR）**
-  支持 Apple VideoToolbox、NVIDIA NVENC、AMD AMF、Intel QSV 和 H.264 / H.265 / AV1，实际编码取决于主机硬件、接收端解码能力和连接方式。开启 ABR 后，macOS VideoToolbox 和支持动态调节的 Windows 硬件 MFT 可根据网络状况实时调整视频码率。Windows 解码遇到不兼容码流时自动回退到 4:2:0 / H.264。
+  支持 Apple VideoToolbox、NVIDIA NVENC、AMD AMF、Intel QSV 和 H.264 / H.265 / AV1，实际编码取决于主机硬件、接收端解码能力和连接方式。开启 ABR 后，macOS VideoToolbox 和支持动态调节的 Windows 硬件 MFT 可根据网络状况实时调整视频码率。Windows、macOS 和 Android 控制端无法呈现 HDR10 时优先保留 H.265 并退回 SDR，其他解码不兼容时可回退到 4:2:0 / H.264。
 - **游戏与办公级输入体验**
   智能鼠标可在 FPS 相对视角和桌面绝对定位之间切换。桌面端支持 `Cmd / Ctrl` 互换、文本及 PNG 剪贴板。Windows 和 Linux 主机可向对应玩家回传手柄震动。获授权的 macOS 主机可使用通用虚拟手柄，并向兼容 HID Haptics 的程序提供震动接口。主机用户也可开启键鼠映射。详见[手柄输入与震动](#手柄输入与震动)。
 - **Web 麦克风转发**
@@ -149,16 +149,19 @@ Android 客户端支持 Android 8.0（API 26）及以上版本，APK 包含 `arm
 
 ### 编码和显示选择
 
-- 通常使用「自动」。希望节省带宽时可以试选 AV1，对比相同画质下的实际码率和延迟。Windows 和 Linux X11 的 AV1 发送依赖 FFmpeg 和显卡硬编，Android 屏幕共享依赖硬件编码器。WebRTC 需要双方协商成功，QUIC 和 WS 也会检查接收端能力。AV1 仅用于 SDR。
+- 「自动」支持 120 / 144 FPS 下使用 AV1。控制 Windows 或 Linux X11 桌面时，均衡和省流画质会在本机具备解码能力时尝试 AV1，主机需要 FFmpeg 和可用的 AV1 硬件编码器。原画画质设置视频限速时也可尝试。不限速时，WS 和 QUIC 可以根据持续的网络压力切换编码。WebRTC 以双方协商的编码为准。
+- AV1 用于 SDR。HDR10 优先使用 H.265 Main10，文字模式优先使用 H.264 4:4:4。自动 AV1 持续出现编解码积压时，优先保留请求的帧率上限并回退到 H.265 或 H.264。降低帧率后可重新评估。实际编码和回退原因见串流统计。
+- Windows 的「本机被控 → 视频编码器」控制硬件编码器优先级。使用系统服务时，下次启动采集会读取已保存的选择，无需重新安装服务。选择「仅原生硬件」会停用 FFmpeg 硬编及依赖它的 AV1 发送。
 - 文字模式请求 H.264 4:4:4，Web 等待主机回报实际采样后才点亮按钮。主机无法输出 4:4:4 或浏览器无法解码时回退至 4:2:0。Windows 主机请求远程光标或 4:4:4 时优先尝试 FFmpeg。仅使用原生采集或 FFmpeg 不可用时会尝试原生 4:2:0 保持画面，此时无法保证硬件光标已合成到视频。主机报告无法合成时，控制端恢复本地指针。
 - 手机共享在开始时确定一种编码。若观看者无法解码，请在手机上选 H.264 后重新共享。
-- HDR10 为默认关闭的实验功能。被控端需要 Windows HDR 屏幕、支持浮点采集和 P010 转换的显卡及 HEVC Main10 编码。控制端需要支持扩展动态范围显示和 HEVC 硬解的 Mac，或支持 HDR10 显示和 Main10 硬解的 Android 设备。
-- 在控制端选择「自动」或 H.265、4:2:0 和「自动」或 WS 中转，打开 HDR10。只有 QUIC 和 WS 可传 HDR10。WebRTC、浏览器、仅观看、主机内嵌光标、AV1 和不符合要求的设备使用 SDR。跨机型色彩和延迟需在实际硬件上验证。
+- HDR10 为默认关闭的实验功能。Windows 被控端需开启 HDR，支持浮点采集、P010 转换和 HEVC Main10 硬编。原生控制端可使用开启 HDR 的 Windows、支持扩展动态范围显示的 Mac 或支持 HDR10 显示的 Android 设备，均需支持 HEVC Main10 硬解。
+- 在桌面控制端的「串流与输入」中，选择「自动」或 H.265、4:2:0 和「自动」或 WS 中转，打开「允许 HDR10（实验性）」。连接后使用本地光标。只有 QUIC 和 WS 可传 HDR10。WebRTC、浏览器、仅观看、主机内嵌光标、AV1 和不符合要求的设备使用 SDR。
+- Windows 控制端需在 10 位屏幕上开启系统 HDR，并支持硬解输出 P010。按 `Ctrl+Shift+I` 查看实际动态范围。窗口移到 SDR 屏幕后会回退到 SDR。回到 HDR 屏幕后，关闭串流窗口并重新连接可再次检测。跨机型色彩和延迟需在实际硬件上验证。
 
 Linux 被控端按桌面环境准备采集依赖。
 
 - **X11**　安装支持 `x11grab`、`mpdecimate`、H.264 编码和 AVI 封装的 FFmpeg。可用 NVENC、VA-API 或 `libx264`。AV1 需要支持该编码的 NVENC 或 VA-API 和 IVF 封装。AVI 仅用于 H.264 本机管道标记帧边界，静态画面的最后一帧无需等待下一帧即可发送。
-- **Wayland**　当前提供单画面采集。优先使用支持 ScreenCast 和 RemoteDesktop 的 `xdg-desktop-portal` 后端、PipeWire、Python 3 的 PyGObject（Gio / GLib）及 GStreamer。请确认 `gst-launch-1.0` 和 `pipewiresrc`、`videorate`、`videoconvert`、`x264enc`、`multipartmux`、`fdsink` 等插件可用。wlroots 桌面还可使用支持 `libx264` 和 AVI 封装的 `wf-recorder`。
+- **Wayland**　当前提供单画面采集。优先使用支持 ScreenCast 和 RemoteDesktop 的 `xdg-desktop-portal` 后端、PipeWire、Python 3 的 PyGObject（Gio / GLib）及 GStreamer。安装 GStreamer 的 `Gst-1.0` 类型信息后，支持动态调码的 `x264enc` 可在同一次屏幕授权内直接改码率、请求关键帧。控制端切到后台时，采集管道在转色和编码前限帧，回到前台时请求新关键帧。缺少该组件时自动改用命令行管道。请确认 `gst-launch-1.0` 和 `pipewiresrc`、`videorate`、`valve`、`videoconvert`、`x264enc`、`multipartmux`、`fdsink` 等插件可用。wlroots 桌面还可使用支持 `libx264` 和 AVI 封装的 `wf-recorder`。
 - **Wayland 输入授权**　在桌面门户中选择屏幕并允许键盘和鼠标控制。仅允许分享画面时无法使用完整的远程输入。自动锁鼠需要指针控制权限及桌面通过 PipeWire 提供的 `SPA_META_Cursor`。本地光标模式支持自动锁鼠。Web 和桌面 WebView 在控制模式下还可单独绘制远程光标，同时保留自动锁鼠，切换时复用已有元数据流。直接将指针嵌入视频时没有独立元数据。桌面未提供光标状态时可手动选择相对或绝对模式。
 
 ---
@@ -457,7 +460,7 @@ python3 scripts/check-i18n.py
 <summary><b>展开查看串流画质、显卡编码、音频、剪贴板与多会话排查细节</b></summary>
 
 - **视频码率与流量**　各画质档位的直连和中转目标见 [stream.json](config/stream.json) 的 `qualityKbps`。设置本机上限后，视频编码目标取线路档位和上限中的较低值。持续 2 Mbps 的视频每小时约用 900 MB，音频、重传和协议开销另计。关键帧可能造成短时流量峰值。
-- **自适应码率**　支持实时调节的编码器会在开启 ABR 后根据丢包、丢帧、延迟和拥塞情况调整码率，网络恢复后逐步回升。FFmpeg 和 GStreamer 在启动采集时设置码率，切换画质或线路可能重启采集。实际帧率还受主机刷新率限制。
+- **自适应码率**　开启 ABR 后，主机根据丢包、丢帧、往返延迟和队列积压调整码率，网络恢复后逐步回升。支持实时调节的编码器直接更新目标。Windows 物理屏和虚拟屏的 FFmpeg 直接硬编、Linux X11 的硬编及资源充足时的 libx264 会在旧画面继续输出时预热新进程，等到首个独立可解码的关键帧再切换。Wayland 优先在同一个 PipeWire 会话内调整 GStreamer 编码器。设备只允许单个编码会话、系统负载高或采集组件缺少动态调节能力时，仍可能因重开管道而短暂停顿。Windows 和 macOS 原生采集会在码率稳定跨档后重新计算编码分辨率。实际帧率受主机刷新率、硬件吞吐和网络状况影响。
 - **浏览器声音与设备墙预览**：Web 端若被浏览器自动播放策略拦截静音，首次点击或触控远程画面会自动解除静音恢复声音（WS 中转音频需通过 HTTPS 或 `localhost` 访问）；macOS 被控端需授予「屏幕录制」权限。
 - **智能鼠标**　选择“自动”后，被控端每 8 毫秒采样，检测到锁定立即切换，连续 40 毫秒检测到自由光标后解锁。原生查看器按 2 毫秒聚合相对移动，Web 默认 3 毫秒。以上为程序参数，实际延迟还取决于输入设备、网络、编解码和显示器。
 - **常用快捷键**　Windows 和 Linux 原生查看器按 `Ctrl+Alt+L` 锁定或解锁鼠标，`Ctrl+Alt+V` 切换仅观看，`Ctrl+Shift+I` 查看性能，`F11` 或 `Ctrl+Alt+F` 切换全屏。macOS 对应 `⌃⌥L`、`⌃⌥V`、`⌘⇧I` 和 `⌃⌘F`。按 `Ctrl+Alt+Shift+L`（macOS 为 `⌃⌥⇧L`）恢复智能鼠标自动识别。Web 按 `Ctrl/Cmd+Shift+H` 收起或展开工具栏，`Ctrl/Cmd+Shift+I` 或 `O` 查看性能，`Ctrl+Alt+V` 切换仅观看。

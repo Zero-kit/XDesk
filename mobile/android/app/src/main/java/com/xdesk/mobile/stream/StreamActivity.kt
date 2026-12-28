@@ -64,6 +64,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_DEVICE_NAME = "device_name"
         const val EXTRA_DEVICE_OS = "device_os"
+        const val EXTRA_DEVICE_RESOLUTION = "device_resolution"
+        const val EXTRA_DEVICE_REFRESH = "device_refresh"
         const val EXTRA_VIEW_ONLY = "view_only"
     }
 
@@ -79,7 +81,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var gamepadController: GamepadController
     private lateinit var externalInput: ExternalInput
     private lateinit var streamClipboard: StreamClipboard
-    private var resumed = false
+    @Volatile private var resumed = false
     private var clipboardAvailable by mutableStateOf(false)
 
     @Volatile private var videoDecoder: HardwareVideoDecoder? = null
@@ -99,6 +101,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var cursorMode by mutableStateOf("local")
     private var confirmedChroma by mutableStateOf<Boolean?>(null)
     private var deviceOs = ""
+    private lateinit var sourceDisplay: SourceDisplay
+    private var av1Decoder: Av1Decoder? = null
 
     private var statusText by mutableStateOf(msgText(R.string.connecting_label))
     private var statsText by mutableStateOf("")
@@ -111,6 +115,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var streamQuality by mutableStateOf("balanced")
     private var sourceVideoSpec by mutableStateOf("")
     private var decodedVideoSpec by mutableStateOf("")
+    private var fallbackReason by mutableStateOf("")
+    private var decodedSize by mutableStateOf("")
     private var decoderGeneration = 0
     @Volatile private var sessionGeneration = 0
     private var toolbarVisible by mutableStateOf(false)
@@ -155,6 +161,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         hudPrefs = prefs
         touchMode = prefs.touchMode
         deviceOs = intent.getStringExtra(EXTRA_DEVICE_OS).orEmpty()
+        sourceDisplay = parseSourceDisplay(
+            intent.getStringExtra(EXTRA_DEVICE_RESOLUTION), intent.getIntExtra(EXTRA_DEVICE_REFRESH, 0),
+        )
         fixedViewOnly = isMobileOs(deviceOs)
         viewOnly = fixedViewOnly || intent.getBooleanExtra(EXTRA_VIEW_ONLY, false)
         audioOn = prefs.audioEnabled
@@ -177,7 +186,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         audioPlayer = LowLatencyAudioPlayer()
 
         touchController = TouchGestureController(
-            mainHandler = mainHandler,
+            postAtTime = { task, at -> mainHandler.postAtTime(task, at) },
+            removeCallbacks = { task -> mainHandler.removeCallbacks(task) },
             density = resources.displayMetrics.density,
             getTouchMode = { if (canSendInput) touchMode else "view" },
             isRemoteLocked = { remoteCursorLocked },
@@ -238,7 +248,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     externalInput.mouse(ev)
                     true
                 } else {
-                    if (ev.actionMasked == MotionEvent.ACTION_DOWN && remoteCursorLocked && !viewOnly) {
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN && canSendInput) {
                         view.requestUnbufferedDispatch(ev)
                     }
                     touchController.onTouch(ev) { view.performClick() }
@@ -302,7 +312,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty(),
                         deviceOs = deviceOs,
                         statusText = statusText,
-                        statsText = if (showMetrics) statsText else "",
+                        statsText = if (!showMetrics || statsText.isBlank()) "" else
+                            listOf(statsText, fallbackReason).filter(String::isNotBlank).joinToString("\n"),
                         hudStatsText = if (toolbarVisible) hudStatsText else "",
                         prefs = hudPrefs,
                         canReconnect = canReconnect,
@@ -325,10 +336,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         },
                         displayBusy = displayBusy,
                         streamQuality = streamQuality,
-                        sourceVideoSpec = if (!toolbarVisible) "" else listOfNotNull(
-                            decodedVideoSpec, confirmedChroma?.let { if (it) "4:4:4" else "4:2:0" }, sourceVideoSpec,
-                        )
-                            .filter(String::isNotEmpty).joinToString(" · "),
+                        sourceVideoSpec = if (!toolbarVisible) "" else {
+                            val format = listOfNotNull(
+                                decodedVideoSpec, confirmedChroma?.let { if (it) "4:4:4" else "4:2:0" },
+                                decodedSize, sourceVideoSpec,
+                            ).filter(String::isNotEmpty).joinToString(" · ")
+                            listOf(format, fallbackReason).filter(String::isNotBlank).joinToString("\n")
+                        },
                         chromaChecked = chromaSwitchValue(hudPrefs.chroma444, confirmedChroma),
                         onQuality = { quality ->
                             streamQuality = quality
@@ -337,6 +351,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         },
                         onFpsCap = { fps ->
                             savePrefs { copy(fpsCap = fps) }
+                            videoDecoder?.setFrameRate(sourceDisplay.targetFps(fps))
                             // Leave the active ABR quality and its recovery ceiling unchanged.
                             session?.sendStreamPrefs("", fps.toLong())
                         },
@@ -477,10 +492,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         return true
     }
 
-    private fun refreshHudStats() {
+    private fun refreshHudStats(includeToolbar: Boolean = true) {
+        val snapshot = runCatching {
+            JSONObject(session?.metricsJSON(videoW.toLong(), videoH.toLong()).orEmpty())
+        }.getOrNull()
+        fallbackReason = snapshot?.optString("fallback_reason").orEmpty()
+        if (!includeToolbar) return
         shortcutsJSON = if (viewOnly) "[]" else session?.shortcutsJSON() ?: "[]"
-        hudStatsText = runCatching {
-            val snapshot = org.json.JSONObject(session?.metricsJSON(videoW.toLong(), videoH.toLong()).orEmpty())
+        hudStatsText = if (snapshot == null) "" else {
             val path = when (snapshot.optString("mode_id")) {
                 "p2p" -> "P2P"
                 "lan" -> "LAN"
@@ -491,7 +510,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             val rtt = snapshot.optLong("rtt_ms", -1)
             listOfNotNull(path.takeIf { it.isNotBlank() }, if (rtt >= 0) "${rtt} ms" else null,
                 "${snapshot.optInt("fps")} fps").joinToString(" · ")
-        }.getOrDefault("")
+        }
     }
 
     private fun showToolbar() {
@@ -528,6 +547,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         statsText = ""
         sourceVideoSpec = ""
         decodedVideoSpec = ""
+        fallbackReason = ""
+        decodedSize = ""
         hudStatsText = ""
         shortcutsJSON = "[]"
         audioPlayer.write(null)
@@ -578,6 +599,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun surfaceCreated(holder: SurfaceHolder) {
         val generation = ++decoderGeneration
         decodedVideoSpec = ""
+        decodedSize = ""
+        av1Decoder = hardwareVideoCodecs.av1Decoder(sourceDisplay)
         videoDecoder = HardwareVideoDecoder(
             surface = holder.surface,
             initialRotation = requestedRotation,
@@ -586,13 +609,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     if (generation != decoderGeneration) return@post
                     videoW = w
                     videoH = h
+                    decodedSize = "${w}×$h"
                     displayedRotation = rotation
                     updateVideoAspectLayout()
                 }
             },
-            onRequestKeyframe = { session?.requestKeyframe() },
-            onPresented = { session?.videoPresented() },
-            onPreferH264 = { session?.preferH264() },
+            onRequestKeyframe = { if (resumed) session?.requestKeyframe() },
+            onPresented = { routeId, dropped, lateAv1 -> session?.videoPresented(routeId, dropped, lateAv1) },
+            onDecoderFailed = { routeId -> session?.videoDecoderFailed(routeId) ?: true },
             fixedSource = fixedViewOnly,
             onOutputChanged = { output ->
                 mainHandler.post { if (generation == decoderGeneration) decodedVideoSpec = output }
@@ -611,7 +635,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             },
         )
-        if (session == null) startSessionIfNeeded() else session?.requestKeyframe()
+        videoDecoder?.setSource(sourceDisplay, av1Decoder, hudPrefs.fpsCap)
+        if (session == null) startSessionIfNeeded() else if (resumed) session?.requestKeyframe()
         registerNetworkHandover()
     }
 
@@ -627,7 +652,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 previous = network
                 // Registration itself reports the current network. Don't restart
                 // capture during the initial handshake.
-                if (old != null && old != network) mainHandler.post { session?.requestKeyframe() }
+                if (old != null && old != network) mainHandler.post { if (resumed) session?.requestKeyframe() }
             }
         }
         networkCallback = cb
@@ -658,7 +683,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         val video = hardwareVideoCodecs.request(
             prefs.codec, prefs.hdr10, surfaceView.display.supportsHdr10(),
-            prefs.chroma444, prefs.transportMode, fixedViewOnly,
+            fixedViewOnly,
         )
         val cfg = Config().apply {
             setServerURL(login.serverUrl)
@@ -671,6 +696,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             setChroma444(prefs.chroma444)
             setCodec(video.codec)
             setAV1(video.av1)
+            setDisableHEVC(video.disableHevc)
+            setAV1MaxFPS((av1Decoder?.maxFps ?: 0).toLong())
+            setDeviceRefresh(sourceDisplay.refresh.toLong())
+            setAV1Unavailable(!fixedViewOnly && prefs.codec == "av1" && !video.av1)
+            setHDR10Unavailable(!fixedViewOnly && prefs.hdr10 && !video.hdr10 &&
+                (prefs.codec == "auto" || prefs.codec == "h265"))
             setHDR10(video.hdr10)
             setTransportMode(prefs.transportMode)
             setAudioEnabled(prefs.audioEnabled)
@@ -688,14 +719,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
         Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
         session = Mobilecore.newSession(cfg, object : Listener {
-            override fun onVideoFrame(data: ByteArray?, codec: String?, av1Key: Boolean, hdr10: Boolean) {
+            override fun onVideoFrame(data: ByteArray?, codec: String?, av1Key: Boolean, hdr10: Boolean, routeId: Long) {
                 if (generation == sessionGeneration && data != null && data.isNotEmpty()) {
-                    videoDecoder?.decodeFrame(data, codec ?: "h264", av1Key, hdr10)
+                    videoDecoder?.decodeFrame(data, codec ?: "h264", av1Key, hdr10, routeId)
                 }
             }
 
             override fun onAudioPCM(pcm16LE: ByteArray?) {
-                if (generation == sessionGeneration && audioOn) audioPlayer.write(pcm16LE)
+                if (generation == sessionGeneration && resumed && audioOn) audioPlayer.write(pcm16LE)
             }
 
             override fun onStatus(status: String?) {
@@ -726,6 +757,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 postForSession {
                     if (!quality.isNullOrBlank()) streamQuality = quality
                     if (pipeline.isNullOrBlank()) confirmedChroma = null
+                    if (fps in 2L..144L) videoDecoder?.setFrameRate(sourceDisplay.targetFps(fps.toInt()))
                     sourceVideoSpec = if (fixedViewOnly && fps > 0 && bitrateKbps > 0)
                         "$fps FPS · $bitrateKbps kbps" else ""
                 }
@@ -780,7 +812,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             override fun onStats(statsLine: String?) {
                 postForSession {
                     statsText = statsLine.orEmpty()
-                    if (toolbarVisible) refreshHudStats()
+                    if (toolbarVisible || showMetrics) refreshHudStats(includeToolbar = toolbarVisible)
                 }
             }
 
@@ -790,7 +822,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }.getOrNull() ?: return
                 postForSession {
                     val old = displayTabs.find { it.active }?.id
-                    val next = tabs.find { it.active }?.id
+                    val active = tabs.find { it.active }
+                    val next = active?.id
+                    if (active != null && active.width > 0 && active.height > 0) {
+                        updateSourceDisplay(SourceDisplay(active.width, active.height, active.hz))
+                    }
                     if (old != next) {
                         if (old != null) displayViewports[old] = viewport
                         applyViewportTransform(displayViewports[next] ?: ViewportState())
@@ -807,7 +843,19 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         })
         if (cursorMode == "remote" && !fixedViewOnly) session?.setRemoteCursor(true)
         session?.start()
+        if (!resumed) session?.setHidden(true)
         refreshInputAccess()
+    }
+
+    private fun updateSourceDisplay(display: SourceDisplay) {
+        if (display == sourceDisplay) return
+        sourceDisplay = display
+        av1Decoder = hardwareVideoCodecs.av1Decoder(display)
+        videoDecoder?.setSource(display, av1Decoder, hudPrefs.fpsCap)
+        if (fixedViewOnly || hudPrefs.codec != "auto") return
+        val current = session ?: return
+        val maxFps = av1Decoder?.maxFps ?: return
+        current.setAV1Display(maxFps.toLong(), display.refresh.toLong())
     }
 
     private fun refreshInputAccess() {
@@ -861,6 +909,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (::gamepadController.isInitialized) gamepadController.reset()
         releaseLatchedModifiers()
         session?.setHidden(true)
+        if (::audioPlayer.isInitialized) audioPlayer.write(null)
         super.onPause()
     }
 

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"runtime"
 	"sync/atomic"
 	"syscall"
@@ -45,35 +44,46 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 			return
 		}
 		defer procMFShutdown.Call()
-		errCh <- runNativeGPUOnThread(ctx, track, fps, kbps)
+		var resize resizePlan
+		for {
+			err := runNativeGPUOnThread(ctx, track, fps, &kbps, &resize)
+			if err == errResizeMFT && ctx.Err() == nil {
+				continue // reopen D3D surfaces on the same OS thread and GPU pool
+			}
+			errCh <- err
+			return
+		}
 	}()
 	return <-errCh
 }
 
-func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps, kbps int) error {
-	g := desktopGPU{hdr10: controls(ctx).hdr10}
+func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps int, kbps *int, resize *resizePlan) error {
+	g := desktopGPU{resize: resize, hdr10: controls(ctx).hdr10}
 	defer g.close()
-	if e := g.open(fps, kbps, controls(ctx).display); e != nil {
+	if e := g.open(fps, *kbps, controls(ctx).display); e != nil {
 		return e
 	}
 	log.Printf("[capture] DXGI %dx%d (enc %dx%d) adapter=%q LUID=%016x", g.w, g.h, g.encW, g.encH, g.name(), g.desc.LUID)
-	if !nativeWindowsCapture() && !matchesVendor(os.Getenv("XDESK_ENCODER"), g.desc.Vendor) {
+	if pref := controls(ctx).encoder; !nativeWindowsCapture(pref) && !matchesVendor(pref, g.desc.Vendor) {
 		return fmt.Errorf("desktop GPU does not match preferred vendor")
 	}
 	if g.hdr10 {
-		return g.tryEncoders(ctx, track, fps, &kbps, true)
+		return g.tryEncoders(ctx, track, fps, kbps, true)
 	}
 	if w, ok := track.(CodecAwareSampleWriter); ok && w.PreferHEVC() {
-		err := g.tryEncoders(ctx, track, fps, &kbps, true)
+		err := g.tryEncoders(ctx, track, fps, kbps, true)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if err == errResizeMFT {
+			return err
 		}
 		log.Printf("[capture] native HEVC unavailable: %v", err)
 		if _, locked := track.(*rtcWriter); locked {
 			return err
 		}
 	}
-	return g.tryEncoders(ctx, track, fps, &kbps, false)
+	return g.tryEncoders(ctx, track, fps, kbps, false)
 }
 
 func mfAttributes() (*comObj, error) {
@@ -82,6 +92,7 @@ func mfAttributes() (*comObj, error) {
 	return a, checkHR("MFCreateAttributes", hr)
 }
 
+var errResizeMFT = errors.New("reopen D3D capture at a different scale")
 var errReconfigureMFT = errors.New("reopen MFT with a lower bitrate cap")
 
 func (g *desktopGPU) tryEncoders(ctx context.Context, track SampleWriter, fps int, kbps *int, hevc bool) error {
@@ -131,6 +142,9 @@ func (g *desktopGPU) tryEncoders(ctx context.Context, track SampleWriter, fps in
 		// requires a new output media type to honor a tighter cap.
 		for {
 			e = g.encode(ctx, a, track, fps, kbps, codec, out.GuidSubtype)
+			if e == errResizeMFT {
+				return e
+			}
 			if e != errReconfigureMFT || ctx.Err() != nil {
 				break
 			}
@@ -445,7 +459,7 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 				if !isKey {
 					return fmt.Errorf("first sample lacks Annex B codec headers or keyframe")
 				}
-				if g.hdr10 && !hdr10SPS(data) {
+				if g.hdr10 && !stream.HDR10SPS(data) {
 					return fmt.Errorf("encoder did not produce Main10 BT.2020 PQ")
 				}
 				if cw, ok := track.(CodecAwareSampleWriter); ok {
@@ -502,13 +516,28 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 					} else if mustReconfigureMFT(ctx, *kbps, next) {
 						log.Printf("[capture] MFT requires a new media type for %d kbps cap", next)
 						*kbps = next
+						w, h := ScaledEncodeSize(int(g.w), int(g.h), next)
+						if w != int(g.encW) || h != int(g.encH) {
+							*g.resize = resizePlan{next: now.Add(12 * time.Second)}
+							return errResizeMFT
+						}
+						*g.resize = resizePlan{next: g.resize.next}
 						return errReconfigureMFT
 					} else {
 						log.Printf("[capture] MFT rejected %d kbps, retaining %d kbps", next, *kbps)
 					}
-					notifyCapture(ctx, captureState{Pipeline: name, FPS: fps, Bitrate: *kbps, Rotation: g.rotation, HDR10: g.hdr10})
+					g.resize.update(now, int(max(g.w, g.h)), int(max(g.encW, g.encH)), next, false)
+					state := captureState{Pipeline: name, FPS: fps, Bitrate: *kbps, Rotation: g.rotation, HDR10: g.hdr10, encodedCodec: annexBCodec(isHEVC)}
+					if !g.resize.due.IsZero() {
+						state.TargetKbps = next
+					}
+					notifyCapture(ctx, state)
 				}
 			default:
+			}
+			if next := g.resize.take(now); next > 0 {
+				*kbps = next
+				return errResizeMFT
 			}
 		}
 		if !desktopDue(sent, now, changed, force) {

@@ -315,6 +315,23 @@ func renderLinuxMetricsRGBA(m ViewerMetrics) ([]byte, int, int) {
 	cv.fillRect(chartX, chartY, chartW, chartH, cSubtle)
 	cv.strokeRect(chartX, chartY, chartW, chartH, cBorder)
 	cv.drawText(chartX+7, chartY+5, "FPS 30S", 1, cMuted)
+	// The small bitmap font has a limited character set.
+	switch m.FallbackCode {
+	case "av1_host":
+		cv.drawText(chartX+72, chartY+5, "HOST AV1 FALLBACK", 1, cMuted)
+	case "av1_decoder":
+		cv.drawText(chartX+72, chartY+5, "AV1 DECODE FAILED", 1, cMuted)
+	case "av1_host_overloaded":
+		cv.drawText(chartX+72, chartY+5, "AV1 ENCODER OVERLOAD", 1, cMuted)
+	case "av1_decoder_overloaded":
+		cv.drawText(chartX+72, chartY+5, "AV1 DECODER OVERLOAD", 1, cMuted)
+	case "av1_display":
+		cv.drawText(chartX+72, chartY+5, "AV1 DISPLAY LIMIT", 1, cMuted)
+	case "av1_unavailable":
+		cv.drawText(chartX+72, chartY+5, "AV1 CHECK FAILED", 1, cMuted)
+	case "hdr_unavailable":
+		cv.drawText(chartX+72, chartY+5, "HDR10 CHECK FAILED", 1, cMuted)
+	}
 
 	if len(m.FPSHistory) >= 2 {
 		maxV := 60

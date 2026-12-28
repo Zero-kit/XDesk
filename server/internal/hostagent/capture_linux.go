@@ -8,9 +8,11 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"xdesk/server/internal/product"
 )
@@ -78,7 +80,7 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) 
 					"-c:v", "h264_nvenc", "-profile:v", "high444p", "-preset", "p1", "-tune", "ull",
 					"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
 					"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
-					"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
+					"-vf", idleFilterFor(fps, "yuv444p"), "-force_key_frames", idleKeyframes,
 					"-pix_fmt", "yuv444p",
 				),
 			})
@@ -87,8 +89,8 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) 
 				args: append(append([]string{}, baseIn...),
 					"-c:v", "libx264", "-profile:v", "high444", "-preset", "ultrafast", "-tune", "zerolatency",
 					"-x264-params", "repeat-headers=1",
-					"-bf", "0", "-g", gopStr, "-b:v", brStr,
-					"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
+					"-bf", "0", "-g", gopStr, "-b:v", brStr, "-maxrate", brStr, "-bufsize", x264Buffer(bitrateKbps),
+					"-vf", idleFilterFor(fps, "yuv444p"), "-force_key_frames", idleKeyframes,
 					"-pix_fmt", "yuv444p",
 				),
 			})
@@ -126,7 +128,7 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) 
 			args: append(append([]string{}, baseIn...),
 				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
 				"-x264-params", "repeat-headers=1",
-				"-bf", "0", "-g", gopStr, "-b:v", brStr,
+				"-bf", "0", "-g", gopStr, "-b:v", brStr, "-maxrate", brStr, "-bufsize", x264Buffer(bitrateKbps),
 				"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
 				"-pix_fmt", "yuv420p",
 			),
@@ -150,6 +152,54 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) 
 	}
 	addX11()
 	return cands
+}
+
+func linuxWarmPolicy(name string, fps int) *cliWarmPolicy {
+	if fps <= 1 || !strings.HasPrefix(name, "x11grab+") {
+		return nil
+	}
+	encoder := strings.TrimSuffix(name, "_444")
+	switch {
+	case strings.HasSuffix(encoder, "+libx264"):
+		return &cliWarmPolicy{admit: softwareHeadroom}
+	case strings.HasSuffix(encoder, "_nvenc"), strings.HasSuffix(encoder, "_vaapi"):
+		return &cliWarmPolicy{}
+	}
+	return nil
+}
+
+// Sample only on an actual bitrate change. A busy machine should spend its
+// remaining CPU on the live capture and input rather than a second x264.
+func softwareHeadroom(ctx context.Context) bool {
+	if runtime.GOMAXPROCS(0) < 2 || runtime.NumCPU() < 2 {
+		return false
+	}
+	_, available := linuxMemoryUsage()
+	if available < 512*1024 {
+		return false
+	}
+	first, ok := readLinuxCPUTime()
+	if !ok {
+		return false
+	}
+	timer := time.NewTimer(75 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+	}
+	last, ok := readLinuxCPUTime()
+	return ok && cpuCanOverlap(first, last)
+}
+
+func cpuCanOverlap(first, last linuxCPUTime) bool {
+	if last.total <= first.total || last.idle < first.idle {
+		return false
+	}
+	total, idle := last.total-first.total, last.idle-first.idle
+	// Exclude iowait. Reserve at least half the CPU for the extra encoder.
+	return idle <= total && idle*2 >= total
 }
 
 func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
@@ -191,15 +241,37 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		}
 	}
 
+	// Skip known-unavailable NVENC probes without assuming that the
+	// first device is nvidia0 (containers can expose a different index).
+	_, nvErr := os.Stat("/dev/nvidiactl")
 	for _, cand := range cands {
+		if os.IsNotExist(nvErr) && strings.Contains(cand.name, "_nvenc") && (!cand.av1 || ctrl.autoAV1) {
+			continue
+		}
 		if locked && ctrl.av1 && !cand.av1 {
 			return
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		err := refreshableFFmpeg(ctx, func(child context.Context) error {
-			return runLinuxFFmpegCandidate(child, ffmpegPath, cand, track, fps, bitrateKbps)
+		var failureKey string
+		if cand.av1 {
+			failureKey = ffmpegPath + "|" + os.Getenv("DISPLAY") + "|" + cand.name + "|" + strconv.Itoa(fps) + "|" + strconv.FormatBool(ctrl.autoAV1)
+			if failedAV1.skip(failureKey, time.Now()) {
+				continue
+			}
+		}
+		warm := linuxWarmPolicy(cand.name, fps)
+		err := refreshableCLI(ctx, bitrateKbps, warm, func(child context.Context, bitrateKbps int) error {
+			active := cand
+			active.args = ffmpegRateArgs(cand.args, bitrateKbps)
+			err := runLinuxFFmpegCandidate(child, ffmpegPath, active, track, fps, bitrateKbps)
+			if cand.av1 && err != nil && child.Err() == nil {
+				if frames, ok := child.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver); ok && frames.ready == nil && frames.snapshot().first.IsZero() {
+					failedAV1.remember(failureKey, time.Now())
+				}
+			}
+			return err
 		})
 		if ctx.Err() != nil {
 			return
@@ -216,15 +288,18 @@ func runLinuxFFmpegCandidate(ctx context.Context, ffmpegPath string, cand linuxC
 	if cw, ok := track.(interface{ SetActiveCodecName(string) }); ok {
 		cw.SetActiveCodecName(codec)
 	}
-	obs := observeCLICapture(ctx, track, "FFmpeg ("+cand.name+")", fps, bitrateKbps, 0, codec)
-	writer := &confirmedWriter{SampleWriter: obs, confirm: func([]byte) {
+	// A speculative process can discard packets until it has an
+	// independent keyframe. Cache only the encoder that reached the wire.
+	confirmed := context.WithValue(ctx, captureCallbackKey{}, func(state captureState) {
 		linuxEncMu.Lock()
 		linuxLastEnc = cand.name
 		linuxEncMu.Unlock()
 		log.Printf("[capture] started linux %s at %d fps, %d kbps", cand.name, fps, bitrateKbps)
-	}}
+		notifyCapture(ctx, state)
+	})
+	writer := observeCLICapture(confirmed, track, "FFmpeg ("+cand.name+")", fps, bitrateKbps, 0, codec)
 	if cand.av1 {
-		var ivf av1IVFReader
+		ivf := newAV1IVFReader(ctx)
 		options := append(cand.args[:len(cand.args):len(cand.args)], "-fps_mode", "vfr", "-flush_packets", "1", "-f", "ivf", "pipe:1")
 		return streamVideoProcess(ctx, ffmpegPath, options, func(r *bufio.Reader) ([]byte, error) { return ivf.read(r) }, writer, fps)
 	}

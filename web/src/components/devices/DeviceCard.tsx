@@ -27,7 +27,7 @@ import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
 import { canScheduleUpdate } from "./updateTaskActions";
-import { Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
+import { Badge, Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
 
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
   .then(module => ({ default: module.DeviceUpdatePolicyDialog })));
@@ -151,7 +151,8 @@ export function DeviceCard({
   }, [canPreview, d.id, onRegisterEl]);
   const canManageForwarding = mode === "desktop" && !isSelf && !isMobileDevice;
   const canRemoteManage = d.online && d.allow_remote_control && !isSelf && !isMobileDevice;
-  const isOutdated = Boolean(serverVersion && d.version && compareSemver(serverVersion, d.version) > 0);
+  const version = deviceVersionLabel(d.version);
+  const isOutdated = Boolean(serverVersion && version && compareSemver(serverVersion, version) > 0);
   const displayDetails = [d.resolution, d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : ""].filter(Boolean);
   const details = [
     ...displayDetails,
@@ -162,7 +163,7 @@ export function DeviceCard({
       .join(" / "),
   ].filter(Boolean);
 
-  const secondaryInfo = displayDetails.join(" · ") || details.join(" · ") || (!isOutdated ? deviceVersionLabel(d.version) : "");
+  const secondaryInfo = displayDetails.join(" · ") || details.join(" · ");
   const showForwarding = canManageForwarding && forwardingCount > 0;
   const cpuPct = d.cpu_percent;
   const memPct = d.mem_percent;
@@ -295,10 +296,6 @@ export function DeviceCard({
                 >
                   {systemLabel}
                 </span>
-                {isOutdated && !renaming && (
-                  <span data-tip={tr("clientOutdated", deviceVersionLabel(d.version), deviceVersionLabel(serverVersion))}
-                    className="shrink-0 font-mono text-[11px] text-warning-text dark:text-warning">{deviceVersionLabel(d.version)}</span>
-                )}
               </div>
             </div>
           </div>
@@ -413,11 +410,17 @@ export function DeviceCard({
           </div>
         </header>
 
-        {(secondaryInfo || showForwarding) && (
-          <div className="flex min-h-[18px] items-center gap-2">
+        {(version || secondaryInfo || showForwarding) && (
+          <div className="flex min-h-[18px] flex-wrap items-center gap-x-2 gap-y-1">
+            {version && (
+              <Badge tone={isOutdated ? "warning" : "neutral"} className="min-w-0 max-w-full rounded px-1.5 py-0 font-mono"
+                data-tip={isOutdated ? tr("clientOutdated", version, deviceVersionLabel(serverVersion)) : `${tr("deviceVersion")} · ${version}`}>
+                <span className="truncate">{version}</span>
+              </Badge>
+            )}
             {secondaryInfo && (
-              <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text"
-                data-tip={[systemLabel, deviceVersionLabel(d.version), ...details].filter(Boolean).join(" · ")}>
+              <p className="min-w-0 flex-auto truncate font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text"
+                data-tip={[systemLabel, ...details].filter(Boolean).join(" · ")}>
                 {secondaryInfo}
               </p>
             )}

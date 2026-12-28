@@ -75,3 +75,30 @@ func TestRelayRecoveryDoesNotThrottleNextGapForASecond(t *testing.T) {
 		t.Fatal("unbounded retries or leaked deltas")
 	}
 }
+
+func TestOversizedIDRReducesRateWithoutConsumingControlReserve(t *testing.T) {
+	var q RelayVideoQueue[queueFrame]
+	var queued atomic.Int64
+	queued.Store(4096)
+	ch := make(chan queueFrame, 2)
+	now := time.Unix(1000, 0)
+	q.Push(ch, &queued, queueFrame{now}, false)
+	skip := func(dt time.Duration, size int, key bool, want RelayRefresh) {
+		t.Helper()
+		got, refresh := q.Skip(ch, &queued, size, key, now.Add(dt))
+		if !got || refresh != want || queued.Load() != 4096 || len(ch) != 0 {
+			t.Fatalf("skip=%t refresh=%d bytes=%d", got, refresh, queued.Load())
+		}
+	}
+	skip(0, relayVideoBytes+1, true, RelayCongested)
+	skip(20*time.Millisecond, relayVideoBytes+1, true, RelayOK)
+	skip(time.Second, 500, false, RelayRetry)
+	skip(2*time.Second, relayVideoBytes+1, true, RelayCongested)
+	if drop, _ := q.Skip(ch, &queued, 800, true, now.Add(3*time.Second)); drop {
+		t.Fatal("recoverable keyframe was rejected")
+	}
+	q.Push(ch, &queued, queueFrame{now.Add(3 * time.Second)}, true)
+	if drop, _ := q.Skip(ch, &queued, 500, false, now.Add(4*time.Second)); drop {
+		t.Fatal("delta still rejected after recovery")
+	}
+}

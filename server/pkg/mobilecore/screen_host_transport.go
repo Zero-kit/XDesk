@@ -112,7 +112,7 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 
 	if os.Getenv("XDESK_RECOVERY_BASELINE") != "1" {
 		request := func() {
-			if sessCtx.Err() == nil {
+			if sessCtx.Err() == nil && v.paused.Load() == 0 {
 				h.requestKeyframe()
 			}
 		}
@@ -130,7 +130,6 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 		return
 	}
 	hc.SendCtrl(h.streamStateJSON())
-	h.requestKeyframe()
 }
 
 func offeredShareVideoCodec(offer *webrtc.SessionDescription, codec string) string {
@@ -249,7 +248,9 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 			for _, pkt := range pkts {
 				switch pkt.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-					h.requestKeyframe()
+					if v.paused.Load() == 0 {
+						h.requestKeyframe()
+					}
 				}
 			}
 		}
@@ -416,10 +417,13 @@ func (h *ScreenHost) handleShareControl(v *shareViewer, data []byte) []byte {
 		return reply
 	case "audio.prefs", "stream.prefs":
 		if pkt.Audio != nil {
+			v.mediaMu.Lock()
 			v.muted.Store(!*pkt.Audio)
 			if !*pkt.Audio {
 				discardShareQueue(v.relayAudio)
+				discardShareQueue(v.directAudio)
 			}
+			v.mediaMu.Unlock()
 		}
 	case "stream.visibility", "stream.standby":
 		flag, pause := uint32(1), pkt.Hidden
@@ -429,16 +433,22 @@ func (h *ScreenHost) handleShareControl(v *shareViewer, data []byte) []byte {
 		if pause == nil {
 			return nil
 		}
+		request := false
+		v.mediaMu.Lock()
 		if *pause {
 			if v.paused.Or(flag) == 0 {
 				discardShareQueue(v.relayVideo)
 				discardShareQueue(v.relayAudio)
+				discardShareQueue(v.directVideo)
+				discardShareQueue(v.directAudio)
 			}
 		} else if v.paused.Load()&flag != 0 {
 			v.needKey.Store(true)
-			if v.paused.And(^flag) == flag {
-				h.requestKeyframe()
-			}
+			request = v.paused.And(^flag) == flag
+		}
+		v.mediaMu.Unlock()
+		if request {
+			h.requestKeyframe()
 		}
 	case "keyframe.req", "capture.restart":
 		if v.paused.Load() == 0 {
@@ -448,7 +458,7 @@ func (h *ScreenHost) handleShareControl(v *shareViewer, data []byte) []byte {
 	return nil
 }
 
-func discardShareQueue(queue chan []byte) {
+func discardShareQueue[T any](queue chan T) {
 	for n := len(queue); n > 0; n-- {
 		select {
 		case <-queue:

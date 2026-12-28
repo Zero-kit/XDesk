@@ -47,6 +47,10 @@ const fixture = await build({
     }};
     const noop = () => {};
     const sendCtrl = text => {
+      if (text instanceof Uint8Array) {
+        log.keys.push({ type: "binary", bytes: [...text] });
+        return !window.dropMotion;
+      }
       const packet = JSON.parse(text);
       if (window.dropRepeat && packet.type === "key" && packet.down) return false;
       log.keys.push(packet);
@@ -65,9 +69,11 @@ const fixture = await build({
       const canvasRef = useRef(null);
       const refs = { smartMouseRef: useRef("auto"), remoteCursorLockedRef: useRef(false), viewOnlyRef: useRef(false) };
       refs.viewOnlyRef.current = viewOnly;
+      const transport = useRef("ws-relay");
       const input = useStreamInput({
         ...refs, mode: window.testMode, stageRef, canvasRef, viewOnly, pointerLocked, setPointerLocked, activeDisplayId: display,
-        prefs: { ...DEFAULT_PREFS, cmdCtrlSwap: "off" }, smartMouse: "auto", transportModeRef: useRef("ws-relay"), videoRef,
+        prefs: { ...DEFAULT_PREFS, cmdCtrlSwap: "off" }, smartMouse: "auto", transportModeRef: transport, videoRef,
+        fastPointer: () => !!window.direct, inputBuffered: () => window.bufferedBytes ?? 0,
         videoRotationRef: useRef(0), setNeedsLockGesture: noop, connState: connection, clipMode: automatic ? "auto_focus" : "manual_only",
         autoClip: automatic, watchRef: useRef({resume(){}}), pendingClipRef: useRef(""), lastSyncedClipRef: useRef(""), showToast: msg => { window.pasteNotice = msg; },
         sendCtrl,
@@ -96,6 +102,9 @@ const fixture = await build({
           ...refs, setRemoteCursorLocked: noop, applyPointerLock: input.applyPointerLock,
         });
         window.move = (movementX, movementY) => input.handleMouseMove({ movementX, movementY, clientX: 300, clientY: 300 });
+        window.wheel = init => input.handleWheel({ deltaMode: 0, deltaX: 0, deltaY: 100, ...init });
+        window.rtc = on => { transport.current = on ? "p2p" : "ws-relay"; };
+        window.hover = x => input.handleMouseMove({ clientX: x, clientY: 300 });
         window.button = down => input.handleMouseButton({ button: 0, clientX: 300, clientY: 300 }, down);
         window.observe = () => { touch.handleTouchCancel(); input.releaseLocalInputs(); setViewOnly(true); };
         window.observing = viewOnly;
@@ -224,6 +233,112 @@ try {
       return { active, idle: touch.touchInputIsIdle() };
     });
     assert.deepEqual(scroll, { active: true, idle: true }, "Blur cancels inertial scrolling");
+    const flick = await page.evaluate(() => {
+      log.input.length = log.keys.length = 0;
+      touch.handleTouchStart(point(300));
+      touch.handleTouchEnd({ touches: [], changedTouches: point(345).touches });
+      return [log.input.map(p => p[0]), log.keys.length];
+    });
+    assert.deepEqual(flick, [[0x11], 0], "Final touch displacement must not become a tap");
+    const paced = await page.evaluate(() => {
+      log.input.length = 0;
+      let now = performance.now() + 100;
+      performance.now = () => now;
+      rtc(true);
+      window.direct = false;
+      hover(160);
+      now += 4;
+      hover(200);
+      const relayed = log.input.length;
+      window.direct = true;
+      hover(250);
+      const direct = log.input.length;
+      now += 5;
+      hover(260);
+      delete performance.now;
+      rtc(false);
+      return [relayed, direct, idleInput()];
+    });
+    assert.deepEqual(paced, [1, 2, true], "High-refresh direct input consumes an overdue timer immediately");
+    await page.waitForTimeout(140);
+    const wheelOrder = await page.evaluate(() => {
+      log.input.length = 0;
+      const now = performance.now();
+      performance.now = () => now;
+      hover(160);
+      hover(270);
+      wheel();
+      delete performance.now;
+      return log.input.map(p => p[0]);
+    });
+    assert.deepEqual(wheelOrder, [0x11, 0x11, 0x12]);
+    const ordered = await page.evaluate(() => {
+      log.keys.length = log.input.length = 0;
+      const now = performance.now();
+      performance.now = () => now;
+      rtc(true);
+      hover(140);
+      hover(270);
+      wheel();
+      wheel();
+      dispatchEvent(new KeyboardEvent("keydown", { code: "ControlLeft", ctrlKey: true }));
+      wheel({ ctrlKey: true });
+      dispatchEvent(new KeyboardEvent("keyup", { code: "ControlLeft" }));
+      button(true);
+      button(false);
+      rtc(false);
+      wheel({ ctrlKey: true });
+      delete performance.now;
+      return { rt: log.input, ctrl: log.keys, idle: idleInput() };
+    });
+    assert.ok(ordered.idle);
+    assert.deepEqual(ordered.rt.map(p => p[0]), [0x11, 0x12, 0x12],
+      "Ordinary RTC input and WS scrolling stay on the real-time path");
+    assert.deepEqual(ordered.ctrl.map(p => p.bytes?.[0] ?? p.type),
+      [0x11, 0x12, "key", 0x12, "key", "mb", "mb"], "Pending positions and modifier scrolls use ordered RTC");
+    const sequence = p => new DataView(Uint8Array.from(p).buffer).getUint32(5);
+    const first = sequence(ordered.rt[0]);
+    assert.equal(sequence(ordered.ctrl[0].bytes), first + 1);
+    assert.equal(ordered.ctrl[5].pointer_seq, first + 2);
+    assert.equal(ordered.ctrl[6].pointer_seq, first + 3);
+    const pendingFallback = await page.evaluate(() => {
+      log.keys.length = log.input.length = 0;
+      rtc(true);
+      window.bufferedBytes = 65536;
+      hover(350);
+      const pending = !idleInput();
+      rtc(false);
+      window.bufferedBytes = 0;
+      return pending;
+    });
+    assert.ok(pendingFallback);
+    await page.waitForFunction(() => idleInput());
+    assert.deepEqual(await page.evaluate(() => [log.input, log.keys]), [[], []],
+      "Warm fallback discards the delayed position even when connected throughout");
+    const failedPosition = await page.evaluate(() => {
+      rtc(true);
+      window.bufferedBytes = 65536;
+      hover(400);
+      window.dropMotion = true;
+      wheel();
+      window.dropMotion = false;
+      window.bufferedBytes = 0;
+      rtc(false);
+      return [log.input, log.keys.map(p => p.bytes[0]), idleInput()];
+    });
+    assert.deepEqual(failedPosition, [[], [0x11], true], "Failed positioning must not scroll a different window");
+    await page.waitForTimeout(20);
+    await page.evaluate(() => {
+      log.input.length = 0;
+      window.bufferedBytes = 65536;
+      for (let i = 0; i < 500; i++) hover(100 + i);
+      window.bufferedBytes = 0;
+    });
+    await page.waitForFunction(() => idleInput());
+    const sentAfterDrain = await page.evaluate(() => log.input);
+    assert.equal(sentAfterDrain.length, 1);
+    assert.ok(sentAfterDrain[0][1] > 180, "Keep the latest position through backpressure");
+    await page.waitForTimeout(20);
     const switched = await page.evaluate(() => {
       log.keys.length = log.input.length = 0;
       const now = performance.now();
@@ -262,8 +377,34 @@ try {
     });
     await page.waitForFunction(() => !!document.pointerLockElement);
     assert.deepEqual(await page.evaluate(() => log.keys), [], "The capture gesture belongs to the browser");
+    const orderedAim = await page.evaluate(() => {
+      log.keys.length = log.input.length = 0;
+      const now = performance.now();
+      performance.now = () => now;
+      rtc(true);
+      move(3, 1);
+      move(4, -2);
+      button(true);
+      move(6, -4);
+      wheel();
+      button(false);
+      move(3.75, 1);
+      rtc(false);
+      move(0.5, 0);
+      const count = log.input.length;
+      move(0.5, 0);
+      delete performance.now;
+      return { rt: log.input, ctrl: log.keys.map(p => p.bytes ?? p.dn), count, idle: idleInput() };
+    });
+    assert.deepEqual(orderedAim, {
+      rt: [[0x10, 0, 3, 0, 1], [0x10, 0, 1, 0, 0]],
+      ctrl: [[0x10, 0, 4, 255, 254], true, [0x10, 0, 6, 255, 252], [0x12, 0, 0, 255, 136], false],
+      count: 1, idle: true,
+    }, "RTC flushes aim before button/wheel and discards old deltas including fractional motion on fallback");
+    await page.waitForTimeout(20);
+    assert.equal(await page.evaluate(() => log.input.length), 2, "Ordered aim cannot be sent twice");
     const disconnected = await page.evaluate(() => {
-      log.input.length = 0;
+      log.keys.length = log.input.length = 0;
       const now = performance.now();
       performance.now = () => now;
       move(3, 1);

@@ -1,6 +1,9 @@
 package hostagent
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestDecoderReady(t *testing.T) {
 	annex := func(ids ...byte) []byte {
@@ -39,7 +42,7 @@ func TestNativeOnly(t *testing.T) {
 	for _, k := range keys {
 		t.Setenv(k, "")
 	}
-	if nativeWindowsCapture() {
+	if nativeWindowsCapture(os.Getenv("XDESK_ENCODER")) {
 		t.Fatal("default must allow GPU fallback")
 	}
 	for _, k := range keys {
@@ -48,7 +51,7 @@ func TestNativeOnly(t *testing.T) {
 			value = "native"
 		}
 		t.Setenv(k, value)
-		if !nativeWindowsCapture() {
+		if !nativeWindowsCapture(os.Getenv("XDESK_ENCODER")) {
 			t.Fatal(k)
 		}
 		t.Setenv(k, "")

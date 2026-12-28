@@ -67,11 +67,11 @@ func TestConfirmedChromaFromSPS(t *testing.T) {
 	avc420 := []byte{0, 0, 0, 1, 0x67, 100, 0, 40, 0xa0}
 	hevc := append([]byte{0, 0, 1, 0x42, 1, 1, 4}, bytes.Repeat([]byte{0x55}, 11)...)
 	hevc = append(hevc, 0x90)
-	if !chroma444SPS(avc444, codecH264) || !chroma444SPS(hevc, codecHEVC) || chroma444SPS(avc420, codecH264) || chroma444SPS(avc444, codecAV1) {
+	if !stream.Chroma444SPS(avc444, codecH264) || !stream.Chroma444SPS(hevc, codecHEVC) || stream.Chroma444SPS(avc420, codecH264) || stream.Chroma444SPS(avc444, codecAV1) {
 		t.Fatal("incorrect chroma confirmation")
 	}
 	for n := range avc444 {
-		if chroma444SPS(avc444[:n], codecH264) {
+		if stream.Chroma444SPS(avc444[:n], codecH264) {
 			t.Fatal("truncated SPS")
 		}
 	}

@@ -1,3 +1,5 @@
+import { icePath } from "../lib/routeTelemetry";
+import type { WSRelayPlayer } from "../lib/wsRelayPlayer";
 import { MutableRefObject, useEffect, useRef } from "react";
 import { ControllerPreferences } from "../lib/prefs";
 import { receivedMediaDelta } from "../lib/mediaUsage";
@@ -9,6 +11,9 @@ export interface StreamStats {
   videoKbps: number | null;
   audioKbps?: number | null;
   packetLoss?: number | null;
+  decodeBacklog?: boolean;
+  direct?: boolean;
+  rttFresh?: boolean;
   codec: string;
   routeType?: "lan" | "p2p" | "turn" | "ws" | "";
   remoteIP?: string;
@@ -25,7 +30,8 @@ interface UseStreamStatsAndAbrOptions {
   connState: "connecting" | "connected" | "error";
   abrEnabled: boolean;
   fixedProfile: boolean;
-  externalRttRef?: MutableRefObject<number | null>;
+  wsRelayRef: MutableRefObject<WSRelayPlayer | null>;
+  checkDirectDelay: (pc: RTCPeerConnection, ms: number) => void;
   pcRef: MutableRefObject<RTCPeerConnection | null>;
   mediaBytesRef: MutableRefObject<number>;
   watchRef: MutableRefObject<VideoWatch>;
@@ -59,7 +65,8 @@ export function useStreamStatsAndAbr({
   connState,
   abrEnabled,
   fixedProfile,
-  externalRttRef,
+  wsRelayRef,
+  checkDirectDelay,
   pcRef,
   mediaBytesRef,
   watchRef,
@@ -73,56 +80,86 @@ export function useStreamStatsAndAbr({
   sendCtrl,
   sendStreamPrefs,
 }: UseStreamStatsAndAbrOptions) {
-  const latestStatsRef = useRef<{ rttMs: number | null; packetLoss?: number | null }>({
-    rttMs: null,
-    packetLoss: null,
-  });
-  const droppedRef = useRef(0);
+  // Report feedback as soon as getStats resolves. A second 1 Hz timer can
+  // otherwise transmit the previous poll, adding a full second of lag.
+  const feedback = useRef(false);
+  feedback.current = connState === "connected" && abrEnabled && !fixedProfile;
+  const sampleRef = useRef(onSample);
+  sampleRef.current = onSample;
   // Sample independently of the overlay. StreamPage also uses these readings
   // for audio activity and upload throttling.
   useEffect(() => {
+    const sendFeedback = (rtt: number | null | undefined, loss?: number | null, dropped = 0) => {
+      if (!feedback.current || document.hidden || (rtt == null && loss == null && !dropped)) return;
+      sendCtrl(JSON.stringify({
+        type: "abr.telemetry",
+        rtt_ms: rtt ?? -1,
+        loss_pct: loss ?? undefined,
+        dropped_delta: dropped,
+      }));
+    };
+    let lastIceSample: string | undefined;
     let lastPC: RTCPeerConnection | null = null;
     let lastBytes: number | undefined;
     let lastFrames: number | undefined;
     let lastDropped: number | undefined;
+    let lastDecodeTime: number | undefined;
     let audioPrev: { bytes: number; ts: number } | undefined;
     let packetsPrev: { lost: number; received: number } | undefined;
     let lastTs = performance.now();
 
     let poll = 0;
     let lastReportAt = 0;
+    let baseline = true;
     const clearReadings = () => {
-      latestStatsRef.current = { rttMs: null, packetLoss: null };
-      if (lastPC && pcRef.current) {
-        onSample({ fps: null, videoKbps: null, rttMs: null, codec: "" });
+      if (lastPC && pcRef.current && !baseline) {
+        sampleRef.current({ fps: null, videoKbps: null, rttMs: null, codec: "" });
       }
-      lastPC = null;
-      droppedRef.current = 0;
+      // A background pause breaks the rate window, not the identity of
+      // cumulative packet/frame counters or the last ICE response.
+      if (lastPC !== pcRef.current) {
+        lastPC = null;
+        lastIceSample = undefined;
+        lastBytes = lastFrames = undefined;
+      }
+      baseline = true;
     };
+    const onVisibility = () => {
+      ++poll;
+      clearReadings();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     const timer = window.setInterval(async () => {
       const id = ++poll;
       const pc = pcRef.current;
+      if (document.hidden) {
+        if (lastPC) clearReadings();
+        return;
+      }
       if (!pc || pc.connectionState !== "connected") {
+        if (!pc && feedback.current) sendFeedback(wsRelayRef.current?.delay?.take(performance.now()));
         clearReadings();
         return;
       }
       if (lastPC && (lastPC !== pc || performance.now() - lastReportAt > 3000)) clearReadings();
       const report = await pc.getStats().catch(() => null);
-      if (pc !== pcRef.current || id !== poll) return;
-      if (report) mediaBytesRef.current += receivedMediaDelta(pc, report);
+      if (pc !== pcRef.current || id !== poll || document.hidden || pc.connectionState !== "connected") return;
+      if (!report) { clearReadings(); return; }
+      mediaBytesRef.current += receivedMediaDelta(pc, report);
       lastReportAt = performance.now();
-      if (lastPC !== pc) {
+      const first = baseline || lastPC !== pc;
+      if (first) {
         audioPrev = undefined;
         packetsPrev = undefined;
-        lastFrames = undefined;
-        lastDropped = undefined;
-        lastBytes = undefined;
+        lastDropped = lastDecodeTime = undefined;
         lastPC = pc;
+        baseline = false;
       }
+      let droppedDelta = 0;
       const showMetrics = showMetricsRef.current;
       // Each poll is a snapshot. Never carry a previous sample into a missing field.
       const patch: StreamStats = { fps: null, videoKbps: null, rttMs: null, packetLoss: null, audioKbps: null, codec: "" };
-      report?.forEach((stat) => {
+      report.forEach((stat) => {
         if (stat.type === "inbound-rtp" && stat.kind === "audio" && typeof stat.bytesReceived === "number") {
           const ts = performance.now();
           const bytes = stat.bytesReceived;
@@ -148,94 +185,78 @@ export function useStreamStatsAndAbr({
           const dt = Math.max(0.1, (now - lastTs) / 1000);
           const bytes = stat.bytesReceived as number | undefined;
           const videoKbps =
-            bytes !== undefined && lastBytes !== undefined && bytes >= lastBytes
+            !first && bytes !== undefined && lastBytes !== undefined && bytes >= lastBytes
               ? ((bytes - lastBytes) * 8) / dt / 1000
               : null;
           const frames = stat.framesDecoded as number | undefined;
           const fps =
-            frames !== undefined && lastFrames !== undefined && frames >= lastFrames
+            !first && frames !== undefined && lastFrames !== undefined && frames >= lastFrames
               ? Math.round((frames - lastFrames) / dt)
-              : (stat.framesPerSecond ?? null);
+              : (first && lastFrames !== undefined ? null : stat.framesPerSecond ?? null);
           if (bytes !== undefined && bytes > (lastBytes ?? 0)) {
             watchRef.current.packet(performance.now());
           }
           if (frames !== undefined && frames > (lastFrames ?? 0)) presented();
           if (typeof stat.framesDropped === "number") {
-            droppedRef.current += Math.max(0, stat.framesDropped - (lastDropped ?? stat.framesDropped));
+            const dropped = Math.max(0, stat.framesDropped - (lastDropped ?? stat.framesDropped));
+            droppedDelta += dropped;
+            if (lastFrames !== undefined && frames !== undefined && frames > lastFrames &&
+                lastDecodeTime !== undefined && typeof stat.totalDecodeTime === "number") {
+              const count = frames - lastFrames;
+              // Require both sustained decoder work and actual misses.
+              patch.decodeBacklog = dt <= 2 && count + dropped >= 12 && dropped >= count * 0.15 &&
+                (stat.totalDecodeTime - lastDecodeTime) * (count + dropped) > dt * count;
+            }
             lastDropped = stat.framesDropped;
           }
+          lastDecodeTime = stat.totalDecodeTime;
           lastFrames = frames;
           lastBytes = bytes;
           lastTs = now;
           patch.fps = fps;
           patch.videoKbps = videoKbps;
           patch.packetLoss = packetLoss;
-          if (showMetrics && typeof stat.codecId === "string") {
+          if (typeof stat.codecId === "string") {
             patch.codec = formatCodec(report.get(stat.codecId)?.mimeType);
           }
-        } else if (stat.type === "candidate-pair" && stat.nominated) {
-          if (typeof stat.currentRoundTripTime === "number") {
-            patch.rttMs = Math.round(stat.currentRoundTripTime * 1000);
-          }
-          if (!showMetrics) return;
-          const lc =
-            typeof stat.localCandidateId === "string" ? report.get(stat.localCandidateId) : undefined;
-          const rc =
-            typeof stat.remoteCandidateId === "string" ? report.get(stat.remoteCandidateId) : undefined;
-          let routeType: "lan" | "p2p" | "turn" | "" = "";
-          if (lc?.candidateType === "relay" || rc?.candidateType === "relay") {
-            routeType = "turn";
-          } else if (lc?.candidateType === "host" && rc?.candidateType === "host") {
-            routeType = "lan";
-          } else if (rc?.candidateType || lc?.candidateType) {
-            routeType = "p2p";
-          }
-          const remoteIP = rc?.address || rc?.ip || "";
-          if (routeType) patch.routeType = routeType;
-          if (remoteIP) patch.remoteIP = remoteIP;
         }
       });
-      latestStatsRef.current = { rttMs: patch.rttMs, packetLoss: patch.packetLoss };
-      onSample(patch);
+      const path = icePath(report);
+      const fresh = !!path && path.sample !== lastIceSample;
+      if (path) {
+        patch.rttMs = path.rttMs;
+        patch.rttFresh = fresh;
+        patch.direct = path.direct;
+        if (showMetrics) {
+          patch.routeType = path.route;
+          patch.remoteIP = path.remoteIP;
+        }
+        lastIceSample = path.sample;
+        if (fresh && path.direct && path.rttMs !== null) {
+          checkDirectDelay(pc, path.rttMs);
+          if (pc !== pcRef.current) { clearReadings(); return; }
+        }
+      }
+      sendFeedback(fresh ? patch.rttMs : null, patch.packetLoss, droppedDelta);
+      sampleRef.current(patch);
     }, 1000);
     return () => {
       ++poll;
+      document.removeEventListener("visibilitychange", onVisibility);
       clearInterval(timer);
     };
   }, []);
 
-  // Single-loop ABR: forward 1Hz network telemetry to the Host ABR controller instead of
-  // switching discrete quality tiers on the client (which causes encoder restarts).
   useEffect(() => {
-    droppedRef.current = 0;
-    if (connState !== "connected" || fixedProfile) return;
-    if (!abrEnabled) {
-      const ceiling = userCeilingQualityRef.current;
-      abrStateRef.current = {
-        badStreak: 0,
-        goodStreak: 0,
-        lastSwitchAt: Date.now(),
-        activeQuality: ceiling,
-      };
-      requestedQualityRef.current = ceiling;
-      sendStreamPrefs(ceiling, requestedFpsRef.current);
-      return;
-    }
-    const timer = window.setInterval(() => {
-      const rttMs = pcRef.current ? latestStatsRef.current.rttMs : externalRttRef?.current ?? null;
-      const packetLoss = pcRef.current ? latestStatsRef.current.packetLoss : null;
-      const dropped = pcRef.current ? droppedRef.current : 0;
-      droppedRef.current = 0;
-      if (rttMs == null && packetLoss == null && !dropped) return;
-      sendCtrl(
-        JSON.stringify({
-          type: "abr.telemetry",
-          rtt_ms: rttMs ?? -1,
-          loss_pct: packetLoss ?? undefined,
-          dropped_delta: dropped,
-        }),
-      );
-    }, 1000);
-    return () => clearInterval(timer);
+    if (connState !== "connected" || fixedProfile || abrEnabled) return;
+    const ceiling = userCeilingQualityRef.current;
+    abrStateRef.current = {
+      badStreak: 0,
+      goodStreak: 0,
+      lastSwitchAt: Date.now(),
+      activeQuality: ceiling,
+    };
+    requestedQualityRef.current = ceiling;
+    sendStreamPrefs(ceiling, requestedFpsRef.current);
   }, [connState, abrEnabled, fixedProfile]);
 }

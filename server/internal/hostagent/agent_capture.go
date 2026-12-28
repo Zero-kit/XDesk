@@ -17,7 +17,7 @@ func supportsHDR10(variableCodec bool, codec string, chroma444 bool) bool {
 	return variableCodec && codec == codecHEVC && !chroma444
 }
 
-func captureError(track SampleWriter) string {
+func captureError(track SampleWriter, encoder string) string {
 	if rtc, ok := track.(*rtcWriter); ok {
 		switch rtc.codec {
 		case codecAV1:
@@ -26,7 +26,7 @@ func captureError(track SampleWriter) string {
 			return "hevc_unavailable"
 		}
 	}
-	return captureFailure()
+	return captureFailure(encoder)
 }
 
 // State belongs to one capture generation. A late callback from a stopped
@@ -45,6 +45,7 @@ type captureState struct {
 	Pipeline           string `json:"pipeline,omitempty"`
 	Rotation           int    `json:"degrees"`
 	HDR10              bool   `json:"hdr10"`
+	AV1Fallback        bool   `json:"av1_fallback,omitempty"`
 	Chroma444          bool   `json:"chroma_444"`
 	RequestedChroma444 bool   `json:"requested_chroma_444"`
 	CursorUnavailable  bool   `json:"remote_cursor_unavailable,omitempty"`
@@ -65,7 +66,7 @@ func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 	state.OS = runtime.GOOS
 	state.CanSendCAD = canSendCtrlAltDel()
 	state.TargetKbps = state.Bitrate
-	if ps.abr != nil && supportsHotBitrate(state.Pipeline) {
+	if ps.abr != nil && supportsAdaptiveBitrate(state.Pipeline) {
 		state.TargetKbps = ps.abr.Current()
 	}
 	if state.Error != "" {
@@ -131,13 +132,13 @@ func (a *Agent) sendDisplaySnapshot(ps *peerSession, displays []DisplayInfo) {
 	a.sendCtrlJSON(ps, payload)
 }
 
-func nativeWindowsCapture() bool {
-	return os.Getenv("XDESK_ENCODER") == "native" || os.Getenv("XDESK_NATIVE_ONLY") == "1" || os.Getenv("XDESK_DISABLE_FFMPEG_HW") == "1"
+func nativeWindowsCapture(encoder string) bool {
+	return encoder == "native" || os.Getenv("XDESK_NATIVE_ONLY") == "1" || os.Getenv("XDESK_DISABLE_FFMPEG_HW") == "1"
 }
 
-func captureFailure() string {
+func captureFailure(encoder string) string {
 	if runtime.GOOS == "windows" {
-		if nativeWindowsCapture() {
+		if nativeWindowsCapture(encoder) {
 			return "capture_native"
 		}
 		return "capture_gpu"
@@ -230,6 +231,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	if ps.rootCtx.Err() != nil {
 		return
 	}
+	encoder := captureEncoderPreference(a.cfg.SessionSettings)
 	ps.capLock.Lock()
 	ps.activeDisplayID = displayID
 	ps.keyframes = make(chan struct{}, 1)
@@ -238,6 +240,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	capCtx, capCancel := context.WithCancel(ps.rootCtx)
 	ctrl := captureControl{
 		peer:          ps,
+		encoder:       encoder,
 		inputs:        &a.inputs,
 		display:       displayID,
 		refresh:       ps.keyframes,
@@ -248,6 +251,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 		cursorOverlay: ps.cursorOverlay,
 		chroma444:     ps.chroma444,
 		av1:           ps.targetCodec == codecAV1,
+		autoAV1:       ps.autoAV1,
 		hdr10:         ps.hdr10 && supportsHDR10(ps.relayWS != nil || ps.quicConn != nil, ps.targetCodec, ps.chroma444),
 	}
 	capCtx = context.WithValue(capCtx, captureControlKey{}, ctrl)
@@ -258,10 +262,10 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	capCtx = context.WithValue(capCtx, firstFrameKey{}, ps.firstFrame)
 	ps.applied = captureState{}
 	if qw, ok := ps.videoTrack.(*quicSampleWriter); ok {
-		qw.forceH264.Store(ps.targetCodec == codecH264)
+		qw.forceH264.Store(ps.targetCodec == codecH264 || !allowHEVC(ps.hevcHint, true, ctrl.hdr10))
 	}
 	if ww, ok := ps.videoTrack.(*wsSampleWriter); ok {
-		ww.preferHEVC.Store((ps.wsHEVC || ctrl.hdr10) && ps.targetCodec != codecH264)
+		ww.preferHEVC.Store(allowHEVC(ps.hevcHint, false, ctrl.hdr10) && ps.targetCodec != codecH264)
 	}
 	// A recovery attempt must not rejoin the encoder it is trying to replace.
 	if runtime.GOOS == "windows" && time.Since(ps.lastRestart) > 10*time.Second && os.Getenv("XDESK_DISABLE_SHARED_GPU") != "1" {
@@ -303,6 +307,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 		// an ABR request to a channel leaves the previous setting visible.
 		state.EncoderKbps = state.Bitrate
 		state.RequestedChroma444 = ctrl.chroma444
+		state.AV1Fallback = ctrl.av1 && ps.targetCodec == codecAV1 && state.encodedCodec != "" && state.encodedCodec != codecAV1
 		// Pool members can request different cursors. The original peer
 		// preference survives a capture-local fallback to a bare MFT surface.
 		ps.confirmCursor(&state, ctrl.remoteCursor)
@@ -338,7 +343,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 				StartScreenCaptureOnDisplay(capCtx, track, audio, displayID, fps, bitrate)
 			}
 			if capCtx.Err() == nil {
-				notifyCapture(capCtx, captureState{Error: captureError(track)})
+				notifyCapture(capCtx, captureState{Error: captureError(track, ctrl.encoder)})
 			}
 		}()
 	} else {

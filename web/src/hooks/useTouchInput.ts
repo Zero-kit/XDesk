@@ -350,6 +350,7 @@ export function useTouchInput({
       st.scrollAccumY = 0;
       st.scrollVelX = 0;
       st.scrollVelY = 0;
+      st.startAt = now;
       st.pinchStartDist = fingerDistance(e.touches);
       st.pinchStartScale = viewportRef.current.scale;
       return;
@@ -402,8 +403,9 @@ export function useTouchInput({
 
     if (e.touches.length === 2) {
       clearLongPress();
-      const dx = pt.x - st.lastX;
-      const dy = pt.y - st.lastY;
+      const pending = st.mode === "pending";
+      const dx = pt.x - (pending ? st.startX : st.lastX);
+      const dy = pt.y - (pending ? st.startY : st.lastY);
       st.lastX = pt.x;
       st.lastY = pt.y;
       st.lastMoveAt = now;
@@ -440,7 +442,7 @@ export function useTouchInput({
       }
 
       if (st.mode === "scroll") {
-        const perFrame = 1000 / (60 * dtMs);
+        const perFrame = 1000 / (60 * (pending ? Math.max(4, now - st.startAt) : dtMs));
         st.scrollVelX = dx * perFrame;
         st.scrollVelY = dy * perFrame;
         emitWheelDelta(dx, dy);
@@ -448,6 +450,11 @@ export function useTouchInput({
       return;
     }
 
+    moveFinger(pt, now);
+  };
+
+  const moveFinger = (pt: { x: number; y: number }, now: number) => {
+    const st = stRef.current;
     // The remaining finger of a two-finger tap must never start a drag.
     if (st.maxFingers > 1 || st.mode === "none" || st.mode === "longpress" || st.mode === "scroll" || st.mode === "pinch") return;
 
@@ -455,7 +462,7 @@ export function useTouchInput({
     const pending = st.mode === "pending";
     const rawDx = pt.x - (pending ? st.startX : st.lastX);
     const rawDy = pt.y - (pending ? st.startY : st.lastY);
-    const moveMs = pending ? Math.max(4, now - st.startAt) : dtMs;
+    const moveMs = Math.max(4, now - (pending ? st.startAt : st.lastMoveAt));
     st.lastX = pt.x;
     st.lastY = pt.y;
     st.lastMoveAt = now;
@@ -570,6 +577,12 @@ export function useTouchInput({
     }
 
     const now = performance.now();
+    // A flick can finish between browser samples. Consume its final
+    // position before choosing tap vs drag and sending the reliable up.
+    const end = e.changedTouches?.[0];
+    if (end && st.maxFingers === 1 && (end.clientX !== st.lastX || end.clientY !== st.lastY)) {
+      moveFinger({ x: end.clientX, y: end.clientY }, now);
+    }
     const elapsed = now - st.startAt;
 
     if (st.mode === "three_finger" && elapsed <= 350) {

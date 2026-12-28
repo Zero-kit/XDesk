@@ -34,8 +34,9 @@ const fixture = await build({
       limit: 0, finished: () => true, setRate() {},
     };
     const device = {
-      id: "remote", name: "${deviceName}", os: "windows",
-      gpu: "AMD Radeon", version: "0.6.0", codecs: "h264", group_name: "A",
+      id: "remote", name: "${deviceName}", os: "darwin",
+      gpu: "AMD Radeon", version: "0.6.3-dev.9", codecs: "h264", group_name: "A",
+      resolution: "3840x2160", refresh_rate: 120,
       online: true, privacy_active: false, allow_remote_control: true,
     };
     function Fixture() {
@@ -43,8 +44,8 @@ const fixture = await build({
       window.finishDeviceLoad = () => setLoading(false);
       return <>
         <main className="w-full max-w-sm">
-          <DevicesPage loading={loading} devices={loading ? [] : [
-            device, { ...device, id: "phone", name: "Test Phone", os: "android", allow_remote_control: false },
+          <DevicesPage loading={loading} serverVersion="0.6.3-dev.9" devices={loading ? [] : [
+            device, { ...device, id: "phone", name: "Test Phone", os: "android", version: "v0.6.3-dev.8", allow_remote_control: false },
           ]} mode="desktop" onOpenTool={(device, tool, notify) => openToolWindow("desktop",device,tool,{notify})} onConnect={(_, viewOnly) => {
             document.body.dataset.connection = viewOnly ? "view" : "control";
           }} />
@@ -73,6 +74,12 @@ try {
     const article = computers.locator("article");
     await article.waitFor();
     assert.equal(((await article.innerText()).match(/AMD Radeon/g) || []).length, 1);
+    const version = article.getByText("v0.6.3-dev.9", { exact: true });
+    await version.waitFor();
+    assert.ok(await version.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await article.getByText("3840x2160 · 120 Hz", { exact: true }).isVisible());
+    const outdated = mobile.locator('[data-tip*="v0.6.3-dev.8"][data-tip*="v0.6.3-dev.9"]');
+    assert.equal(await outdated.innerText(), "v0.6.3-dev.8");
     const activate = control => hasTouch ? control.tap() : control.click();
     const filters = page.locator("main button[aria-pressed]");
     const sizes = await filters.evaluateAll(nodes => nodes.map(el => [el.offsetWidth, el.offsetHeight]));
@@ -126,8 +133,6 @@ try {
     const primary = trigger.locator("xpath=preceding-sibling::button");
     const menu = page.getByRole("menu");
     const items = menu.getByRole("menuitem");
-    const version = article.locator('[data-tip*="v0.6.0"]').first();
-    await version.waitFor();
     assert.ok(await article.locator(".device-heading h2").isVisible());
     await trigger.click();
     await items.first().waitFor();

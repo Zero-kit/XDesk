@@ -99,7 +99,7 @@ const fixture = await build({
       </div>;
     }
     window.showPanels = () => root.render(<Panels />);
-    window.showHost = () => root.render(<LocalHostPage onChange={next => window.savedHost = next} config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
+    window.showHost = () => root.render(<LocalHostPage winSvc={window.hostService} onChange={next => window.savedHost = next} config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
     window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} />);
     window.showConnecting = () => root.render(<StreamStageOverlay connState="connecting" connStage="Connecting fixture" deviceName="Demo" />);
     function OverlayFixture() {
@@ -513,10 +513,10 @@ try {
   console.log("Mac gamepad mapping requires explicit opt-in");
   await page.evaluate(() => {
     Object.defineProperty(navigator, "platform", {value: "Win32"});
+    window.hostService = {installed:true, running:true, supported:true};
     window.driver = "missing";
     window.installs = 0;
     window.__TAURI_INTERNALS__ = {invoke: async cmd => {
-      if (cmd === "get_windows_service_status") return {installed:true, running:true, supported:true};
       if (cmd === "virtual_driver_status") return window.driver;
       if (cmd === "install_virtual_driver") {
         window.installs++;

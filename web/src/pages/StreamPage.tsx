@@ -1,4 +1,4 @@
-import { relayCodec } from "../lib/videoNegotiation";
+import { autoAV1Candidate, decodeTarget, relayProfile, CodecSession } from "../lib/videoNegotiation";
 import { isMobileOs } from "../lib/deviceOs";
 import { flushSync } from "react-dom";
 import { useStreamAudio } from "../hooks/useStreamAudio";
@@ -73,7 +73,7 @@ function FirstStreamHint({ fixedViewOnly }: { fixedViewOnly: boolean }) {
 
 interface StreamPageProps {
   mode: ClientMode;
-  device: Pick<Device, "id" | "name" | "os">;
+  device: Pick<Device, "id" | "name" | "os"> & Partial<Pick<Device, "resolution" | "refresh_rate">>;
   iceServers: RTCIceServer[];
   prefs: ControllerPreferences;
   onDevicePrefsChange?: (next: Partial<DeviceStreamPreferences>) => void;
@@ -140,21 +140,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   transportPrefRef.current = prefs.transportMode;
   const codecPrefRef = useRef<ControllerPreferences["codec"]>(prefs.codec);
   codecPrefRef.current = prefs.codec;
-  const wsCodec = useRef<"h264" | "h265" | "av1">("h264");
-  const relayAvcOnly = useRef(false);
-  useEffect(() => {
-    let active = true;
-    relayAvcOnly.current = false;
-    wsCodec.current = "h264";
-    if (!isMobileViewOnly) {
-      void relayCodec(prefs.codec).then(codec => {
-        if (!active || relayAvcOnly.current || wsCodec.current === codec) return;
-        wsCodec.current = codec;
-        if (transportModeRef.current === "ws-relay") sendStreamPrefs();
-      });
-    }
-    return () => { active = false; };
-  }, [device.id, prefs.codec, isMobileViewOnly]);
+  const codecs = useRef(new CodecSession());
+  const pendingCodecProbe = useRef<Promise<void> | null>(null);
   const userCeilingQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const abrStateRef = useRef<AbrState>({
     badStreak: 0,
@@ -210,10 +197,48 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     resetDisplays, onDisplayEvent, requestExtension, selectDisplay, changeDisplayMode, removeDisplay,
     resumeDisplay, stopViewing, returnDisplay, handleOpenDisplayWindow, onDisplayDrop,
   } = useStreamDisplays({ connState, mode, device, options, viewOnly, sendCtrl, sendInitialExtension: requiresViewOnly ? undefined : sendControl, showToast, onDisconnect });
+  const display = displays.find(d => d.id === activeDisplayId);
+  const source = display ? `${display.width}x${display.height}` : device.resolution;
+  const hz = display?.refresh_rate ?? device.refresh_rate;
+  const probeAV1 = autoAV1Candidate(device.os, prefs.quality, prefs.videoLimitKbps, prefs.abrEnabled);
+  const eligibleAV1 = (quality = requestedQuality.current) =>
+    autoAV1Candidate(device.os, quality, prefs.videoLimitKbps, codecs.current.constrained);
+  useEffect(() => {
+    codecs.current = new CodecSession();
+  }, [device.id, prefs.codec, isMobileViewOnly]);
+  const relayLimit = getTargetBitrateKbps(prefs.quality, true, prefs.videoLimitKbps);
+  const rtcLimit = getTargetBitrateKbps(prefs.quality, prefs.transportMode === "turn", prefs.videoLimitKbps);
+  useEffect(() => {
+    if (isMobileViewOnly) return;
+    let active = true;
+    const target = decodeTarget(source, hz, prefs.fpsCap, relayLimit);
+    const before = codecs.current.overload;
+    codecs.current.setFrameRate(target.framerate);
+    pendingCodecProbe.current = relayProfile(prefs.codec, probeAV1, target, rtcLimit * 1000).then(caps => {
+      if (!active) return;
+      pendingCodecProbe.current = null;
+      const previous = codecs.current.relay;
+      codecs.current.relay = caps;
+      if (previous.codec === caps.codec && previous.hevc === caps.hevc && before === codecs.current.overload) return;
+      if (transportModeRef.current === "ws-relay") sendStreamPrefs();
+    });
+    return () => {
+      active = false;
+      pendingCodecProbe.current = null;
+    };
+  }, [device.id, prefs.codec, isMobileViewOnly, probeAV1, prefs.fpsCap, source, hz, relayLimit, rtcLimit]);
+  const avoidSlowAV1 = (reason: "encode" | "decode") => {
+    const session = codecs.current;
+    if (isMobileViewOnly || document.hidden || chroma444Ref.current || codecPrefRef.current !== "auto" ||
+        session.overload || session.hostAV1Failed) return;
+    session.markOverloaded(reason);
+    refreshCodec();
+  };
   const [hostPipeline, setHostPipeline] = useState("");
   const latestRates = useRef<StreamRates>({});
   const [rates, setRates] = useState(latestRates.current);
   const reportRates = (next: StreamRates) => {
+    if (next.av1Overloaded) avoidSlowAV1("encode");
     // The HUD only needs a render when the remote audio status changes.
     const audioChanged = !!latestRates.current.audioFailed !== !!next.audioFailed;
     latestRates.current = next;
@@ -236,8 +261,24 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     remoteIP: "",
   });
   const [fpsHistory, setFpsHistory] = useState<number[]>([]);
-  const relayRttRef = useRef<number | null>(null);
+  const directInputPC = useRef<RTCPeerConnection | null>(null);
   const reportStats = (sample: StreamStats) => {
+    directInputPC.current = sample.direct ? pcRef.current : null;
+    const route = wsRelayRef.current ?? pcRef.current;
+    const session = codecs.current;
+    if (route && !document.hidden && !isMobileViewOnly && !chroma444Ref.current &&
+        codecPrefRef.current === "auto" && !session.overload && !session.hostAV1Failed) {
+      const load = session.observe(route, sample, performance.now(),
+        applied?.targetKbps || (wsRelayRef.current ? relayLimit : rtcLimit));
+      if (load === "decode") avoidSlowAV1("decode");
+      if (load === "network" && prefs.abrEnabled && !eligibleAV1() &&
+          autoAV1Candidate(device.os, requestedQuality.current, prefs.videoLimitKbps, true)) {
+        session.constrained = true;
+        // WS supports in-band switches. On WebRTC use the next offer, never
+        // tear down a working connection solely because bandwidth dropped.
+        if (wsRelayRef.current && session.autoAV1()) refreshCodec();
+      }
+    }
     // Audio activity and transfer throttling must work with the monitor closed.
     reportAudio((sample.audioKbps ?? 0) > 0);
     const loss = sample.packetLoss ?? 0;
@@ -248,10 +289,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     // Record only fresh samples. A gap starts a new trend rather than repeating the last FPS.
     const fps = sample.fps;
     setFpsHistory(prev => fps == null ? [] : [...prev.slice(-29), Math.round(fps)]);
-  };
-  const handleRelayStats = (sample: StreamStats) => {
-    relayRttRef.current = sample.rttMs;
-    reportStats(sample);
   };
   useEffect(() => {
     if (showMetrics) setRates(latestRates.current);
@@ -269,9 +306,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   });
   const chroma444Ref = chroma.requested;
   const resetReportedState = () => {
+    directInputPC.current = null;
     overlay.confirm(false);
     chroma.reset();
-    relayRttRef.current = null;
     queue.reset();
     queue.setRate(0, true);
     reportAudio(false);
@@ -314,35 +351,35 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   };
   const sessionIdRef = useRef("");
 
-  const sendStreamPrefs = (
-    quality: ControllerPreferences["quality"] = requestedQuality.current,
-    fpsCap: ControllerPreferences["fpsCap"] = requestedFps.current,
-  ) => {
+  // Build one media profile for relay setup and subsequent control packets.
+  // Clipboard settings stay on the reliable channel after authentication.
+  const mediaPreferences = (quality = requestedQuality.current, fpsCap = requestedFps.current) => {
+    const ws = transportModeRef.current === "ws-relay";
+    const isRelay = ws || transportPrefRef.current === "turn";
+    return {
+      type: "stream.prefs",
+      quality,
+      fps_cap: fpsCap,
+      bitrate_kbps: getTargetBitrateKbps(quality, isRelay, prefs.videoLimitKbps),
+      video_limit_kbps: prefs.videoLimitKbps,
+      audio_enabled: audioEnabled.current,
+      abr_enabled: prefs.abrEnabled,
+      remote_cursor: remoteCursorModeRef.current,
+      cursor_overlay: remoteCursorModeRef.current && !viewOnlyRef.current,
+      chroma_444: chroma444Ref.current,
+      // RTC's payload is fixed by offer/answer.
+      ...(ws && codecs.current.relayFields(prefs.codec, chroma444Ref.current, eligibleAV1(quality))),
+    };
+  };
+
+  const sendStreamPrefs = (quality = requestedQuality.current, fpsCap = requestedFps.current) => {
     if (isMobileViewOnly) {
       return sendCtrl(JSON.stringify({ type: "audio.prefs", audio_enabled: audioEnabled.current }));
     }
-    const isRelay = transportModeRef.current === "ws-relay" || transportPrefRef.current === "turn";
-    return sendCtrl(
-      JSON.stringify({
-        type: "stream.prefs",
-        quality,
-        fps_cap: fpsCap,
-        bitrate_kbps: getTargetBitrateKbps(quality, isRelay, prefs.videoLimitKbps),
-        video_limit_kbps: prefs.videoLimitKbps,
-        audio_enabled: audioEnabled.current,
-        clipboard_mode: viewOnlyRef.current ? "off" : hostClipboard,
-        abr_enabled: prefs.abrEnabled,
-        remote_cursor: remoteCursorModeRef.current,
-        cursor_overlay: remoteCursorModeRef.current && !viewOnlyRef.current,
-        chroma_444: chroma444Ref.current,
-        // WebRTC commits the codec during offer/answer. A later ABR update
-        // must never switch the bitstream under a negotiated RTP payload.
-        ...(transportModeRef.current === "ws-relay" && {
-          ws_hevc: !chroma444Ref.current && wsCodec.current === "h265",
-          codec: chroma444Ref.current ? "h264" : wsCodec.current,
-        }),
-      }),
-    );
+    return sendCtrl(JSON.stringify({
+      ...mediaPreferences(quality, fpsCap),
+      clipboard_mode: viewOnlyRef.current ? "off" : hostClipboard,
+    }));
   };
 
   const changeCursorMode = (mode: "local" | "remote" | "hidden") => {
@@ -355,6 +392,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   };
 
   const handleQualityChange = (q: ControllerPreferences["quality"]) => {
+    if (requestedQuality.current !== q) codecs.current.constrained = false;
     userCeilingQualityRef.current = q;
     requestedQuality.current = q;
     abrStateRef.current = {
@@ -369,6 +407,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
 
   const handleFpsCapChange = (f: ControllerPreferences["fpsCap"]) => {
     requestedFps.current = f;
+    codecs.current.setFrameRate(hz && hz > 1 ? Math.min(f, hz) : f);
     sendStreamPrefs(requestedQuality.current, f);
     onDevicePrefsChange?.({ fpsCap: f });
   };
@@ -439,6 +478,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     cancelPendingPaste,
   } = useStreamInput({
     viewOnly,
+    fastPointer: () => (applied?.fps ?? 0) >= 90 && (!hz || hz >= 90) &&
+      (!requestedFps.current || requestedFps.current >= 90) && !!pcRef.current && directInputPC.current === pcRef.current,
+    inputBuffered: () => transportModeRef.current === "ws-relay" ? buffered() : inputRtRef.current?.bufferedAmount ?? 0,
     activeDisplayId,
     mode,
     deviceOs: device.os,
@@ -560,6 +602,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
         showToast(tr("remoteCursorFallback"), 3500);
       },
       onChromaState: chroma.onState,
+      onAV1Fallback: () => { codecs.current.hostAV1Failed = true; },
       onTransferPacket: (pkt) => queue.receive(pkt),
     });
 
@@ -597,7 +640,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     displays.some(d => d.id === activeDisplayId && d.is_main) && inputIsIdle() && touchInputIsIdle() &&
     !queue.tasks.some(t => !queue.finished(t));
 
-  const { startConnection, refreshCodec } = useStreamConnection({
+  const { startConnection, refreshCodec, checkDirectDelay } = useStreamConnection({
     deviceId: device.id,
     fixedProfile: isMobileViewOnly,
     relayCanUpgrade,
@@ -612,9 +655,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     audioOn,
     replaceCanvas,
     onChromaFailure: () => !isMobileViewOnly && chroma.downgrade() && sendStreamPrefs(),
-    onRelayCodecFailure: () => {
-      relayAvcOnly.current = true;
-      wsCodec.current = "h264";
+    pendingCodecProbe,
+    relayPreferences: () => ({ ...mediaPreferences(), hidden: document.hidden }),
+    codecs,
+    autoAV1: () => codecs.current.autoAV1(true) && eligibleAV1(),
+    onRelayCodecFailure: codec => {
+      if (codec === "AV1") codecs.current.relayAV1Failed = true;
+      else codecs.current.relayHEVCFailed = true;
+      sendStreamPrefs();
     },
     transportModeRef,
     videoRef,
@@ -639,7 +687,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
       autoplayMutedRef.current = true;
       showToast(tr("autoplayBlocked"), 3500);
     },
-    setStats: handleRelayStats,
+    setStats: reportStats,
     stopMic,
     cancelPendingPaste,
     resetReportedState,
@@ -653,7 +701,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     connState,
     abrEnabled: prefs.abrEnabled,
     fixedProfile: isMobileViewOnly,
-    externalRttRef: relayRttRef,
+    wsRelayRef,
+    checkDirectDelay,
     pcRef,
     mediaBytesRef: mediaBytes,
     watchRef: watch,
@@ -669,6 +718,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     showToast,
   });
 
+
+  const codecExplanation = () => {
+    if (chroma.applied) return tr("codec444Help");
+    const note = codecs.current.fallbackNote(prefs.codec, transportMode === "ws-relay", stats.codec);
+    if (note) return tr(note);
+  };
 
   const captureScreenshot = () => {
     const isWS = transportModeRef.current === "ws-relay";
@@ -867,6 +922,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
             onToggleExpanded={() => setMetricsExpanded((v) => !v)}
             transportMode={transportMode}
             stats={stats}
+            codecNote={codecExplanation()}
             fpsHistory={fpsHistory}
             fpsCap={applied?.fps ?? (isMobileViewOnly ? 0 : prefs.fpsCap)}
             fixedProfile={isMobileViewOnly}

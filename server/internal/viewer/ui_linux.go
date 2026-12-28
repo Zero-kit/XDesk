@@ -41,6 +41,7 @@ var linuxViewerIconPNG []byte
 var (
 	linuxUIMu   sync.RWMutex
 	linuxUISess *Session
+	linuxVideo  linuxFrameRoute
 )
 
 //export xdeskLinuxSetViewOnly
@@ -192,7 +193,7 @@ func xdeskLinuxResetInput() {
 	s := linuxUISess
 	linuxUIMu.RUnlock()
 	if s != nil {
-		go s.ResetInput()
+		s.resetInputAsync()
 	}
 }
 
@@ -206,22 +207,53 @@ func xdeskLinuxHidden(hidden C.int) {
 	}
 }
 
-//export xdeskLinuxPresented
-func xdeskLinuxPresented() {
+// Only pass an integer through the C decoder and SDL. Returning to a warm
+// relay reuses its attempt but not its video epoch. A format change also
+// invalidates pending output and failures from the previous decoder.
+type linuxFrameRoute struct {
+	id    C.uint64_t
+	owner VideoOwner
+	codec string
+}
+
+func linuxFrameID(codec string) C.uint64_t {
+	linuxUIMu.Lock()
+	defer linuxUIMu.Unlock()
+	if linuxUISess == nil {
+		return 0
+	}
+	owner := linuxUISess.VideoOwner()
+	if owner.source == nil {
+		return 0
+	}
+	if linuxVideo.owner != owner || linuxVideo.codec != codec {
+		linuxVideo = linuxFrameRoute{id: linuxVideo.id + 1, owner: owner, codec: codec}
+	}
+	return linuxVideo.id
+}
+
+func linuxFrameOwner(id C.uint64_t) (*Session, VideoOwner) {
 	linuxUIMu.RLock()
-	s := linuxUISess
+	s, route := linuxUISess, linuxVideo
 	linuxUIMu.RUnlock()
-	if s != nil {
-		s.presented()
+	if s == nil || id == 0 || id != route.id || !s.ownsVideo(route.owner) {
+		return nil, VideoOwner{}
+	}
+	return s, route.owner
+}
+
+//export xdeskLinuxPresented
+func xdeskLinuxPresented(id C.uint64_t) {
+	if s, owner := linuxFrameOwner(id); s != nil {
+		s.VideoPresentedFor(owner)
 	}
 }
 
 //export xdeskLinuxOnRequestKeyframe
-func xdeskLinuxOnRequestKeyframe() {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
-	s.requestDecoderKeyframe()
+func xdeskLinuxOnRequestKeyframe(id C.uint64_t) {
+	if _, owner := linuxFrameOwner(id); owner.source != nil {
+		owner.source.requestDecoderKeyframe()
+	}
 }
 
 //export xdeskLinuxOnWindowClosed
@@ -244,21 +276,26 @@ func xdeskLinuxOnDropFile(path *C.char) {
 	}
 }
 
-func NativeAV1Supported() bool   { return C.xdesk_linux_supports_av1() != 0 }
+// The AV1 path currently uses dav1d/libaom. Leave it available for
+// explicit requests and fixed shares, but avoid it for automatic mode.
+func NativeAV1Supported(hardwareOnly bool, _, _ int) bool {
+	return !hardwareOnly && C.xdesk_linux_supports_av1() != 0
+}
 func NativeHDR10Supported() bool { return false }
 
 //export xdeskLinuxOnDecoderUnavailable
-func xdeskLinuxOnDecoderUnavailable(avc444 C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
-	if s != nil {
-		s.nativeDecoderFailed(avc444 != 0)
+func xdeskLinuxOnDecoderUnavailable(id C.uint64_t, avc444 C.int) {
+	if s, owner := linuxFrameOwner(id); s != nil {
+		s.VideoDecoderFailedFor(owner, false, avc444 != 0)
 	}
 }
 
 func EnqueueNativeFrame(data []byte, codec string, _ bool) {
 	if len(data) == 0 {
+		return
+	}
+	id := linuxFrameID(codec)
+	if id == 0 {
 		return
 	}
 	var format, key C.int
@@ -269,7 +306,7 @@ func EnqueueNativeFrame(data []byte, codec string, _ bool) {
 		format = C.XD_CODEC_AV1
 		if stream.AV1DecoderReady(data) {
 			if _, _, _, ok := stream.AV1Config(data); !ok {
-				xdeskLinuxOnDecoderUnavailable(0)
+				xdeskLinuxOnDecoderUnavailable(id, 0)
 				return
 			}
 			key = 1
@@ -277,7 +314,16 @@ func EnqueueNativeFrame(data []byte, codec string, _ bool) {
 	default:
 		format = C.XD_CODEC_H264
 	}
-	C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), format, key)
+	drops := C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), format, key, id)
+	if drops != 0 {
+		if s, owner := linuxFrameOwner(id); s != nil {
+			if drops < 0 {
+				owner.source.requestDecoderKeyframe()
+				drops = 1
+			}
+			s.VideoDecodeFeedback(owner, int64(drops), false)
+		}
+	}
 }
 
 func ShowNativeStreamHint() {
@@ -558,6 +604,7 @@ func RunNativeUI(title string, s *Session) {
 		linuxUIMu.Lock()
 		if linuxUISess == s {
 			linuxUISess = nil
+			linuxVideo = linuxFrameRoute{id: linuxVideo.id}
 		}
 		linuxUIMu.Unlock()
 	}()

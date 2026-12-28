@@ -13,6 +13,8 @@ import { useStreamPaste } from "./useStreamPaste";
 interface UseStreamInputOptions {
   viewOnly: boolean;
   activeDisplayId: number | null;
+  fastPointer: () => boolean;
+  inputBuffered: () => number;
   mode: ClientMode;
   deviceOs?: string;
   connState: "connecting" | "connected" | "error";
@@ -32,7 +34,7 @@ interface UseStreamInputOptions {
   watchRef: MutableRefObject<VideoWatch>;
   pendingClipRef: MutableRefObject<string>;
   lastSyncedClipRef: MutableRefObject<string>;
-  sendCtrl: (jsonText: string) => boolean;
+  sendCtrl: (message: string | Uint8Array) => boolean;
   sendInputRt: (payload: Uint8Array) => boolean;
   receiveClipboard: (text: string) => Promise<void>;
   showToast: (message: string) => void;
@@ -43,6 +45,8 @@ interface UseStreamInputOptions {
 export function useStreamInput({
   viewOnly,
   activeDisplayId,
+  fastPointer,
+  inputBuffered,
   mode,
   deviceOs,
   connState,
@@ -74,12 +78,12 @@ export function useStreamInput({
   const lockEnteredAtRef = useRef<number>(0);
   const [pointer] = useState(() => new AbsolutePointer());
   const [wheel] = useState(() => new WheelAccumulator());
-  const absMoveRef = useRef({ x: 0, y: 0, timer: 0, lastSent: -Infinity });
+  const absMoveRef = useRef({ x: 0, y: 0, timer: 0, lastSent: -Infinity, deferredAt: -Infinity });
   const cancelAbsoluteMove = () => {
     const move = absMoveRef.current;
     if (move.timer) window.clearTimeout(move.timer);
     move.timer = 0;
-    move.lastSent = -Infinity;
+    move.lastSent = move.deferredAt = -Infinity;
   };
   const releaseControls = useRef<(resetHost?: boolean) => void>();
   const [reports] = useState(() => new GamepadReports());
@@ -142,6 +146,17 @@ export function useStreamInput({
     pending.timer = pending.dx = pending.dy = 0;
     pending.lastSent = -Infinity;
     relFracRef.current.dx = relFracRef.current.dy = 0;
+  };
+  // A warm fallback can change channels without changing connState.
+  // Check both new input and outstanding timer callbacks so neither an
+  // old position nor fractional deltas carry over to the replacement.
+  const motionRoute = useRef(transportModeRef.current);
+  const syncMotionRoute = () => {
+    if (motionRoute.current === transportModeRef.current) return true;
+    motionRoute.current = transportModeRef.current;
+    cancelAbsoluteMove();
+    cancelRelativeMove();
+    return false;
   };
   const wantsLock = useRef(false);
   const applyPointerLock = async (shouldLock: boolean, x?: unknown, y?: unknown) => {
@@ -501,18 +516,46 @@ export function useStreamInput({
   const fromTouch = (e: ReactMouseEvent) =>
     (e.nativeEvent as (MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }) | undefined)
       ?.sourceCapabilities?.firesTouchEvents;
-  const flushRelativeMove = () => {
+  const flushRelativeMove = (send = sendInputRt) => {
+    if (!syncMotionRoute()) return true;
     const batch = relAccumRef.current;
+    if (batch.timer) window.clearTimeout(batch.timer);
     batch.timer = 0;
-    if (batch.dx || batch.dy) {
-      batch.lastSent = performance.now();
-      sendInputRt(encodeMouseRel(batch.dx, batch.dy));
-      batch.dx = batch.dy = 0;
+    if (!batch.dx && !batch.dy) return true;
+    batch.lastSent = performance.now();
+    const sent = send(encodeMouseRel(batch.dx, batch.dy));
+    batch.dx = batch.dy = 0;
+    return sent;
+  };
+
+  const flushAbsoluteMove = (send = sendInputRt) => {
+    const move = absMoveRef.current;
+    if (move.timer) window.clearTimeout(move.timer);
+    move.timer = 0;
+    move.deferredAt = -Infinity;
+    move.lastSent = performance.now();
+    return send(pointer.move(move.x, move.y));
+  };
+
+  const sendLatestPosition = () => {
+    if (!syncMotionRoute()) return;
+    const move = absMoveRef.current;
+    // Coalesce positions while traffic (including a WS file upload) is
+    // already queued. Bound the delay even when no further events arrive.
+    if (inputBuffered() > 4096) {
+      const now = performance.now();
+      if (move.deferredAt === -Infinity) move.deferredAt = now;
+      if (now - move.deferredAt < 64) {
+        move.timer = window.setTimeout(sendLatestPosition, 8);
+        return;
+      }
     }
+    flushAbsoluteMove();
   };
 
   const handleMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (viewOnly || connState !== "connected" || fromTouch(e)) return;
+    syncMotionRoute();
     const isLocked = document.pointerLockElement === stageRef.current;
     if (isLocked !== wantsLock.current) return;
     if (!isLocked && e.target !== stageRef.current && e.target instanceof Element &&
@@ -545,32 +588,30 @@ export function useStreamInput({
       const wait = prefs.pollingAggregationMs - (performance.now() - batch.lastSent);
       if (wait <= 0) {
         // An overdue timer can be behind the current input task.
-        if (batch.timer) window.clearTimeout(batch.timer);
         flushRelativeMove();
       } else if (!batch.timer) {
         batch.timer = window.setTimeout(flushRelativeMove, Math.ceil(wait));
       }
     } else {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
-      // Do not wait for a render frame. Send the first event immediately and
-      // keep only the newest position during the next 8 ms.
       const move = absMoveRef.current;
       move.x = pt.x;
       move.y = pt.y;
-      if (move.timer) return;
-      const send = () => {
-        move.timer = 0;
-        move.lastSent = performance.now();
-        sendInputRt(pointer.move(move.x, move.y));
-      };
-      const wait = 8 - (performance.now() - move.lastSent);
-      if (wait <= 0) send();
-      else move.timer = window.setTimeout(send, Math.ceil(wait));
+      // Use the acknowledged capture rate. Keep relay traffic bounded.
+      const interval = fastPointer() && transportModeRef.current === "p2p" ? 4 : 8;
+      const wait = interval - (performance.now() - move.lastSent);
+      if (wait <= 0 && move.deferredAt === -Infinity) {
+        if (move.timer) window.clearTimeout(move.timer);
+        sendLatestPosition();
+      } else if (!move.timer) {
+        move.timer = window.setTimeout(sendLatestPosition, Math.ceil(wait));
+      }
     }
   };
 
   const handleMouseButton = (e: ReactMouseEvent<HTMLDivElement>, down: boolean) => {
     if (viewOnly || connState !== "connected" || fromTouch(e)) return;
+    syncMotionRoute();
     const isLocked = document.pointerLockElement === stageRef.current;
     if (down) {
       if (e.target instanceof Element && e.target.closest("[data-stream-local-input]")) return;
@@ -590,18 +631,25 @@ export function useStreamInput({
       sendCtrl(pointer.button(e.button, down, pt.x, pt.y));
       return;
     }
-    // Submit an accumulated aim delta before firing, not after the click.
-    if (relAccumRef.current.timer) {
-      window.clearTimeout(relAccumRef.current.timer);
-      flushRelativeMove();
-    }
+    // RTC input-rt can overtake a click. Only the unsent aim batch
+    // belongs on the same ordered channel as this button edge.
+    if (relAccumRef.current.timer) flushRelativeMove(transportModeRef.current === "p2p" ? sendCtrl : sendInputRt);
     sendCtrl(JSON.stringify({ type: "mb", btn: e.button, dn: down }));
   };
 
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
     if (viewOnly || connState !== "connected" || (e.target instanceof Element && e.target.closest("[data-stream-local-input]"))) return;
+    syncMotionRoute();
+    // Preserve the order of pending motion, modifiers and scroll. Normal
+    // scrolling stays on input-rt and no already-sent packet is repeated.
+    const pending = absMoveRef.current.timer || relAccumRef.current.timer;
+    const modified = e.ctrlKey || e.shiftKey || e.metaKey || e.altKey;
+    const send = transportModeRef.current === "p2p" && (pending || modified) ? sendCtrl : sendInputRt;
+    // Wheel and relative motion share the same temporary byte buffer.
+    if (absMoveRef.current.timer && !flushAbsoluteMove(send)) return;
+    if (relAccumRef.current.timer && !flushRelativeMove(send)) return;
     const packet = wheel.take(e.deltaMode, e.deltaX, e.deltaY);
-    if (packet) sendInputRt(packet);
+    if (packet) send(packet);
   };
 
   return {

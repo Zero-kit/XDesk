@@ -10,16 +10,21 @@ import (
 // Callbacks capture the attempt that installed them. A timer or a dial from
 // an old signaling socket must never take ownership of its replacement.
 type attempt struct {
-	watch       videoWatch
-	recovery    recoveryStats
-	id, token   string
-	decided     atomic.Bool
-	codecRetry  atomic.Bool
-	switchRoute atomic.Bool // one immediate attempt on a different path
-	rtcOnce     sync.Once
-	offerMu     sync.Mutex
-	offerSent   bool
-	localICE    []signalingMsg
+	watch        videoWatch
+	recovery     recoveryStats
+	id, token    string
+	decided      atomic.Bool
+	decoderDrops atomic.Int64  // Local queue loss, isolated from RTP corruption.
+	lateAV1      atomic.Int64  // AV1 frames stalled in the local decode queue
+	videoEpoch   atomic.Uint64 // Invalidates delayed decoder callbacks on relay reactivation.
+	outputRange  atomic.Uint32 // Set only after a successful presentation on this route.
+	sdrRequest   atomic.Bool   // A warm relay and its direct successor have independent encoders.
+	codecRetry   atomic.Bool
+	switchRoute  atomic.Bool // one immediate attempt on a different path
+	rtcOnce      sync.Once
+	offerMu      sync.Mutex
+	offerSent    bool
+	localICE     []signalingMsg
 }
 
 func newAttempt() *attempt {

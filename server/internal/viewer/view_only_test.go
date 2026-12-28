@@ -151,3 +151,78 @@ func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
 		t.Fatal("input failed to resume after restoring the window")
 	}
 }
+
+func TestDelayedFocusReleasePrecedesNewInputAfterRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason uint32
+	}{
+		{"focus", releaseFocus},
+		{"hidden", releaseHidden},
+		{"both", releaseFocus | releaseHidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := NewSession(Config{ParallelDirect: true}, Callbacks{})
+			active := NewSession(Config{}, Callbacks{})
+			root.handover.active.Store(active)
+			conn := stallRelay(t, active)
+			root.SendKey(0x11, true)
+			root.SendMouseButtonRel(0, true)
+			root.SendMouseRel(5, -4)
+			// The worker is deliberately delayed until after a new event.
+			root.markInputRelease(tc.reason)
+			root.SendMouseRel(8, -2)
+			root.SendKey(0x41, true)
+			root.inputPolicyMu.Lock()
+			root.flushInputReleaseLocked()
+			root.inputPolicyMu.Unlock()
+			if len(active.heldKeys) != 1 || active.heldKeys[0x41] != 0x41 || len(active.heldButtons) != 0 {
+				t.Fatal("lost new key or retained stale controls")
+			}
+			if !active.mouse.pending || active.mouse.dx != 8 || active.mouse.dy != -2 {
+				t.Fatal("stale or lost post-focus motion")
+			}
+			close(conn.resume)
+			active.relayWS.stop()
+			awaitRelaySignal(t, active.relayWS.done)
+			want := []string{"key", "mb", "key", "mb"}
+			if tc.reason&releaseFocus != 0 {
+				want = append(want, "input.reset")
+			}
+			want = append(want, "key")
+			if len(conn.packets) != len(want) {
+				t.Fatalf("unexpected controls %q", conn.packets)
+			}
+			for i, typ := range want {
+				var m map[string]any
+				if json.Unmarshal(conn.packets[i][1:], &m) != nil || m["type"] != typ || (typ == "key" && m["down"] != (i != 2)) || (typ == "mb" && m["dn"] != (i == 1)) {
+					t.Fatalf("unexpected event %d: %q", i, conn.packets[i])
+				}
+			}
+		})
+	}
+}
+
+func TestHiddenStreamSkipsRecoveryAndAdaptiveFeedback(t *testing.T) {
+	s := NewSession(Config{ABREnabled: true}, Callbacks{})
+	conn := stallRelay(t, s)
+	s.gotFirstFrame.Store(true)
+	s.hidden.Store(true)
+	s.VideoPresented()
+	s.evaluateABR(95, 10, time.Now())
+	s.RequestKeyframe()
+	s.RefreshStream()
+	s.requestDecoderKeyframe()
+	if !s.pingTransport().IsZero() || s.attempt.Load().watch.presented || s.decoderRefresh.busy.Load() {
+		t.Fatal("hidden output counted as a live stream")
+	}
+	s.hidden.Store(false)
+	s.VideoPresented()
+	s.RequestKeyframe()
+	close(conn.resume)
+	s.relayWS.stop()
+	awaitRelaySignal(t, s.relayWS.done)
+	if !s.attempt.Load().watch.presented || len(conn.packets) != 1 || string(conn.packets[0][1:]) != `{"type":"keyframe.req"}` {
+		t.Fatalf("unexpected restore packets %q", conn.packets)
+	}
+}

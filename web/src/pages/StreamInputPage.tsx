@@ -1,7 +1,7 @@
 import { hdrCompatible } from "../lib/videoNegotiation";
 import { tr } from "../i18n/index.ts";
 import { Card, SegmentedControl, Select, SettingRow, Switch } from "../components/ui";
-import { isMacDesktop, primaryShortcut, ClientMode } from "../lib/platform";
+import { hasHDR10Viewer, primaryShortcut, ClientMode } from "../lib/platform";
 import { VIDEO_LIMITS_KBPS } from "../lib/product";
 import { getTargetBitrateKbps, hourlyVideoMB } from "../lib/streamPresets";
 import { ControllerPreferences, FPS_CAPS, QUALITY_OPTIONS } from "../lib/prefs";
@@ -13,6 +13,7 @@ interface StreamInputPageProps {
 }
 
 export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps) {
+  const hdrAllowed = hdrCompatible(prefs);
   const direct = getTargetBitrateKbps(prefs.quality, false, prefs.videoLimitKbps);
   const relay = getTargetBitrateKbps(prefs.quality, true, prefs.videoLimitKbps);
   const maxRate = prefs.transportMode === "auto" ? direct : relay;
@@ -120,15 +121,15 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
               />
             }
           />
-          {isMacDesktop(mode) && (
+          {hasHDR10Viewer(mode) && (
             <SettingRow
               title={tr("hdr10Label")}
-              description={tr(hdrCompatible(prefs) ? "hdr10Help" : "hdr10Incompatible")}
+              description={tr(hdrAllowed ? "hdr10Help" : "hdr10Incompatible")}
               control={
                 <Switch
                   label={tr("hdr10Label")}
-                  checked={prefs.hdr10 && hdrCompatible(prefs)}
-                  disabled={!hdrCompatible(prefs)}
+                  checked={prefs.hdr10 && hdrAllowed}
+                  disabled={!hdrAllowed}
                   onChange={enabled => update("hdr10", enabled)}
                 />
               }

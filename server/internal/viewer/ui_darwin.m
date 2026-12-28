@@ -1648,12 +1648,12 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
     }
 }
 
-void xdesk_viewer_enqueue_frame(uint64_t owner, const uint8_t *data, int len, int format, const uint8_t *config, int configLen, int width, int height) {
+void xdesk_viewer_enqueue_frame(uint64_t owner, int independent, const uint8_t *data, int len, int format, const uint8_t *config, int configLen, int width, int height) {
     if (!gController || !gController.videoView || !data || len <= 0) return;
     @autoreleasepool {
         NSData *copied = [NSData dataWithBytes:data length:(NSUInteger)len];
         NSData *av1C = configLen > 0 ? [NSData dataWithBytes:config length:(NSUInteger)configLen] : nil;
-        [gController.videoView enqueueFrame:copied owner:owner format:format config:av1C width:width height:height];
+        [gController.videoView enqueueFrame:copied owner:owner independent:independent != 0 format:format config:av1C width:width height:height];
     }
 }
 

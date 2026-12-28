@@ -155,6 +155,139 @@ try {
   assert.equal(await page.evaluate(() => window.calls.filter(c => c === "set_custom_server_url").length), 1);
   assert.deepEqual(probes, ["proxy", "redirect", "unreachable", "slow", "second"].map(name => ["https://" + name + ".test", undefined, undefined]));
 
+  // A Windows service can be running while its worker is offline. Exercise both
+  // session restoration and interactive login through the real desktop shell.
+  for (const scenario of ["restore", "online", "login", "recover"]) {
+    const win = await browser.newPage({ locale: "en-US", reducedMotion: "reduce", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+    win.setDefaultTimeout(4000);
+    const winErrors = [];
+    win.on("pageerror", error => winErrors.push(error.message));
+    await win.addInitScript(({ defaults, restore }) => {
+      if (restore) localStorage.setItem("xdesk_auth_token", "restored-token");
+      const service = { supported: true, installed: true, running: true };
+      window.starts = [];
+      window.installs = [];
+      window.viewerRequests = [];
+      window.__TAURI_INTERNALS__ = {
+        async invoke(command, args) {
+          if (command === "open_native_viewer") {
+            window.viewerRequests.push(args);
+            return true;
+          }
+          if (command === "get_host_config") return defaults;
+          if (command === "update_host_config") defaults = args.config;
+          if (command === "get_windows_service_status") return service;
+          if (command === "local_device_identity") return { id: "win-local", credential: "fixture" };
+          if (command === "get_device_info") return { hostname: "Workstation", os: "windows", arch: "x64" };
+          if (command === "port_forward_request") return [];
+          if (command === "host_session_count") return 0;
+          if (command === "start_host_agent") {
+            window.starts.push(args);
+            if (args.serviceSync === "restore") throw new Error("Service needs repair");
+            return true;
+          }
+          if (command === "install_windows_service") {
+            window.installs.push(args);
+            return service;
+          }
+          return null;
+        },
+      };
+    }, { defaults: { ...DEFAULT_HOST_CONFIG, allow_remote_control: true }, restore: scenario !== "login" });
+    const device = { id: "win-local", name: "Workstation", os: "windows", codecs: "", online: scenario === "online", allow_remote_control: true };
+    const devices = device.online ? [device, { ...device, id: "win-remote", name: "Remote PC" }] : [device];
+    const registrations = [];
+    await win.route("**/*", route => {
+      const req = route.request();
+      const { pathname } = new URL(req.url());
+      if (pathname === "/api/auth/login") return route.fulfill({ json: { ...api["/api/auth/me"], token: "fresh-token", session_id: "login" } });
+      if (pathname === "/api/devices/register") {
+        registrations.push(req.postDataJSON());
+        return route.fulfill({ json: { device } });
+      }
+      if (pathname === "/api/devices") return route.fulfill({ json: { devices } });
+      if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
+      return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+    });
+    await win.goto("http://localhost/");
+    if (scenario === "login") {
+      await win.locator('input[autocomplete="username"]').fill("demo");
+      await win.locator('input[type="password"]').fill("local-example");
+      await win.getByRole("button", { name: "Sign in", exact: true }).click();
+    }
+    await win.waitForFunction(() => window.starts.length > 0);
+    const session = { serverUrl: DEFAULT_SERVER_URL, deviceId: device.id, token: scenario === "login" ? "fresh-token" : "restored-token" };
+    const expected = { ...session, deviceName: device.name, serviceSync: device.online ? undefined : scenario === "login" ? "login" : "restore" };
+    assert.deepEqual(await win.evaluate(() => window.starts), [expected]);
+    if (scenario === "online") {
+      // Exercise the real settings-to-viewer IPC payload on Windows.
+      const nav = win.locator("nav");
+      const hdr = win.getByRole("switch", { name: /HDR10/ });
+      for (const [codec, hdr10] of [["auto", true], ["av1", false], ["h265", true]]) {
+        await nav.getByRole("button", { name: "Streaming & input" }).click();
+        if (codec === "auto") await hdr.click();
+        else await win.getByRole("radio", { name: codec === "av1" ? "AV1" : "H.265" }).click();
+        assert.equal(await hdr.getAttribute("aria-checked"), String(hdr10));
+        await nav.getByRole("button", { name: "My devices" }).click();
+        await win.getByRole("button", { name: "Connect · Remote PC" }).click();
+        await win.waitForFunction(() => window.viewerRequests.length > 0);
+        const request = await win.evaluate(() => window.viewerRequests.shift());
+        assert.equal(request.deviceId, "win-remote");
+        assert.equal(request.codec, codec);
+        assert.equal(request.hdr10, hdr10);
+      }
+    }
+    await win.locator("nav").getByRole("button", { name: "Host settings" }).click();
+    await win.getByText("Service running", { exact: true }).waitFor();
+    await win.getByText(device.online ? "Host online" : "Host offline", { exact: true }).waitFor();
+    if (scenario === "recover") {
+      const warning = win.getByText(/The host service could not sync/);
+      await warning.waitFor();
+      device.online = true;
+      await win.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await win.getByText("Host online", { exact: true }).waitFor();
+      await warning.waitFor({ state: "hidden" });
+      assert.deepEqual(await win.evaluate(() => window.starts), [expected]);
+      assert.deepEqual(await win.evaluate(() => window.installs), []);
+    } else if (scenario === "restore") {
+      await win.getByText(/The host service could not sync/).waitFor();
+      const repair = win.getByRole("button", { name: "Repair service", exact: true });
+      const dialog = win.getByRole("dialog", { name: "Repair service" });
+      await repair.click();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(registrations.length, 1);
+      assert.deepEqual(await win.evaluate(() => window.installs), []);
+      // A different device in the registration response must never be bound.
+      await win.route("**/api/devices/register", route => route.fulfill({
+        json: { device: { ...device, id: "other-device" } },
+      }), { times: 1 });
+      await repair.click();
+      await dialog.getByRole("button", { name: "Repair and restart" }).click();
+      await win.getByText(/Sign in again and allow remote control/).waitFor();
+      assert.deepEqual(await win.evaluate(() => window.installs), []);
+      await repair.click();
+      await dialog.getByRole("button", { name: "Repair and restart" }).click();
+      await win.getByText("Settings applied and service restarted").waitFor();
+      assert.deepEqual(registrations.map(r => r.id), [device.id, device.id]);
+      assert.deepEqual(await win.evaluate(() => window.installs.map(i => i.session)), [session]);
+      assert.deepEqual(await win.evaluate(() => window.starts.map(s => s.serviceSync)), ["restore", undefined]);
+      // The SCM success alone cannot mark a host online.
+      await win.getByText("Host offline", { exact: true }).waitFor();
+    } else {
+      const toggle = win.getByRole("switch", { name: "Allow remote control from this account" });
+      for (const allowed of [false, true]) {
+        const request = win.waitForRequest(r => r.method() === "PATCH" && r.url().endsWith("/api/devices/win-local"));
+        await toggle.click();
+        assert.equal((await request).postDataJSON().allow_remote_control, allowed);
+      }
+      assert.deepEqual(await win.evaluate(() => window.starts.map(s => s.serviceSync)), [expected.serviceSync, undefined]);
+      assert.deepEqual(await win.evaluate(() => window.installs), []);
+    }
+    assert.deepEqual(winErrors, []);
+    await win.close();
+  }
+
   // A fresh installation can edit the address during a slow first probe.
   const fresh = await browser.newPage({ reducedMotion: "reduce", locale: "en-US", viewport: { width: 390, height: 720 } });
   fresh.setDefaultTimeout(4000);
@@ -247,7 +380,7 @@ try {
   assert.equal(await strict.evaluate(() => window.serverWrites), 0);
   await strict.close();
 
-  console.log("Startup, host rollback, lazy navigation and server change passed.");
+  console.log("Startup, Windows host reconciliation and repair, host rollback, lazy navigation and server change passed.");
 } finally {
   await browser.close();
 }

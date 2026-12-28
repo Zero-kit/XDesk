@@ -29,6 +29,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import android.widget.Toast
@@ -500,13 +501,24 @@ class ScreenShareService : Service() {
                         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
                     }
 
-                    override fun onKeyframeRequest() = forCapture(currentGeneration) {
-                        runCatching {
-                            val b = Bundle().apply {
-                                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                    // One encoder serves all transports. Coalesce overlapping
+                    // join, PLI and recovery requests, keeping a trailing retry.
+                    private val syncPending = AtomicBoolean(false)
+                    private var nextSyncAt = 0L
+
+                    override fun onKeyframeRequest() {
+                        if (destroyed.get() || !syncPending.compareAndSet(false, true)) return
+                        capture.postAtTime({
+                            nextSyncAt = SystemClock.uptimeMillis() + 250L
+                            syncPending.set(false)
+                            if (destroyed.get() || generation != currentGeneration ||
+                                screenHost?.needsVideoFrame(true) != true) return@postAtTime
+                            runCatching {
+                                encoder?.setParameters(Bundle().apply {
+                                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                                })
                             }
-                            encoder?.setParameters(b)
-                        }
+                        }, maxOf(nextSyncAt, SystemClock.uptimeMillis()))
                     }
 
                     override fun onError(msg: String?) = forCapture(currentGeneration) {
@@ -561,7 +573,9 @@ class ScreenShareService : Service() {
     private fun drainLoop(codec: MediaCodec, host: ScreenHost, codecTag: String) {
         val info = MediaCodec.BufferInfo()
         while (running.get() && !Thread.currentThread().isInterrupted) {
-            val outIdx = codec.dequeueOutputBuffer(info, 25_000L)
+            // A ready buffer wakes this call immediately. On a still screen
+            // avoid waking 40 times per second just to check for shutdown.
+            val outIdx = codec.dequeueOutputBuffer(info, 100_000L)
             if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && codecTag == "av1") {
                 // Some encoders publish av1C only in the format change event.
                 val csd = codec.outputFormat.getByteBuffer("csd-0")?.duplicate()
@@ -573,11 +587,11 @@ class ScreenShareService : Service() {
             }
             if (outIdx >= 0) {
                 try {
-                    val buf = codec.getOutputBuffer(outIdx)
-                    if (buf != null && info.size > 0) {
+                    if (info.size > 0) {
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         if (!isConfig && !host.needsVideoFrame(isKey)) continue
+                        val buf = codec.getOutputBuffer(outIdx) ?: continue
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
                         val data = ByteArray(info.size)

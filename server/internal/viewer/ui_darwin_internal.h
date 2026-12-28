@@ -88,7 +88,7 @@ static inline void xdeskMetricsBadges(CGFloat right, CGFloat titleRight, CGFloat
 @end
 
 @interface XDeskVideoView (Decode)
-- (void)enqueueFrame:(NSData *)data owner:(uint64_t)owner format:(int)format config:(NSData *)config width:(int)width height:(int)height;
+- (void)enqueueFrame:(NSData *)data owner:(uint64_t)owner independent:(BOOL)independent format:(int)format config:(NSData *)config width:(int)width height:(int)height;
 - (void)rebuildVTSession;
 @end
 

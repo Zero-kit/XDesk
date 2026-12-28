@@ -1,4 +1,5 @@
-import { directIceServers, offerCodec, relayCodec, hdrCompatible } from "../src/lib/videoNegotiation.ts";
+import { av1FrameCodec, av1ProbeCodec } from "../src/lib/av1.ts";
+import { decodeTarget, directIceServers, offerCodec, relayProfile, autoAV1Candidate, hdrCompatible, CodecSession } from "../src/lib/videoNegotiation.ts";
 import { RelaySender } from "../src/lib/wsRelaySender.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -180,10 +181,10 @@ test("an unusable AV1 decoder falls back to H.264 and tries hardware again", t =
     },
     EncodedVideoChunk: class {},
   });
-  const video = new RelayVideo({ getContext: type => type === "2d" ? {} : null }, e => events.push(e));
+  const video = new RelayVideo({ getContext: type => type === "2d" ? {} : null }, e => events.push(e), false, true);
   const key = flags => new Uint8Array([1, flags, 0, 0, 0, 1, 0, 0, 1, 0x65]);
   video.push(key(5));
-  assert.deepEqual(events, ["codec.failed", "keyframe.req"]);
+  assert.deepEqual(events, ["av1.failed", "keyframe.req"]);
   video.push(key(1));
   assert.deepEqual(attempts, [["av01", "prefer-hardware"], ["av01", "no-preference"], ["avc1", "prefer-hardware"]]);
   video.close();
@@ -241,24 +242,27 @@ test("HDR10 cannot be selected for AVC, AV1, text mode or TURN", () => {
   const base = { chroma:"420", codec:"auto", transportMode:"auto" };
   assert.ok(hdrCompatible(base));
   assert.ok(hdrCompatible({ ...base, codec:"h265", transportMode:"ws-relay" }));
-  for (const incompatible of [{codec:"av1"}, {codec:"h264"}, {chroma:"444"}, {transportMode:"turn"}]) {
+  for (const incompatible of [{codec:"av1"}, {codec:"h264"}, {chroma:"444"}, {transportMode:"turn"}, {transportMode:"unknown"}]) {
     assert.equal(hdrCompatible({ ...base, ...incompatible }), false);
   }
 });
+
+const target = decodeTarget("1920x1080", 144, 120, 6000);
 
 test("RTC advertises only offered codecs, independently from WebCodecs", async t => {
   const sdp = "v=0\r\na=rtpmap:116 H265/90000\r\na=rtpmap:123 av1/90000\r\n";
   assert.equal(offerCodec("auto", sdp), "h265");
   assert.equal(offerCodec("av1", sdp), "av1");
+  assert.equal(offerCodec("av1", "a=rtpmap:116 H265/90000"), "h265");
   assert.equal(offerCodec("h264", sdp), "h264");
   assert.equal(offerCodec("av1", "a=rtpmap:12 H264/90000"), "h264");
   assert.equal(offerCodec("av1", "a=fmtp:42 test=AV1/90000"), "h264");
   installGlobals(t, { VideoDecoder: { isConfigSupported: async config => ({ supported: config.codec.startsWith("av01") }) } });
-  assert.equal(await relayCodec("auto"), "h264");
-  assert.equal(await relayCodec("av1"), "av1");
-  assert.equal(await relayCodec("h264"), "h264");
+  assert.equal((await relayProfile("auto", false, target)).codec, "h264");
+  assert.equal((await relayProfile("av1", false, target)).codec, "av1");
+  assert.equal((await relayProfile("h264", false, target)).codec, "h264");
   globalThis.VideoDecoder.isConfigSupported = () => { throw Error("unsupported"); };
-  assert.equal(await relayCodec("av1"), "h264");
+  assert.equal((await relayProfile("av1", false, target)).codec, "h264");
 });
 
 test("precision wheels preserve both axes across pixel, line and page modes", () => {
@@ -286,4 +290,205 @@ test("direct probes retain STUN and leave foreground TURN credentials untouched"
     [{urls:["stun:host:3478"]}, {urls:["stuns:[::1]:5349"]}]);
   assert.equal(mixed.urls.length, 2);
   assert.equal(mixed.credential, "pass");
+});
+
+test("auto AV1 uses display dimensions, refresh, bitrate, and actual bitstream level", () => {
+  assert.ok(autoAV1Candidate("Windows amd64", "eco", 0));
+  assert.ok(autoAV1Candidate("linux", "original", 12000));
+  assert.ok(autoAV1Candidate("windows", "balanced", 0));
+  assert.ok(!autoAV1Candidate("windows", "original", 0));
+  assert.ok(autoAV1Candidate("windows", "original", 0, true));
+  assert.ok(!autoAV1Candidate("darwin", "eco", 1500, true));
+  assert.deepEqual(target, {width:1920, height:1080, framerate:120, bitrate:6000000});
+  assert.equal(av1ProbeCodec(target), "av01.0.12M.08");
+  assert.equal(av1ProbeCodec(decodeTarget("1920×1080", 60, 120, 6000)), "av01.0.09M.08");
+  assert.equal(av1ProbeCodec(decodeTarget("", 0, 30, 35000)), "av01.0.13M.08");
+  assert.equal(av1ProbeCodec(decodeTarget("3840x2160", 144, 120, 35000)), "av01.0.14M.08");
+  assert.equal(av1ProbeCodec(decodeTarget("2560x1440", 144, 144, 12000)), "av01.0.13M.08");
+  assert.equal(av1ProbeCodec(decodeTarget("30000x30000", 144, 144, 12000)), undefined);
+  // Shared fixtures from server/internal/stream/av1_test.go, including timing info and a decoder model.
+  for (const [hex, codec] of [
+    ["0a0e0000004eabbfc37009c040404051", "av01.0.09H.08"],
+    ["0a1f0400000004000000f38c0000000400800011802155dfe1b804e02020202880", "av01.0.08H.08"],
+    ["0a0f0000006eefbfe1bc02701010101440", "av01.0.13H.08"],
+  ]) {
+    const data = Buffer.from("1200" + hex, "hex");
+    assert.equal(av1FrameCodec(data), codec);
+    for (let n = 0; n < data.length; n++) assert.equal(av1FrameCodec(data.subarray(0, n)), undefined);
+    assert.equal(av1FrameCodec(Buffer.from("320110" + hex, "hex")), undefined);
+  }
+  assert.equal(av1FrameCodec(Buffer.from("0a808080808080", "hex")), undefined);
+});
+
+test("automatic AV1 probes hardware at 120 FPS and keeps HEVC available", async t => {
+  const probes = [];
+  installGlobals(t, { VideoDecoder: { isConfigSupported: async config => {
+    probes.push(config);
+    return { supported: true };
+  }}});
+  assert.deepEqual(await relayProfile("auto", true, target), {codec:"av1", hevc:true, rtcAV1:true});
+  assert.deepEqual(probes.map(c => c.hardwareAcceleration), ["prefer-hardware", "prefer-hardware"]);
+  assert.equal(probes[0].codedWidth, 1920);
+  assert.equal(probes[0].codedHeight, 1080);
+  assert.equal(probes[0].codec, "av01.0.12M.08");
+  assert.deepEqual(await relayProfile("h265", true, target), {codec:"h265", hevc:true, rtcAV1:false});
+  assert.deepEqual(await relayProfile("h264", true, target), {codec:"h264", hevc:false, rtcAV1:false});
+  globalThis.VideoDecoder.isConfigSupported = async ({codec}) => ({supported: codec.startsWith("hvc1")});
+  assert.deepEqual(await relayProfile("av1", false, target), {codec:"h265", hevc:true, rtcAV1:false});
+});
+
+test("browser smooth playback decisions are independent for WebRTC and WebCodecs", async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => original ? Object.defineProperty(globalThis, "navigator", original) : delete globalThis.navigator);
+  installGlobals(t, {VideoDecoder: {isConfigSupported: async () => ({supported:true})}});
+  const calls = [];
+  let slow = "webrtc";
+  const decodingInfo = async options => {
+    calls.push(options);
+    return {supported:true, smooth:options.type !== slow, powerEfficient:true};
+  };
+  Object.defineProperty(globalThis, "navigator", {configurable:true, value:{mediaCapabilities:{decodingInfo}}});
+  assert.deepEqual(await relayProfile("auto", true, target, 15000000), {codec:"av1", hevc:true, rtcAV1:false});
+  assert.equal(calls[0].video.framerate, 120);
+  assert.equal(calls[0].video.bitrate, 6000000);
+  assert.equal(calls[1].video.bitrate, 15000000);
+  slow = "file";
+  assert.deepEqual(await relayProfile("auto", true, target), {codec:"h265", hevc:true, rtcAV1:true});
+  assert.equal((await relayProfile("av1", false, target)).codec, "av1");
+  globalThis.navigator.mediaCapabilities.decodingInfo = async () => ({supported:true,smooth:true,powerEfficient:false});
+  assert.deepEqual(await relayProfile("auto", true, target), {codec:"h265", hevc:true, rtcAV1:false});
+});
+
+test("AV1 feedback separates network pressure and decoder overload across routes", () => {
+  const session = new CodecSession();
+  const relay = {}, rtc = {};
+  const sample = {fps:120, codec:"AV1", videoKbps:10000, rttMs:10, rttFresh:true};
+  const observe = (route, sample, now) => session.observe(route, sample, now, 12000);
+  const slow = {...sample, rttMs:160};
+  const backlog = {...sample, decodeBacklog:true};
+  assert.equal(observe(relay, sample, 0), undefined);
+  assert.equal(observe(relay, slow, 2000), undefined);
+  assert.equal(observe(relay, {...slow, rttFresh:false}, 3000), undefined);
+  assert.equal(observe(relay, slow, 4000), undefined);
+  assert.equal(observe(relay, {...slow, fps:1}, 6000), undefined);
+  for (let n = 8; n <= 12; n += 2) {
+    assert.equal(observe(relay, {...slow, decodeBacklog:true}, n*1000), n === 12 ? "network" : undefined);
+  }
+  for (let n = 13; n <= 16; n++) assert.equal(observe(rtc, {...backlog, packetLoss:1.5}, n*1000), undefined);
+  assert.equal(observe(relay, backlog, 17000), undefined);
+  assert.equal(observe(relay, backlog, 18000), undefined);
+  assert.equal(observe(rtc, backlog, 19000), undefined);
+  assert.equal(observe(rtc, backlog, 23000), undefined);
+  assert.equal(observe(rtc, backlog, 24000), undefined);
+  assert.equal(observe(rtc, backlog, 25000), "decode");
+});
+
+test("packet counters cannot reset or replay independent ICE delay measurements", () => {
+  const session = new CodecSession(), route = {};
+  const poll = (at, fresh, rttMs = 120, packetLoss = 0) => session.observe(route, {
+    codec: "H.265", fps: 120, videoKbps: 11000, rttMs, packetLoss, rttFresh: fresh,
+  }, at, 12000);
+  assert.equal(poll(0, true, 12), undefined);
+  assert.equal(poll(1000, true), undefined);
+  assert.equal(poll(2000, false), undefined);
+  // A long gap invalidates the earlier delay sample.
+  for (let sec = 5; sec < 9; sec++) assert.equal(poll(sec*1000, sec%2 === 1), undefined);
+  assert.equal(poll(9000, true), "network");
+  assert.equal(poll(10000, true, 12, 3), undefined);
+  assert.equal(poll(11000, false, 12, 4), undefined);
+  assert.equal(poll(12000, true, 12, 2), "network");
+});
+
+test("an overloaded AV1 operating point can recover at a lower FPS without oscillating", () => {
+  const session = new CodecSession();
+  session.relay = {codec:"av1", hevc:true, rtcAV1:true};
+  session.setFrameRate(120);
+  session.markOverloaded("encode");
+  assert.equal(session.autoAV1(), false);
+  assert.equal(session.autoAV1(true), false);
+  assert.equal(session.fallbackNote("auto", true, "H.265"), "av1EncoderSlow");
+  session.setFrameRate(60);
+  assert.ok(session.autoAV1());
+  session.setFrameRate(120);
+  assert.equal(session.autoAV1(), false);
+  session.setFrameRate(60);
+  session.markOverloaded("decode");
+  assert.equal(session.fallbackNote("auto", true, "H.265"), "av1DecoderSlow");
+  session.setFrameRate(30);
+  assert.ok(session.autoAV1());
+  session.relayAV1Failed = true;
+  assert.equal(session.autoAV1(), false);
+  assert.equal(session.autoAV1(true), true);
+});
+
+test("low bitrate on a nearly idle stream does not trigger a codec change", () => {
+  const session = new CodecSession(), route = {};
+  for (let i = 0; i < 8; i++) {
+    assert.equal(session.observe(route, {codec:"H.265",fps:30,videoKbps:420,
+      rttMs:i ? 210 : 10, rttFresh:true, packetLoss:5}, i*1000, 12000), undefined);
+  }
+});
+
+test("AV1 queue pressure requires sustained decoder buildup, not a network burst", t => {
+  let now = 0;
+  const events = [];
+  installGlobals(t, {
+    VideoDecoder: class {
+      decodeQueueSize = 0;
+      configure() { this.state = "configured"; }
+      decode() { this.decodeQueueSize++; }
+      close() { this.state = "closed"; }
+    },
+    EncodedVideoChunk: class {},
+  });
+  t.mock.method(performance, "now", () => now);
+  const video = new RelayVideo({ getContext: type => type === "2d" ? {} : null }, e => events.push(e));
+  const frame = key => video.push(new Uint8Array([1, key ? 5 : 4, 0, 0, 0, 0, 0x12, 0]));
+  for (let i = 0; i <= WS_DECODE_BACKLOG; i++) frame(!i);
+  assert.deepEqual(events, ["keyframe.req"]);
+  now += WS_KEY_RETRY_MS;
+  for (let i = 0; i <= WS_DECODE_BACKLOG; i++) { now += 8; frame(!i); }
+  assert.deepEqual(events, ["keyframe.req", "av1.backlog", "keyframe.req"]);
+  video.close();
+});
+
+test("automatic AV1 never inherits an AVC software decoder or retries with a CPU preference", t => {
+  const attempts = [], events = [];
+  installGlobals(t, {
+    VideoDecoder: class {
+      configure({codec, hardwareAcceleration}) {
+        attempts.push([codec.split(".")[0], hardwareAcceleration]);
+        if (hardwareAcceleration === "prefer-hardware") throw new DOMException("missing", "NotSupportedError");
+        this.state = "configured";
+      }
+      decode() {}
+      close() { this.state = "closed"; }
+    },
+    EncodedVideoChunk: class {},
+  });
+  const video = new RelayVideo({ getContext: type => type === "2d" ? {} : null }, e => events.push(e));
+  const key = flags => new Uint8Array([1, flags, 0, 0, 0, 1, 0, 0, 1, 0x65]);
+  video.push(key(1));
+  video.push(key(5));
+  assert.deepEqual(events, ["av1.failed", "keyframe.req"]);
+  assert.deepEqual(attempts, [["avc1","prefer-hardware"], ["avc1","no-preference"], ["av01","prefer-hardware"]]);
+  video.close();
+});
+
+test("new decoder probes cannot undo a confirmed fallback in the same stream", () => {
+  const session = new CodecSession();
+  session.relay = {codec:"av1", hevc:true};
+  const selected = (eligible, chroma = false) => session.relayFields("auto", chroma, eligible).codec;
+  assert.equal(selected(true), "av1");
+  assert.equal(selected(false), "h265");
+  assert.equal(selected(true, true), "h264");
+  session.rtcAV1Failed = true;
+  assert.equal(selected(true), "av1", "a failed direct probe must not change relay media");
+  session.hostAV1Failed = true;
+  assert.equal(selected(true), "h265");
+  assert.equal(session.fallbackNote("auto", true, "H.265"), "av1HostFallback");
+  session.relayHEVCFailed = true;
+  session.relay = {codec:"av1", hevc:true};
+  assert.equal(selected(true), "h264");
+  assert.equal(session.fallbackNote("auto", true, "H.264"), "hevcRelayUnsupported");
 });

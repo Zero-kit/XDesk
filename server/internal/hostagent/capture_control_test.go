@@ -28,7 +28,7 @@ func TestFFmpegRefreshDeadline(t *testing.T) {
 		{"restart cooldown", ffmpegFrameTimes{first: first, latest: quiet}, true, first.Add(2 * time.Second)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.times.refreshDeadline(now, tc.restarted); !got.Equal(tc.want) {
+			if got := tc.times.refreshDeadline(now, tc.restarted, false); !got.Equal(tc.want) {
 				t.Fatalf("deadline = %v, want %v", got, tc.want)
 			}
 		})
@@ -78,7 +78,7 @@ func TestFFmpegRefreshKeepsCandidateAfterNaturalKeyframe(t *testing.T) {
 	requests := make(chan struct{})
 	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{refresh: requests})
 	attempts := 0
-	err := refreshableFFmpeg(ctx, func(child context.Context) error {
+	err := refreshableFFmpeg(ctx, 6000, func(child context.Context, bitrateKbps int) error {
 		attempts++
 		frames := child.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver)
 		frames.observe(false)
@@ -107,7 +107,7 @@ func TestFFmpegIdleRefreshCoalescesRequestsAcrossRestart(t *testing.T) {
 	requests := make(chan struct{}, 1)
 	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{refresh: requests})
 	attempts := 0
-	err := refreshableFFmpeg(ctx, func(child context.Context) error {
+	err := refreshableFFmpeg(ctx, 6000, func(child context.Context, bitrateKbps int) error {
 		attempts++
 		frames := child.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver)
 		if attempts == 1 {
@@ -141,5 +141,28 @@ func TestFFmpegIdleRefreshCoalescesRequestsAcrossRestart(t *testing.T) {
 	})
 	if err != nil || attempts != 2 {
 		t.Fatalf("attempts = %d, err = %v", attempts, err)
+	}
+}
+
+// The controller updates the authoritative limit before the producer can
+// send its notification. Simulate a change between scheduling and firing.
+func TestCLIRechecksRateDirectionAtDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	reads := 0
+	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{ceiling: func() int {
+		reads++
+		if reads <= 2 {
+			return 3000
+		}
+		if reads == 3 {
+			close(done)
+		}
+		return 12000
+	}})
+	at, rate, err := waitForFFmpegUpdate(ctx, &cliProcess{kbps: 6000, done: done}, time.Time{})
+	if err != nil || !at.IsZero() || rate != 0 || reads < 3 {
+		t.Fatalf("unexpected immediate recovery at=%v rate=%d reads=%d err=%v", at, rate, reads, err)
 	}
 }

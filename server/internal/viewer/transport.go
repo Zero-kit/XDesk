@@ -120,6 +120,11 @@ func (s *Session) sendControlPacket(v any) bool {
 		// A button-up that waited for a handover must reach the new route.
 		s.inputPolicyMu.Lock()
 		defer s.inputPolicyMu.Unlock()
+		if fields["type"] == "input.reset" {
+			s.inputRelease.Store(0)
+		} else {
+			s.flushInputReleaseLocked()
+		}
 		if active := s.routed(); active != s {
 			return active.sendControlPacket(v)
 		}

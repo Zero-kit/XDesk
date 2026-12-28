@@ -19,34 +19,50 @@ func TestVTDecoderBurst(t *testing.T) {
 	if ffmpeg == "" {
 		t.Skip("set XDESK_TEST_FFMPEG for the VideoToolbox fixture")
 	}
-	// A single keyframe followed by dependent frames that arrive together.
-	// The last frame is white, so presenting the initial black IDR cannot pass.
-	dir := t.TempDir()
-	stream, err := exec.Command(ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i",
-		"color=black:s=320x180:r=60,drawbox=c=white:t=fill:enable='eq(n,7)'",
-		"-vframes", "8", "-threads", "1", "-filter_threads", "1", "-pix_fmt", "yuv420p",
-		"-c:v", "libx264", "-x264-params", "aud=1:keyint=120:scenecut=0:bframes=0", "-f", "h264", "pipe:1").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	units := bytes.Split(stream, []byte{0, 0, 0, 1, 9})
-	if len(units) != 9 {
-		t.Fatalf("expected eight access units, got %d", len(units)-1)
-	}
-	args := []string{"burst"}
-	for i, unit := range units[1:] {
-		path := filepath.Join(dir, fmt.Sprint(i))
-		if err := os.WriteFile(path, append([]byte{0, 0, 0, 1, 9}, unit...), 0600); err != nil {
-			t.Fatal(err)
-		}
-		args = append(args, path)
-	}
-	fixture := buildVTFixture(t, dir)
-	if data, err := exec.Command(fixture, args...).CombinedOutput(); err != nil {
-		t.Fatalf("burst playback: %v %s", err, data)
-	}
-	if data, err := exec.Command(fixture, "switch", args[1]).CombinedOutput(); err != nil {
-		t.Fatalf("handover with delayed main queue: %v %s", err, data)
+	fixture := buildVTFixture(t, t.TempDir())
+	for _, codec := range []struct {
+		name, mode, encoder, mux, extra string
+		aud                             byte
+	}{
+		{"H.264", "burst", "x264", "h264", "", 9},
+		{"H.265", "hevc-burst", "x265", "hevc", ":pools=none:frame-threads=1:log-level=error", 0x46},
+	} {
+		t.Run(codec.name, func(t *testing.T) {
+			// Only the final dependent frame is white.
+			dir := t.TempDir()
+			stream, err := exec.Command(ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i",
+				"color=black:s=320x180:r=120,drawbox=c=white:t=fill:enable='eq(n,7)'",
+				"-vframes", "8", "-threads", "1", "-filter_threads", "1", "-pix_fmt", "yuv420p",
+				"-c:v", "lib"+codec.encoder, "-"+codec.encoder+"-params", "aud=1:keyint=120:scenecut=0:bframes=0"+codec.extra, "-f", codec.mux, "pipe:1").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefix := []byte{0, 0, 0, 1, codec.aud}
+			units := bytes.Split(stream, prefix)
+			if len(units) != 9 {
+				t.Fatalf("expected eight access units, got %d", len(units)-1)
+			}
+			args := []string{codec.mode}
+			for i, unit := range units[1:] {
+				frame := append(prefix, unit...)
+				if decoderReady(frame[:min(len(frame), 4096)], codec.name) != (i == 0) {
+					t.Fatalf("unexpected independent frame classification at %d", i)
+				}
+				path := filepath.Join(dir, fmt.Sprint(i))
+				if err := os.WriteFile(path, frame, 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, path)
+			}
+			if data, err := exec.Command(fixture, args...).CombinedOutput(); err != nil {
+				t.Fatalf("burst playback: %v %s", err, data)
+			}
+			if codec.mode == "burst" {
+				if data, err := exec.Command(fixture, "switch", args[1]).CombinedOutput(); err != nil {
+					t.Fatalf("handover with delayed main queue: %v %s", err, data)
+				}
+			}
+		})
 	}
 }
 
@@ -138,8 +154,8 @@ func TestMacFrameOwnerGuardsHandover(t *testing.T) {
 		m.mu.Unlock()
 	}()
 
-	relay := macFrameID()
-	if relay == 0 || relay != macFrameID() {
+	relay := macFrameID("H.265", false)
+	if relay == 0 || relay != macFrameID("H.265", false) {
 		t.Fatal("unstable decoder owner")
 	}
 	m.active.Store(child)
@@ -147,7 +163,7 @@ func TestMacFrameOwnerGuardsHandover(t *testing.T) {
 	// An old AppKit callback can run both before and after the new route
 	// has been submitted to the decode queue.
 	xdeskViewerPresented(relay)
-	direct := macFrameID()
+	direct := macFrameID("H.265", false)
 	xdeskViewerPresented(relay)
 	xdeskViewerOnRequestKeyframe(relay)
 	xdeskViewerOnDecoderUnavailable(relay, 0)
@@ -160,7 +176,7 @@ func TestMacFrameOwnerGuardsHandover(t *testing.T) {
 	}
 
 	m.active.Store(nil)
-	resumed := macFrameID()
+	resumed := macFrameID("H.265", false)
 	if resumed == relay || resumed == direct {
 		t.Fatal("warm relay reused an old frame generation")
 	}
@@ -173,9 +189,18 @@ func TestMacFrameOwnerGuardsHandover(t *testing.T) {
 	if !root.attempt.Load().watch.presented {
 		t.Fatal("missing relay presentation")
 	}
+	hdr := macFrameID("H.265", true)
+	av1 := macFrameID("AV1", false)
+	if hdr == resumed || hdr == av1 || av1 == resumed {
+		t.Fatal("format change reused a decoder activation")
+	}
+	xdeskViewerOnDecoderUnavailable(hdr, 2)
+	if root.hdr10Rejected.Load() || root.codecRejected.Load() {
+		t.Fatal("an old format rejected the replacement decoder")
+	}
 	root.attempt.Store(newAttempt())
-	xdeskViewerPresented(resumed)
-	if root.attempt.Load().watch.presented || macFrameID() == resumed {
+	xdeskViewerPresented(av1)
+	if root.attempt.Load().watch.presented || macFrameID("AV1", false) == av1 {
 		t.Fatal("reconnect reused an old decoder owner")
 	}
 }

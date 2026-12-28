@@ -151,7 +151,10 @@
     <string name="balanced">"均衡"</string>
     <string name="original">"原画"</string>
     <string name="frame_rate_limit">"帧率上限"</string>
-    <string name="hdr10_note">HDR10 需要选择「自动」或 H.265，使用 4:2:0 色度及 QUIC 或 WebSocket 连接。仅观看、主机将光标嵌入画面或不支持 HDR 时，串流使用 SDR。</string>
+    <string name="auto_codec_note">连接 Windows 或 Linux 电脑时，均衡和省流模式会按两端硬件能力尝试 AV1，支持高帧率。原画模式在设置限速或网络持续拥塞时也会尝试。HDR10 和 4:4:4 优先。</string>
+    <string name="hdr10_display_required">当前屏幕未报告 HDR10 支持，串流使用 SDR。</string>
+    <string name="hdr10_decoder_required">此设备缺少 H.265 Main10 硬件解码器，串流使用 SDR。</string>
+    <string name="hdr10_note">在 Windows 主机上开启 HDR，选择「自动」或 H.265，使用 4:2:0 色度及 QUIC 或 WebSocket 连接。仅观看、主机将光标嵌入画面或不支持 HDR 时，串流使用 SDR。</string>
     <string name="screen_encoder_failed">编码器异常，屏幕共享已停止。请尝试 H.264 或降低共享分辨率。</string>
     <string name="shared_codec_unsupported">本机无法解码 %1$s，请在共享设备上改用 H.264 并重新共享。</string>
     <string name="video_codec">"视频编码"</string>
@@ -464,7 +467,7 @@
     <string name="install_update_failed">无法打开 Android 安装器。</string>
     <string name="remote_update_scheduled">已安排远程更新 · v%1$s</string>
     <string name="remote_update_schedule">安排更新</string>
-    <string name="remote_update_pending">等待设备同步</string>
+    <string name="remote_update_pending">等待客户端检查更新</string>
     <string name="remote_update_verifying">正在校验</string>
     <string name="remote_update_installing">正在安装</string>
     <string name="remote_update_succeeded">已更新</string>

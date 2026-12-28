@@ -347,7 +347,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		winUI.videoButtons = 0
 		winUI.mu.Unlock()
 		if stolen && !locked && s != nil {
-			go s.ResetInput()
+			s.resetInputAsync()
 		}
 		return 0
 	case wmDropFiles:
@@ -416,8 +416,14 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	clipOn := s != nil && s.routed().effectiveClipboard() != clipOff
 	fullScreen := winUI.fullscreen
 	bar := winUI.fsBarHwnd
+	renderer := winUI.renderer
 	winUI.mu.Unlock()
 
+	// The video's child window can keep its dimensions while the main
+	// window moves to a different monitor or Windows switches HDR modes.
+	if renderer != nil && (msg == wmMove || msg == wmDisplayChange || msg == wmSettingChange) {
+		renderer.invalidateOutput()
+	}
 	switch msg {
 	case wmAppHideDisplay:
 		hideWinDisplay(s, uint32(wParam), true)
@@ -428,7 +434,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmAppRestoreDisplay:
 		restoreWinDisplay(s, uint32(wParam))
 		return 0
-	case wmAppThemeChanged, 0x001A, 0x031A: // WM_SETTINGCHANGE, WM_THEMECHANGED
+	case wmAppThemeChanged, wmSettingChange, 0x031A: // WM_THEMECHANGED
 		enableWinDarkTitleBar(hwnd)
 		refreshWinTitleAndBar()
 		updateWinMetricsHUD()
@@ -541,7 +547,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			s.SetHidden(wParam == 1) // SIZE_MINIMIZED = 1
 		}
 		return 0
-	case 0x0003: // WM_MOVE
+	case wmMove:
 		if bar != 0 && !positionWinFullscreenBar() {
 			hideWinFullscreenBar()
 		}
@@ -565,8 +571,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		applyWinCursorLock(hwnd, false)
 		if s != nil {
 			s.gamepadBlurred.Store(true)
-			s.routed().stopRumble()
-			go s.ResetInput()
+			s.resetInputAsync()
 		}
 	case wmActivate:
 		if (wParam&0xffff) != 0 && clipOn && s != nil {

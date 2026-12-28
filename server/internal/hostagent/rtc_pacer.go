@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"xdesk/server/internal/stream"
 )
 
 const (
@@ -34,38 +35,13 @@ type rtcVideoQueue struct {
 	waitKey bool
 }
 
-// Inspect only Annex-B headers. Encoders can send parameter sets separately
-// from an IDR, so keep queued headers ahead of a bare recovery frame.
-func rtcFrameKind(data []byte, hevc bool) (key, headersOnly bool) {
-	for {
-		i := bytes.Index(data, []byte{0, 0, 1})
-		if i < 0 || i+3 >= len(data) {
-			return false, headersOnly
-		}
-		data = data[i+3:]
-		if hevc {
-			t := (data[0] >> 1) & 63
-			if t <= 31 {
-				return t >= 16 && t <= 21, false
-			}
-			headersOnly = headersOnly || (t >= 32 && t <= 34)
-		} else {
-			t := data[0] & 31
-			if t >= 1 && t <= 5 {
-				return t == 5, false
-			}
-			headersOnly = headersOnly || t == 7 || t == 8
-		}
-	}
-}
-
 func (q *rtcVideoQueue) enqueueTracked(data []byte, hevc bool, first *atomic.Bool) {
 	// Capture buffers can be reused as soon as WriteSample returns.
 	var key, headersOnly bool
 	if q.av1 {
 		key = av1DecoderReady(data)
 	} else {
-		key, headersOnly = rtcFrameKind(data, hevc)
+		key, headersOnly = stream.AnnexBFrameKind(data, hevc)
 	}
 	if key {
 		q.keys.Add(1)

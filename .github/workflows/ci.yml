@@ -39,6 +39,10 @@ jobs:
           python3 scripts/test-release-policy.py
           python3 scripts/test-build-update-manifests.py
 
+      - name: Check Windows update service lifecycle
+        shell: pwsh
+        run: ./scripts/test-windows-update.ps1
+
       - name: Verify generated installer artwork
         run: |
           python3 -m venv "${RUNNER_TEMP}/xdesk-installer-assets"

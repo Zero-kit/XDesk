@@ -12,6 +12,7 @@ type videoWatch struct {
 	frozen                                 time.Duration
 	mu                                     sync.Mutex
 	last, pendingSince                     time.Time
+	shown                                  int // consumed by the stats loop
 	stage                                  int
 	presented, demandOnly, pending, failed bool
 	idleRefresh                            bool
@@ -51,7 +52,7 @@ func (w *videoWatch) expectFrame(now time.Time) {
 func (w *videoWatch) reset() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.freezes, w.frozen = 0, 0
+	w.freezes, w.frozen, w.shown = 0, 0, 0
 	w.last, w.pendingSince = time.Time{}, time.Time{}
 	w.stage = 0
 	w.presented = false
@@ -99,9 +100,18 @@ func (w *videoWatch) freezeDuration(now time.Time) time.Duration {
 	}
 	return gap
 }
+func (w *videoWatch) takePresented() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	count := w.shown
+	w.shown = 0
+	return count
+}
+
 func (w *videoWatch) show(now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.shown++
 	if gap := w.freezeDuration(now); gap > 0 {
 		w.freezes++
 		w.frozen += gap
@@ -144,13 +154,14 @@ func (s *Session) presented() {
 // A decoder may finish work after a different attempt has taken over.
 // Only its own output can confirm presentation and retire a warm relay.
 func (s *Session) presentedFor(a *attempt) {
-	if s.live(a) && s.gotFirstFrame.Load() && a.watch.show(time.Now()) {
+	if !s.hidden.Load() && s.live(a) && s.gotFirstFrame.Load() && a.watch.show(time.Now()) {
 		if s.cb.OnStatus != nil {
 			s.cb.OnStatus("")
 		}
 		if s.cb.OnVideoPresented != nil {
 			s.cb.OnVideoPresented()
 		}
+		s.maybeProbeAV1(false)
 	}
 }
 func (s *Session) watchVideo(now time.Time) {

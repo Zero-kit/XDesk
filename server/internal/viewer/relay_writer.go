@@ -24,6 +24,7 @@ type relaySocket interface {
 type relayFrame struct {
 	packet  []byte
 	written chan struct{} // File producers need backpressure, UI events never wait.
+	hover   bool
 }
 
 // Each connection owns exactly one writer. Never hold an input or session
@@ -34,6 +35,7 @@ type relayWriter struct {
 	done    chan struct{}
 	mu      sync.Mutex
 	stopped bool
+	hover   []byte // Last unsent absolute position, guarded by mu.
 	bytes   atomic.Int64
 }
 
@@ -46,6 +48,15 @@ func newRelayWriter(conn relaySocket, sent *atomic.Int64) *relayWriter {
 func (w *relayWriter) run(sent *atomic.Int64) {
 	defer close(w.done)
 	for frame := range w.queue {
+		if frame.hover {
+			// Claim this packet before handing its contents to the socket.
+			// A later hover after a different event has its own queue slot.
+			w.mu.Lock()
+			if len(w.hover) > 0 && &w.hover[0] == &frame.packet[0] {
+				w.hover = nil
+			}
+			w.mu.Unlock()
+		}
 		if w.conn.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil ||
 			w.conn.WriteMessage(websocket.BinaryMessage, frame.packet) != nil {
 			w.stop()
@@ -75,6 +86,15 @@ func (w *relayWriter) send(prefix byte, raw []byte) bool {
 		w.mu.Unlock()
 		return false
 	}
+	// Replaying stale positions after a stalled WS write adds latency and
+	// can fill the queue ahead of a key-up. Only consecutive absolute
+	// positions supersede each other. Deltas and controls are barriers.
+	frame.hover = prefix == 4 && len(raw) == stream.MouseAbsSize && raw[0] == stream.InputBinMouseAbs
+	if frame.hover && w.hover != nil {
+		copy(w.hover[1:], raw)
+		w.mu.Unlock()
+		return true
+	}
 	if len(w.queue) == cap(w.queue) || w.bytes.Load()+int64(len(frame.packet)) > relayPendingBytes {
 		// Never silently drop a key-up or reset. Tear down the failed route
 		// so the host releases every held control when it retires this peer.
@@ -85,6 +105,10 @@ func (w *relayWriter) send(prefix byte, raw []byte) bool {
 		return false
 	}
 	w.bytes.Add(int64(len(frame.packet)))
+	w.hover = nil
+	if frame.hover {
+		w.hover = frame.packet
+	}
 	w.queue <- frame
 	w.mu.Unlock()
 	if frame.written != nil {

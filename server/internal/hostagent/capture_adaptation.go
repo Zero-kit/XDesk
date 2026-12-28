@@ -1,0 +1,127 @@
+package hostagent
+
+import (
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The long side is sufficient to detect a change of scale for a fixed
+// source. Share the limits with the actual D3D and ScreenCaptureKit opens.
+func encodeLongLimit(kbps int, retina bool) int {
+	switch {
+	case kbps > 0 && kbps <= 3500:
+		return 1280
+	case kbps > 0 && kbps <= 6000:
+		return 1920
+	case retina && kbps > 0 && kbps <= 16000:
+		return 2048
+	case retina:
+		return 2880
+	default:
+		return 0
+	}
+}
+
+// A native encoder can retune immediately. Its surfaces must be recreated
+// only if a different resolution tier persists. Share this state across the
+// reopen so feedback around a tier boundary cannot keep stalling playback.
+type resizePlan struct {
+	long, kbps int
+	due, next  time.Time
+}
+
+func (p *resizePlan) update(now time.Time, srcLong, encodedLong, kbps int, retina bool) {
+	long := encodeLongLimit(kbps, retina)
+	if long == 0 || srcLong < long {
+		long = srcLong
+	}
+	long &^= 1
+	// Even a driver that rejected hot retuning can accept a new media
+	// type at the requested rate. Keep its old acknowledgement separate.
+	p.kbps = kbps
+	if long == encodedLong || long <= 0 || kbps <= 0 {
+		p.long, p.due = 0, time.Time{}
+	} else if long != p.long {
+		p.long, p.due = long, now.Add(3*time.Second)
+		if p.due.Before(p.next) {
+			p.due = p.next
+		}
+	}
+}
+
+func (p *resizePlan) take(now time.Time) int {
+	if p.due.IsZero() || now.Before(p.due) {
+		return 0
+	}
+	next := p.kbps
+	*p = resizePlan{next: now.Add(12 * time.Second)}
+	return next
+}
+
+func supportsCLIBitrate(pipeline string) bool {
+	return strings.HasPrefix(pipeline, "FFmpeg") || strings.HasPrefix(pipeline, "Wayland (")
+}
+
+// FFmpeg CLI processes have no live rate control. Coalesce successive
+// reductions and wait longer on recovery so a short spike never causes a
+// train of process launches. A lower explicit cap overrides the cooldown.
+func cliRateDeadline(now, last time.Time, current, target, ceiling int) time.Time {
+	if target <= 0 || current <= 0 || current == target {
+		return time.Time{}
+	}
+	if ceiling > 0 && current > ceiling && target <= ceiling {
+		return now
+	}
+	wait, cooldown := 2*time.Second, 10*time.Second
+	if target > current {
+		wait = 6 * time.Second
+	} else if target*2 <= current {
+		wait, cooldown = 500*time.Millisecond, 3*time.Second
+	}
+	if t := last.Add(cooldown); t.After(now.Add(wait)) {
+		return t
+	}
+	return now.Add(wait)
+}
+
+// Preserve the earliest deadline for successive changes in one direction.
+// Feedback can arrive faster than the debounce interval during recovery.
+type cliRetune struct {
+	due     time.Time
+	growing bool
+}
+
+func (r *cliRetune) update(now, last time.Time, current, target, ceiling int) bool {
+	due := cliRateDeadline(now, last, current, target, ceiling)
+	growing := target > current
+	if !r.due.IsZero() && !due.IsZero() && growing == r.growing && !due.Before(r.due) {
+		return false
+	}
+	r.due, r.growing = due, growing
+	return true
+}
+
+// Keep the libx264 VBV at half a second across retunes, including the
+// first IDR after a switch. Hardware encoders retain their driver presets.
+func x264Buffer(kbps int) string {
+	return strconv.Itoa(max(1, kbps/2)) + "k"
+}
+
+func ffmpegRateArgs(args []string, kbps int) []string {
+	out := append([]string(nil), args...)
+	buf := strconv.Itoa(kbps*2) + "k"
+	for i := 1; i < len(out); i++ {
+		switch out[i-1] {
+		case "-c:v":
+			if out[i] == "libx264" {
+				buf = x264Buffer(kbps)
+			}
+		case "-b:v", "-maxrate":
+			out[i] = strconv.Itoa(kbps) + "k"
+		case "-bufsize":
+			out[i] = buf
+		}
+	}
+	return out
+}

@@ -18,66 +18,17 @@ void xdesk_darwin_gamepad_rumble(int index, uint8_t large, uint8_t small);
 */
 import "C"
 
-import "time"
-
-type darwinGamepadState struct {
-	buttons uint16
-	lt, rt  uint8
-	lx, ly  int16
-	rx, ry  int16
-}
+import "xdesk/server/internal/stream"
 
 func (s *Session) gamepadLoop() {
-	ticker := time.NewTicker(8 * time.Millisecond)
-	defer ticker.Stop()
-
-	var connected [4]bool
-	var route *Session
-	var last [4]darwinGamepadState
-
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			active := s.routed()
-			if s.gamepadBlurred.Load() || !active.connected.Load() || active.hidden.Load() || active.ViewOnly() {
-				route = nil
-				continue
-			}
-			resync := active != route
-			route = active
-			for i := 0; i < 4; i++ {
-				var b C.uint16_t
-				var lt, rt C.uint8_t
-				var lx, ly, rx, ry C.int16_t
-				ok := C.xdesk_darwin_poll_gamepad(C.int(i), &b, &lt, &rt, &lx, &ly, &rx, &ry)
-				if ok == 0 {
-					if connected[i] {
-						connected[i] = false
-						last[i] = darwinGamepadState{}
-						active.detachGamepad(i)
-						s.SendGamepadState(i, 0, 0, 0, 0, 0, 0, 0)
-					}
-					continue
-				}
-				cur := darwinGamepadState{
-					buttons: uint16(b),
-					lt:      uint8(lt),
-					rt:      uint8(rt),
-					lx:      int16(lx),
-					ly:      int16(ly),
-					rx:      int16(rx),
-					ry:      int16(ry),
-				}
-				if resync || !connected[i] || cur != last[i] {
-					connected[i] = true
-					last[i] = cur
-					s.SendGamepadState(i, cur.buttons, cur.lt, cur.rt, cur.lx, cur.ly, cur.rx, cur.ry)
-				}
-			}
-		}
-	}
+	s.pollGamepads(func(i int) (stream.GamepadState, bool) {
+		gp := stream.GamepadState{Index: i}
+		ok := C.xdesk_darwin_poll_gamepad(C.int(i), (*C.uint16_t)(&gp.Buttons),
+			(*C.uint8_t)(&gp.LT), (*C.uint8_t)(&gp.RT),
+			(*C.int16_t)(&gp.LX), (*C.int16_t)(&gp.LY),
+			(*C.int16_t)(&gp.RX), (*C.int16_t)(&gp.RY))
+		return gp, ok != 0
+	})
 }
 
 func SetNativeGamepadRumble(index int, large, small uint8) {

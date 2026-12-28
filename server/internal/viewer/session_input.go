@@ -22,7 +22,7 @@ func (s *Session) SetHidden(hidden bool) {
 		return
 	}
 	if hidden {
-		s.routed().stopRumble()
+		s.markInputRelease(releaseHidden)
 	}
 	go s.sendVisibility()
 }
@@ -32,6 +32,7 @@ func (s *Session) sendVisibility() {
 	// value under the lock so a late worker cannot leave the host at 1 FPS.
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
+	s.flushInputReleaseLocked()
 	if active := s.routed(); active != s {
 		active.hidden.Store(s.hidden.Load())
 		active.sendVisibility()
@@ -87,14 +88,32 @@ func (s *Session) SendMouseWheel(delta int) {
 }
 
 func (s *Session) SendMouseWheelXY(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	s.inputPolicyMu.Lock()
+	defer s.inputPolicyMu.Unlock()
+	s.flushInputReleaseLocked()
 	if active := s.routed(); active != s {
 		active.SendMouseWheelXY(dx, dy)
 		return
 	}
-	if dx == 0 && dy == 0 {
+	if s.ViewOnly() || s.hidden.Load() {
 		return
 	}
 	pkt := stream.EncodeMouseWheel(dx, dy)
+	// Scroll the window under the latest pointer, even inside the mouse
+	// batch interval. Order zoom/scroll with its modifier key edges too.
+	s.mouse.mu.Lock()
+	hover := s.mouse.takeAbsoluteLocked(time.Now())
+	s.mouse.mu.Unlock()
+	if hover != nil && !s.sendControlRaw(hover) {
+		return
+	}
+	if hover != nil || len(s.heldKeys) != 0 || len(s.heldButtons) != 0 {
+		s.sendControlRaw(pkt[:])
+		return
+	}
 	s.sendInputBinary(pkt[:])
 }
 
@@ -171,6 +190,7 @@ func (s *Session) SendKey(vk uint16, down bool) {
 	}
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
+	s.flushInputReleaseLocked()
 	if active := s.routed(); active != s {
 		active.SendKey(vk, down)
 		return
@@ -192,6 +212,7 @@ func (s *Session) SendKey(vk uint16, down bool) {
 func (s *Session) SendGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) {
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
+	s.flushInputReleaseLocked()
 	if s.gamepadBlurred.Load() || s.hidden.Load() {
 		return
 	}
@@ -248,6 +269,48 @@ func (s *Session) SendTypeText(text string) bool {
 
 func (s *Session) ResetInput() {
 	s.sendControlPacket(map[string]any{"type": "input.reset"})
+}
+
+const (
+	releaseHidden uint32 = 1 << iota
+	releaseFocus
+)
+
+// Publish the edge synchronously, even when writing the reset would block
+// a window callback. A rapid restore must not lose the release or let a late
+// worker release keys pressed after focus returned.
+func (s *Session) markInputRelease(reason uint32) {
+	active := s.routed()
+	active.mouse.reset()
+	active.stopRumble()
+	s.inputRelease.Or(reason)
+}
+
+func (s *Session) resetInputAsync() {
+	s.markInputRelease(releaseFocus)
+	go func() {
+		s.inputPolicyMu.Lock()
+		defer s.inputPolicyMu.Unlock()
+		s.flushInputReleaseLocked()
+	}()
+}
+
+func (s *Session) flushInputReleaseLocked() {
+	if s.inputRelease.Load() == 0 {
+		return
+	}
+	reason := s.inputRelease.Swap(0)
+	active := s.routed()
+	if active != s {
+		active.inputPolicyMu.Lock()
+		defer active.inputPolicyMu.Unlock()
+	}
+	// The pre-blur motion batch was already cleared in markInputRelease.
+	// Preserve any newly sampled motion while waiting for the input lock.
+	active.releaseHeldInputLocked()
+	if reason&releaseFocus != 0 && !active.ViewOnly() {
+		active.sendControlUnchecked(map[string]any{"type": "input.reset"})
+	}
 }
 
 func (s *Session) RequestCodec(codec string) {
@@ -351,6 +414,11 @@ func (s *Session) closeInput() {
 // tracking state or modifiers only and never emit a key-up for ordinary keys.
 // The caller holds inputPolicyMu to keep the release ahead of new input.
 func (s *Session) releaseInputLocked() {
+	s.mouse.reset()
+	s.releaseHeldInputLocked()
+}
+
+func (s *Session) releaseHeldInputLocked() {
 	s.stopRumble()
 	for physical := range s.heldKeys {
 		s.heldKeys.dispatch(physical, false, false, s.sendControlUnchecked)
@@ -371,7 +439,6 @@ func (s *Session) releaseInputLocked() {
 	}
 	s.inputGamepads = 0
 	s.clearGamepadRetries()
-	s.mouse.reset()
 }
 
 func (s *Session) SetChroma444(on bool) {
@@ -396,6 +463,9 @@ func (s *Session) SetChroma444(on bool) {
 }
 
 func (s *Session) RequestKeyframe() {
+	if s.hidden.Load() {
+		return
+	}
 	if active := s.routed(); active != s {
 		active.RequestKeyframe()
 		return
@@ -418,6 +488,9 @@ func (s *Session) RequestKeyframe() {
 
 // RefreshStream requests an immediate keyframe and asks the host to restart capture if needed.
 func (s *Session) RefreshStream() {
+	if s.hidden.Load() {
+		return
+	}
 	if active := s.routed(); active != s {
 		active.RefreshStream()
 		return
@@ -527,9 +600,12 @@ func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 	if modeLabel == "" {
 		modeLabel = Localized("连接中", "Connecting")
 	}
+	fallbackCode, fallbackReason := s.videoFallback(codec, q, fpsCap)
 	return ViewerMetrics{
-		MediaBytes: s.mediaBytes.Load(),
-		TargetKbps: target, EncoderKbps: encoder, VideoSendKbps: sent,
+		FallbackCode:   fallbackCode,
+		FallbackReason: fallbackReason,
+		MediaBytes:     s.mediaBytes.Load(),
+		TargetKbps:     target, EncoderKbps: encoder, VideoSendKbps: sent,
 		VideoLimitKbps: s.cfg.VideoLimitKbps,
 		ModeID:         modeID,
 		Mode:           modeLabel,

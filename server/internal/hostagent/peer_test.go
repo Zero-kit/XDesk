@@ -299,3 +299,63 @@ func TestHandoverRejectsInvalidDesktopParent(t *testing.T) {
 		})
 	}
 }
+
+func TestAttachProbeUsesLiveEncoderProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name                                       string
+		ceiling, applied, accepted, resizing, want int
+	}{
+		{"adaptive relay", 6000, 3000, 3000, 0, 3000},
+		{"relay above host default", 12000, 12000, 12000, 0, 12000},
+		{"rate still queued", 6000, 2500, 4000, 0, 4000},
+		{"deferred resize owns the pool key", 6000, 6000, 6000, 3200, 3200},
+		{"lower explicit ceiling", 2500, 6000, 6000, 0, 2500},
+		{"relay still starting", 12000, 0, 0, 0, 12000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewAgent(Config{DeviceID: "host", BitrateKbps: 8000})
+			parent := a.reservePeer(t.Context(), signalingEnvelope{Type: "relay.request", From: "relay", SessionID: "first"})
+			defer parent.cancel()
+			relay := &peerSession{rootCtx: parent.ctx, targetBitrateKbps: tc.ceiling, requestedKbps: tc.ceiling, targetFPS: 120, activeDisplayID: 1, abr: newHostABR(tc.ceiling)}
+			if tc.applied > 0 {
+				relay.applied = captureState{FPS: 120, Bitrate: tc.applied, EncoderKbps: tc.accepted, TargetKbps: tc.resizing}
+			}
+			if !a.attachPeer(parent, relay) {
+				t.Fatal("relay rejected")
+			}
+			slot := a.reservePeer(t.Context(), signalingEnvelope{Type: "quic.offer", From: "probe", SessionID: "next", Candidate: true, CandidatePeer: parent.id, CandidateFor: parent.session})
+			defer slot.cancel()
+			probe := &peerSession{rootCtx: slot.ctx, abr: newHostABR(8000), bitrateCh: make(chan int, 1)}
+			probe.probing.Store(true)
+			if !a.attachPeer(slot, probe) {
+				t.Fatal("probe rejected")
+			}
+			ctrl := captureControl{abr: probe.abr, ceiling: probe.captureCeiling}
+			if got := ctrl.openBitrate(8000); got != tc.want || probe.targetBitrateKbps != tc.ceiling || probe.requestedKbps != 0 {
+				t.Fatalf("probe opens at %d (want %d), ceiling=%d, requested=%d", got, tc.want, probe.targetBitrateKbps, probe.requestedKbps)
+			}
+			var pool gpuPool
+			run := func(ctx context.Context, _ SampleWriter, _, _ int) error { <-ctx.Done(); return ctx.Err() }
+			key := gpuProfile{display: 1, fps: 120, kbps: tc.want}
+			first := &gpuSubscriber{ceiling: relay.captureCeiling}
+			shared := pool.join(key, first, run)
+			defer shared.leave(first)
+			second := &gpuSubscriber{ceiling: probe.captureCeiling}
+			live := pool.join(gpuProfile{display: probe.activeDisplayID, fps: probe.targetFPS, kbps: ctrl.openBitrate(8000)}, second, run)
+			defer live.leave(second)
+			if shared != live || live.ceiling() != tc.ceiling || len(live.bitrate) != 0 {
+				t.Fatal("probe opened or retuned another encoder")
+			}
+			probe.probing.Store(false)
+			probe.applied = captureState{FPS: 120, Bitrate: tc.want, EncoderKbps: tc.want, Pipeline: "DXGI + D3D11 + Hardware MFT H.264"}
+			enabled := true
+			if a.applyVideoPreferences(probe, videoPreferences{Quality: "original", BitrateKbps: 35000, ABREnabled: &enabled}) || probe.targetBitrateKbps != 35000 || probe.requestedKbps != 35000 || probe.abr.Current() != tc.want {
+				t.Fatal("direct profile did not start from the shared encoder")
+			}
+			next, ok := probe.abr.ObserveTelemetry(3, 0, 0, time.Now().Add(time.Second))
+			if !ok || next <= tc.want || live.retune(next) || len(shared.bitrate) != 0 || relay.abr.Current() != tc.ceiling {
+				t.Fatal("direct ramp changed the relay's shared encoder")
+			}
+		})
+	}
+}

@@ -13,6 +13,7 @@ import (
 type captureCounterKey struct{}
 type captureCounters struct {
 	fresh            atomic.Uint64
+	av1SlowAt        atomic.Int64
 	overflows        atomic.Uint64
 	supported        atomic.Bool
 	overflowAt       chan time.Time
@@ -80,6 +81,9 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 				ps.logRecovery()
 			}
 			stats := n.rates(prev, dt)
+			if c.av1Overloaded(ps, now) {
+				stats["av1_overloaded"] = true
+			}
 			stats["audio_failed"] = ps.audioFailed.Load() && !ps.audioMuted.Load()
 			prev, last = n, now
 			fresh := c.fresh.Swap(0)

@@ -5,6 +5,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.view.Display
+import kotlin.math.roundToInt
 
 internal const val AV1_MIME = "video/av01"
 internal fun videoMime(name: String): String = when (name) {
@@ -19,7 +20,48 @@ internal fun videoName(mime: String): String = when (mime) {
     else -> "H.264"
 }
 
-internal data class VideoRequest(val codec: String, val av1: Boolean, val hdr10: Boolean)
+internal data class VideoRequest(val codec: String, val av1: Boolean, val hdr10: Boolean, val disableHevc: Boolean = false)
+
+internal data class SourceDisplay(val width: Int, val height: Int, val refresh: Int) {
+    fun targetFps(cap: Int) = if (refresh > 1) minOf(cap, refresh) else cap
+}
+
+internal fun parseSourceDisplay(resolution: String?, refresh: Int): SourceDisplay {
+    val parts = resolution.orEmpty().split('x', '×', 'X', limit = 2)
+    fun dimension(i: Int) = parts.getOrNull(i)?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
+    return SourceDisplay(dimension(0), dimension(1), refresh)
+}
+
+internal data class Av1Decoder(val name: String, val maxFps: Int)
+
+// A codec's format limit alone does not establish sustained throughput.
+// Prefer a published performance point or measured throughput when present.
+// With neither, let the live presentation counter judge a supported format.
+internal fun av1RateLimit(supported: Int, guaranteed: Int, measured: Double?): Int {
+    if (supported <= 0) return -1
+    val estimate = measured?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 0
+    val realtime = maxOf(guaranteed, estimate)
+    return if (realtime > 0) minOf(realtime, supported) else supported
+}
+
+private fun MediaCodecInfo.VideoCapabilities.av1RateLimit(width: Int, height: Int): Int {
+    if (!isSizeSupported(width, height)) return -1
+    val limit = getSupportedFrameRatesFor(width, height).upper.roundToInt().coerceAtMost(144)
+    val guaranteed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching {
+        val points = supportedPerformancePoints
+        if (points.isNullOrEmpty()) return@runCatching 0
+        var low = 0
+        var high = limit
+        while (low < high) {
+            val fps = (low + high + 1) / 2
+            val target = MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, fps)
+            if (points.any { it.covers(target) }) low = fps else high = fps - 1
+        }
+        low
+    }.getOrDefault(0) else 0
+    val measured = runCatching { getAchievableFrameRatesFor(width, height)?.upper }.getOrNull()
+    return av1RateLimit(limit, guaranteed, measured)
+}
 
 // A pending request stays cancellable without reporting an active format.
 internal fun chromaSwitchValue(requested: Boolean, confirmed: Boolean?): Boolean? =
@@ -29,7 +71,18 @@ internal data class VideoCodecs(
     val decoders: Map<String, String> = emptyMap(),
     val encoders: Map<String, String> = emptyMap(),
     val main10Decoder: String? = null,
+    val av1Rates: Map<String, (Int, Int) -> Int> = emptyMap(),
 ) {
+    // Use the exact decoder checked for the current source dimensions.
+    // An unknown size or incomplete vendor report still allows a live trial.
+    fun av1Decoder(display: SourceDisplay): Av1Decoder? {
+        val fallback = decoders[AV1_MIME] ?: return null
+        if (display.width <= 0 || display.height <= 0) return Av1Decoder(fallback, 0)
+        return av1Rates.map { (name, probe) ->
+            Av1Decoder(name, runCatching { probe(display.width, display.height) }.getOrDefault(0))
+        }.maxByOrNull { it.maxFps } ?: Av1Decoder(fallback, 0)
+    }
+
     fun options(share: Boolean): List<String> {
         val available = if (share) encoders else decoders
         return buildList {
@@ -50,21 +103,23 @@ internal data class VideoCodecs(
 
     fun request(
         preferred: String, wantHdr: Boolean, displayHdr: Boolean,
-        chroma444: Boolean, transport: String, fixedSource: Boolean,
+        fixedSource: Boolean,
     ): VideoRequest {
         val av1 = AV1_MIME in decoders
         val hevc = MediaFormat.MIMETYPE_VIDEO_HEVC in decoders
+        // Keep the hardware/display preference across transport changes and
+        // 4:4:4 toggles. The viewer gates HDR per request on HEVC + QUIC/WS.
         val hdr = wantHdr && displayHdr && hevc && main10Decoder != null && !fixedSource &&
-            !chroma444 && transport != "turn" && (preferred == "auto" || preferred == "h265")
+            (preferred == "auto" || preferred == "h265")
         val codec = when {
-            hdr -> "h265"
             preferred == "h264" -> "h264"
             preferred == "av1" && av1 -> "av1"
+            preferred == "auto" && av1 -> "auto"
             !hevc -> "h264"
             preferred == "av1" || preferred == "h265" -> "h265"
             else -> "auto"
         }
-        return VideoRequest(codec, av1, hdr)
+        return VideoRequest(codec, av1, hdr, disableHevc = !fixedSource && !hevc)
     }
 }
 
@@ -77,6 +132,7 @@ internal fun Display?.supportsHdr10(): Boolean =
 internal val hardwareVideoCodecs: VideoCodecs by lazy {
     val decoders = mutableMapOf<String, String>()
     val encoders = mutableMapOf<String, String>()
+    val av1Rates = mutableMapOf<String, (Int, Int) -> Int>()
     var main10: String? = null
     val codecs = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }.getOrNull()
     codecs?.forEach { info ->
@@ -91,6 +147,9 @@ internal val hardwareVideoCodecs: VideoCodecs by lazy {
                 }
             } else {
                 decoders.putIfAbsent(mime, info.name)
+                if (mime == AV1_MIME) {
+                    av1Rates[info.name] = { width, height -> caps.videoCapabilities?.av1RateLimit(width, height) ?: 0 }
+                }
                 if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC && main10 == null && caps.profileLevels.any {
                         it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
                             it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
@@ -100,7 +159,7 @@ internal val hardwareVideoCodecs: VideoCodecs by lazy {
             }
         }
     }
-    VideoCodecs(decoders, encoders, main10)
+    VideoCodecs(decoders, encoders, main10, av1Rates)
 }
 
 private fun MediaCodecInfo.isVideoHardware(): Boolean {

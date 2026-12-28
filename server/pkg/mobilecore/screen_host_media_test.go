@@ -242,3 +242,66 @@ func TestShareAV1BoundsAndZeroCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenShareBlockedVideoWriterIsolatedAndUsesOwnedFrames(t *testing.T) {
+	listener := &shareKeyframes{}
+	h := NewScreenHost(&ScreenHostConfig{FPS: 120}, listener)
+	slow := &shareViewer{directVideo: make(chan shareVideoFrame, 2)}
+	fast := &shareViewer{directVideo: make(chan shareVideoFrame, 2)}
+	h.viewers["slow"], h.viewers["fast"] = slow, fast
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	blocked := make(chan shareVideoFrame, 1)
+	go h.sendDirectVideo(ctx, slow, func(frame shareVideoFrame) error {
+		blocked <- frame
+		<-ctx.Done()
+		return nil
+	})
+	capture := []byte{1}
+	h.PushEncodedFrame("h265", capture, true)
+	capture[0] = 2
+	select {
+	case slowFrame := <-blocked:
+		fastFrame := <-fast.directVideo
+		if slowFrame.data[0] != 1 || &slowFrame.data[0] != &fastFrame.data[0] || !fastFrame.key ||
+			fastFrame.period != time.Second/120 {
+			t.Fatal("direct viewers must share one Go-owned copy and retain the frame period")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("direct writer did not start")
+	}
+	for i := byte(2); i < 9; i++ {
+		h.PushEncodedFrame("h265", []byte{i}, false)
+		if len(fast.directVideo) != 1 || (<-fast.directVideo).data[0] != i {
+			t.Fatalf("healthy viewer missed frame %d", i)
+		}
+	}
+	if listener.count != 1 || !slow.needKey.Load() || len(slow.directVideo) != 0 {
+		t.Fatal("slow viewer should abandon broken references and request a single keyframe")
+	}
+	h.PushEncodedFrame("h265", []byte{9}, true)
+	if slow.needKey.Load() || len(slow.directVideo) != 1 || !(<-slow.directVideo).key {
+		t.Fatal("slow viewer did not recover")
+	}
+}
+
+func TestScreenShareDropsQueuedDirectMediaOnPause(t *testing.T) {
+	listener := &shareKeyframes{}
+	h := NewScreenHost(&ScreenHostConfig{AudioEnabled: true}, listener)
+	v := &shareViewer{directVideo: make(chan shareVideoFrame, 2), directAudio: make(chan []byte, 2)}
+	h.viewers["viewer"] = v
+	h.PushEncodedFrame("h264", []byte{1}, true)
+	h.broadcastAudio(make([]byte, shareOpusPCMBytes))
+	if len(v.directVideo) != 1 || len(v.directAudio) != 1 {
+		t.Fatal("missing queued direct media")
+	}
+	h.handleShareControl(v, []byte(`{"type":"stream.visibility","hidden":true}`))
+	if len(v.directVideo) != 0 || len(v.directAudio) != 0 || h.NeedsVideoFrame(true) || h.NeedsAudioFrame() {
+		t.Fatal("paused direct viewer retained queued media")
+	}
+	h.handleShareControl(v, []byte(`{"type":"stream.visibility","hidden":false}`))
+	h.PushEncodedFrame("h264", []byte{2}, false)
+	if len(v.directVideo) != 0 || listener.count != 1 {
+		t.Fatal("resume must wait for a fresh keyframe")
+	}
+}

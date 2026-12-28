@@ -21,7 +21,9 @@ void xdesk_linux_set_stream_hint(const uint8_t *rgba);
 void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels);
 enum { XD_CODEC_H264, XD_CODEC_HEVC, XD_CODEC_AV1 };
 int xdesk_linux_supports_av1(void);
-void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int format, int av1_key);
+// -1 means a delta was dropped and a refresh is needed. A positive result
+// counts queued frames superseded by a newer keyframe on the same route.
+int xdesk_linux_enqueue_frame(const uint8_t *data, int len, int format, int av1_key, uint64_t owner);
 void xdesk_linux_pcm(const int16_t *samples, int frames);
 void xdesk_linux_set_status(const char *status_text, const char *stats_text);
 enum { XD_MENU_CLIPBOARD = 1, XD_MENU_REMOTE_CURSOR = 2, XD_MENU_SCREENSHOT = 4 };
@@ -64,9 +66,9 @@ extern void xdeskLinuxNextDisplay(void);
 extern void xdeskLinuxOnAudio(int on);
 extern void xdeskLinuxResetInput(void);
 extern void xdeskLinuxHidden(int hidden);
-extern void xdeskLinuxPresented(void);
-extern void xdeskLinuxOnRequestKeyframe(void);
-extern void xdeskLinuxOnDecoderUnavailable(int avc444);
+extern void xdeskLinuxPresented(uint64_t owner);
+extern void xdeskLinuxOnRequestKeyframe(uint64_t owner);
+extern void xdeskLinuxOnDecoderUnavailable(uint64_t owner, int avc444);
 extern void xdeskLinuxOnWindowClosed(void);
 extern void xdeskLinuxSaveWindowState(int x, int y, int w, int h, int maximized);
 extern void xdeskLinuxOnDropFile(char *path);

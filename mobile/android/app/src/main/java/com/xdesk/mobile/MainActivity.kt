@@ -442,6 +442,8 @@ class MainActivity : ComponentActivity() {
                                                     putExtra(StreamActivity.EXTRA_DEVICE_ID, dev.id)
                                                     putExtra(StreamActivity.EXTRA_DEVICE_NAME, dev.name)
                                                     putExtra(StreamActivity.EXTRA_DEVICE_OS, dev.os)
+                                                    putExtra(StreamActivity.EXTRA_DEVICE_RESOLUTION, dev.resolution)
+                                                    putExtra(StreamActivity.EXTRA_DEVICE_REFRESH, dev.refreshRate)
                                                     putExtra(StreamActivity.EXTRA_VIEW_ONLY, viewOnly)
                                                 }
                                             )

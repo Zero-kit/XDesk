@@ -10,6 +10,7 @@ import (
 const (
 	relativeMouseInterval = 2 * time.Millisecond
 	absoluteMouseInterval = 8 * time.Millisecond
+	fastMouseInterval     = 4 * time.Millisecond
 )
 
 // A mode change invalidates the previous batch. Keep the pending motion here
@@ -22,6 +23,26 @@ type mouseMotion struct {
 	dx, dy     int
 	x, y       float64
 	pointerSeq uint32 // per transport, retained across resets and standby
+	fastAbs    bool
+}
+
+// At 120 Hz an 8 ms batch can consume nearly a whole frame before the
+// capture even starts. Spend the extra packets only on fast direct streams.
+// An automatic cap may be zero. Prefer the applied capture rate, respecting
+// a lower requested rate while a change is still in flight.
+func (s *Session) configureMouse() {
+	s.prefsMu.Lock()
+	fps := s.fpsCap
+	s.prefsMu.Unlock()
+	s.modeMu.RLock()
+	direct := s.transportMode == "quic" || s.transportMode == "p2p" && s.directICE
+	if s.hostFPS > 0 && (fps <= 0 || s.hostFPS < fps) {
+		fps = s.hostFPS
+	}
+	s.modeMu.RUnlock()
+	s.mouse.mu.Lock()
+	s.mouse.fastAbs = direct && s.av1.display.Load().targetFPS(fps) >= 90
+	s.mouse.mu.Unlock()
 }
 
 func (m *mouseMotion) reset() {
@@ -126,12 +147,10 @@ func (m *mouseMotion) take(now time.Time) ([]byte, time.Duration) {
 	if now.Before(m.next) {
 		return nil, m.next.Sub(now)
 	}
-	m.pending = false
 	if m.kind == stream.InputBinMouseAbs {
-		m.next = now.Add(absoluteMouseInterval)
-		pkt := stream.EncodeMouseAbs(m.x, m.y, m.pointerSeq)
-		return pkt[:], 0
+		return m.takeAbsoluteLocked(now), 0
 	}
+	m.pending = false
 	// Preserve motion accumulated during a delayed send, even if more
 	// than one signed 16-bit report is required.
 	dx, dy := relativeStep(m.dx, m.dy)
@@ -146,6 +165,20 @@ func (m *mouseMotion) take(now time.Time) ([]byte, time.Duration) {
 		return pkt[:], relativeMouseInterval
 	}
 	return pkt[:], 0
+}
+
+func (m *mouseMotion) takeAbsoluteLocked(now time.Time) []byte {
+	if !m.pending || m.kind != stream.InputBinMouseAbs {
+		return nil
+	}
+	m.pending = false
+	interval := absoluteMouseInterval
+	if m.fastAbs {
+		interval = fastMouseInterval
+	}
+	m.next = now.Add(interval)
+	pkt := stream.EncodeMouseAbs(m.x, m.y, m.pointerSeq)
+	return pkt[:]
 }
 
 func (s *Session) mouseMoveLoop() {

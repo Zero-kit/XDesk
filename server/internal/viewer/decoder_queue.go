@@ -11,9 +11,11 @@ import (
 )
 
 type encodedFrame struct {
-	data  []byte
-	codec string
-	owner *attempt
+	data     []byte
+	codec    string
+	hdr10    bool
+	owner    *attempt
+	queuedAt time.Time
 }
 
 func nativeKeyframe(data []byte, codec string) bool {
@@ -32,7 +34,7 @@ type decoderRefresh struct {
 }
 
 func (s *Session) requestDecoderKeyframe() {
-	if s == nil {
+	if s == nil || s.hidden.Load() {
 		return
 	}
 	r := &s.decoderRefresh
@@ -59,22 +61,31 @@ type decoderQueue struct {
 	mu      sync.Mutex
 	frames  chan encodedFrame
 	owner   *attempt
+	codec   string
+	hdr10   bool
 	waitKey bool
 }
 
-func (q *decoderQueue) push(s *Session, data []byte, codec string) {
+func (q *decoderQueue) push(s *Session, data []byte, codec string, hdr10 bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	hdr10 = hdr10 && codec == "H.265"
 	var source *Session
 	var owner *attempt
 	if s != nil {
 		source = s.routed()
 		owner = source.attempt.Load()
+		if hdr10 && (!source.cfg.HDR10 || s.hdr10Rejected.Load()) {
+			// A newly promoted connection may already be sending Main10.
+			// Request SDR once on this route before discarding its frames.
+			s.rejectHDR10(owner)
+			return
+		}
 	}
-	// Reserve the entire queue for the new route's keyframe and first
-	// deltas, even when the old route left fewer than cap(frames) queued.
-	switched := q.owner != nil && q.owner != owner
-	q.owner = owner
+	// A codec or range change can reset the transform on the same route.
+	// Reserve the queue for the new decoder's keyframe and deltas.
+	switched := q.codec != "" && (q.owner != owner || q.codec != codec || q.hdr10 != hdr10)
+	q.owner, q.codec, q.hdr10 = owner, codec, hdr10
 	if switched || q.waitKey || len(q.frames) == cap(q.frames) {
 		// Keep the intact prefix (it may contain our only IDR). Once a delta
 		// is missing, the following deltas cannot be decoded or usefully queued.
@@ -82,18 +93,24 @@ func (q *decoderQueue) push(s *Session, data []byte, codec string) {
 			q.waitKey = true
 			if source != nil {
 				source.droppedFrames.Add(1)
+				if owner != nil && codec == "AV1" {
+					owner.decoderDrops.Add(1)
+				}
 			}
 			s.requestDecoderKeyframe()
 			return
 		}
-		// A fresh keyframe supersedes the backlog. Don't charge a previous
-		// route's queued frames to the newly promoted transport.
+		// A fresh keyframe supersedes the backlog. A previous route or
+		// decoder's queued frames are not evidence of current overload.
 	drain:
 		for {
 			select {
 			case old := <-q.frames:
-				if source != nil && old.owner == owner {
+				if source != nil && old.owner == owner && old.codec == codec && old.hdr10 == hdr10 {
 					source.droppedFrames.Add(1)
+					if owner != nil && codec == "AV1" {
+						owner.decoderDrops.Add(1)
+					}
 				}
 			default:
 				break drain
@@ -102,5 +119,9 @@ func (q *decoderQueue) push(s *Session, data []byte, codec string) {
 		q.waitKey = false
 	}
 	// Only this producer can grow the queue while mu is held.
-	q.frames <- encodedFrame{data: bytes.Clone(data), codec: codec, owner: owner}
+	frame := encodedFrame{data: bytes.Clone(data), codec: codec, hdr10: hdr10, owner: owner}
+	if codec == "AV1" {
+		frame.queuedAt = time.Now()
+	}
+	q.frames <- frame
 }

@@ -102,13 +102,13 @@ func (w *quicSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) erro
 	}
 	codec := w.quicCodec()
 	if codec == qstream.CodecAV1 {
-		return w.hc.WriteTrackedVideo(s.Data, codec, av1DecoderReady(s.Data), first)
+		return w.hc.WriteTrackedVideo(s.Data, codec, av1DecoderReady(s.Data), s.Duration, first)
 	}
 	hevc := codec&^qstream.CodecFlagHDR10 == qstream.CodecH265
 	// Capture emits a single access unit; inspecting its first slice
 	// avoids scanning every byte of every delta frame on direct streams.
-	key, _ := rtcFrameKind(s.Data, hevc)
-	return w.hc.WriteTrackedVideo(s.Data, codec, key, first)
+	key, _ := stream.AnnexBFrameKind(s.Data, hevc)
+	return w.hc.WriteTrackedVideo(s.Data, codec, key, s.Duration, first)
 }
 
 type relayFrame struct {
@@ -186,15 +186,22 @@ func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error 
 		key = av1DecoderReady(s.Data)
 	} else {
 		// Inspect the first slice directly, without cloning every NAL unit.
-		key, _ = rtcFrameKind(s.Data, hevc)
+		key, _ = stream.AnnexBFrameKind(s.Data, hevc)
 	}
-	pkt := make([]byte, stream.RelayVideoHeader+len(s.Data))
+	if key && w.keys != nil {
+		w.keys.Add(1)
+	}
+	size := stream.RelayVideoHeader + len(s.Data)
+	if skip, refresh := w.video.Skip(w.ch, &w.queued, size, key, now); skip {
+		if refresh != stream.RelayOK && w.refresh != nil {
+			w.refresh(refresh)
+		}
+		return nil
+	}
+	pkt := make([]byte, size)
 	pkt[0] = 0x01
 	if key {
 		pkt[1] |= 1
-		if w.keys != nil {
-			w.keys.Add(1)
-		}
 	}
 	pkt[1] |= flags
 	binary.BigEndian.PutUint32(pkt[2:6], uint32(now.Sub(w.startTime).Milliseconds()))

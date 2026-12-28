@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.6.3-dev.10",
+    "changes": [
+      "自动编码可在双方硬件和网络条件允许时选择 120 或 144 FPS 的 AV1。Windows 补齐 HDR10 能力确认和显示链路，能力不足时回退到兼容格式。",
+      "Wayland 在同一屏幕授权内实时调码率并请求关键帧。Windows 虚拟屏和资源充足的 Linux 软件编码可在旧流继续输出时预热新编码器，减少切换停顿。",
+      "直连探测优先复用现有编码器和码率，弱网时降低码率并跳过无效增量帧。改进高刷新率鼠标跟手性、触控收尾和切线时的输入顺序。",
+      "Android 投屏为每个观看者独立排队，减少慢连接对其他观看者的影响。Android 构建号为 43。",
+      "改善 Windows 覆盖升级时后台服务的恢复流程，以及各端设备状态和更新提示。"
+    ],
+    "summaryEn": "Improved high-refresh AV1 negotiation, Windows HDR10 playback, live Wayland bitrate control, and encoder handover on Windows and Linux. Reduced input and recovery latency, isolated slow Android screen share viewers, and improved Windows service recovery during upgrades."
+  },
+  {
     "version": "0.6.3-dev.9",
     "changes": [
       "修复开启隐私黑屏后桌面查看器停止探测直连的问题。自动模式先通过 WS 起播，再尝试局域网和 P2P 直连。新线路确认显示首帧后再退出中转，切换失败时保留或恢复原画面。",

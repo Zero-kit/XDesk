@@ -103,3 +103,13 @@ func TestWSRelayBackpressureAdjustsEncoderInPlace(t *testing.T) {
 		t.Fatal("disabled ABR changed bitrate")
 	}
 }
+
+func TestWSWaitingSkipsFrameCopy(t *testing.T) {
+	w := &wsSampleWriter{ctx: t.Context(), ch: make(chan relayFrame, 1), frameType: 1, startTime: time.Now()}
+	delta := media.Sample{Data: append([]byte{0, 0, 1, 0x41, 1}, make([]byte, 128<<10)...)}
+	w.WriteSample(delta)
+	w.WriteSample(delta)
+	if n := testing.AllocsPerRun(100, func() { w.WriteSample(delta) }); n != 0 {
+		t.Fatalf("waiting for IDR allocated %v times per unusable frame", n)
+	}
+}

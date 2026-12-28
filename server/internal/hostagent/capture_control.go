@@ -9,17 +9,18 @@ import (
 
 type captureControlKey struct{}
 type captureControl struct {
-	peer          *peerSession
-	inputs        *heldInputs
-	display       uint32
-	refresh       <-chan struct{}
-	bitrate       <-chan int
-	ceiling       func() int
-	abr           *hostABR
-	remoteCursor  bool
-	cursorOverlay bool
-	chroma444     bool
-	av1, hdr10    bool
+	peer                *peerSession
+	inputs              *heldInputs
+	encoder             string // immutable per capture, including pooled encoders
+	display             uint32
+	refresh             <-chan struct{}
+	bitrate             <-chan int
+	ceiling             func() int
+	abr                 *hostABR
+	remoteCursor        bool
+	cursorOverlay       bool
+	chroma444           bool
+	av1, autoAV1, hdr10 bool
 }
 
 func controls(ctx context.Context) captureControl {
@@ -76,6 +77,7 @@ const (
 	ffmpegFrameActivity = 300 * time.Millisecond
 	ffmpegKeyframeGrace = 300 * time.Millisecond
 	ffmpegActiveWait    = 1400 * time.Millisecond
+	ffmpegRepeatWait    = 350 * time.Millisecond
 	ffmpegIdleWait      = 250 * time.Millisecond
 	ffmpegRestartDelay  = 2 * time.Second
 )
@@ -86,13 +88,18 @@ type ffmpegFrameTimes struct {
 	first, latest, keyframe time.Time
 }
 
-func (t ffmpegFrameTimes) refreshDeadline(request time.Time, restarted bool) time.Time {
+func (t ffmpegFrameTimes) refreshDeadline(request time.Time, restarted, repeated bool) time.Time {
 	if t.first.IsZero() || (!t.keyframe.IsZero() && request.Sub(t.keyframe) <= ffmpegKeyframeGrace) {
 		return time.Time{}
 	}
 	wait := ffmpegIdleWait
 	if request.Sub(t.latest) <= ffmpegFrameActivity {
 		wait = ffmpegActiveWait
+		// A second request signals that the original loss is still
+		// visible. Keep the cooldown, but don't wait for an entire GOP.
+		if repeated {
+			wait = ffmpegRepeatWait
+		}
 	}
 	deadline := request.Add(wait)
 	if restarted {
@@ -104,6 +111,8 @@ func (t ffmpegFrameTimes) refreshDeadline(request time.Time, restarted bool) tim
 }
 
 type ffmpegFrameObserver struct {
+	output           *sync.Mutex
+	ready, activate  chan struct{}
 	mu               sync.Mutex
 	times            ffmpegFrameTimes
 	restartRequested time.Time
@@ -136,63 +145,113 @@ func (o *ffmpegFrameObserver) snapshot() ffmpegFrameTimes {
 
 // CLI encoders cannot be asked for an IDR on demand. Give natural keyframes a
 // chance, then reopen only the current candidate if it still owes a keyframe.
-func refreshableFFmpeg(ctx context.Context, run func(context.Context) error) error {
-	ch := controls(ctx).refresh
-	if ch == nil {
-		return run(ctx)
-	}
-	var restartRequested time.Time
-	for ctx.Err() == nil {
-		requestedAt, err := waitForFFmpegKeyframe(ctx, ch, restartRequested, run)
-		if requestedAt.IsZero() {
-			return err
-		}
-		restartRequested = requestedAt
-		// There is at most one queued request per peer. Requests that arrived
-		// while shutting down belong to the generation that just stopped.
-		select {
-		case <-ch:
-		default:
-		}
-	}
-	return ctx.Err()
+func refreshableFFmpeg(ctx context.Context, initial int, run cliLaunch) error {
+	return refreshableCLI(ctx, initial, nil, run)
 }
 
-func waitForFFmpegKeyframe(ctx context.Context, requests <-chan struct{}, restartRequested time.Time, run func(context.Context) error) (time.Time, error) {
+func waitForFFmpegUpdate(ctx context.Context, active *cliProcess, restartRequested time.Time) (time.Time, int, error) {
 	restarted := !restartRequested.IsZero()
-	frames := &ffmpegFrameObserver{restartRequested: restartRequested}
-	child, cancel := context.WithCancel(context.WithValue(ctx, ffmpegRefreshKey{}, frames))
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(child) }()
+	frames := &active.frames
+	current := active.kbps
+	ctrl := controls(ctx)
+	rates, requests := ctrl.bitrate, ctrl.refresh
+	var retune cliRetune
+	var rateTimer *time.Timer
+	var rateTimeout <-chan time.Time
+	scheduleRate := func(target int) {
+		limit := 0
+		if ctrl.ceiling != nil {
+			limit = ctrl.ceiling()
+		}
+		if !retune.update(time.Now(), restartRequested, current, target, limit) {
+			return
+		}
+		deadline := retune.due
+		if deadline.IsZero() {
+			if rateTimer != nil {
+				rateTimer.Stop()
+			}
+			rateTimeout = nil
+			return
+		}
+		if rateTimer == nil {
+			rateTimer = time.NewTimer(time.Until(deadline))
+		} else {
+			rateTimer.Reset(time.Until(deadline))
+		}
+		rateTimeout = rateTimer.C
+	}
+	// Re-evaluate the latest target after a failed or superseded preheat,
+	// even if the sender does not issue another rate update.
+	if target := ctrl.openBitrate(current); target != current {
+		scheduleRate(target)
+	}
 
-	var requestedAt time.Time
+	requestedAt := active.pendingRefresh
+	active.pendingRefresh = time.Time{}
 	var timer *time.Timer
 	var timeout <-chan time.Time
+	if !requestedAt.IsZero() {
+		if due := frames.snapshot().refreshDeadline(requestedAt, restarted, active.refreshRetried); !due.IsZero() {
+			timer = time.NewTimer(time.Until(due))
+			timeout = timer.C
+		}
+	}
 	defer func() {
+		if rateTimer != nil {
+			rateTimer.Stop()
+		}
 		if timer != nil {
 			timer.Stop()
 		}
 	}()
 	for {
 		select {
-		case err := <-done:
-			return time.Time{}, err
+		case <-active.done:
+			return time.Time{}, 0, active.err
 		case <-ctx.Done():
-			cancel()
-			<-done
-			return time.Time{}, ctx.Err()
+			return time.Time{}, 0, ctx.Err()
+		case target, ok := <-rates:
+			if !ok {
+				rates = nil
+				continue
+			}
+			scheduleRate(target)
+		case <-rateTimeout:
+			rateTimeout = nil
+			target := ctrl.openBitrate(current)
+			growing := retune.growing
+			retune = cliRetune{}
+			if target == current || target <= 0 {
+				continue
+			}
+			// A rate change can race its notification. Never let an old
+			// reduction deadline trigger an immediate jump in bandwidth.
+			if growing != (target > current) {
+				scheduleRate(target)
+				continue
+			}
+			if timeout != nil {
+				active.pendingRefresh = requestedAt
+			}
+			return time.Now(), target, nil
 		case _, ok := <-requests:
 			if !ok {
 				requests = nil
 				continue
 			}
 			snapshot := frames.snapshot()
-			if timeout != nil && !snapshot.refreshDeadline(requestedAt, restarted).IsZero() {
-				continue // A request already has a deadline.
+			if timeout != nil && !snapshot.refreshDeadline(requestedAt, restarted, active.refreshRetried).IsZero() {
+				if !active.refreshRetried {
+					active.refreshRetried = true
+					due := snapshot.refreshDeadline(requestedAt, restarted, true)
+					timer.Reset(time.Until(due))
+				}
+				continue
 			}
+			active.refreshRetried = false
 			requestedAt = time.Now()
-			deadline := snapshot.refreshDeadline(requestedAt, restarted)
+			deadline := snapshot.refreshDeadline(requestedAt, restarted, active.refreshRetried)
 			if deadline.IsZero() {
 				if timeout != nil {
 					timer.Stop()
@@ -208,7 +267,7 @@ func waitForFFmpegKeyframe(ctx context.Context, requests <-chan struct{}, restar
 			timeout = timer.C
 		case <-timeout:
 			timeout = nil
-			deadline := frames.snapshot().refreshDeadline(requestedAt, restarted)
+			deadline := frames.snapshot().refreshDeadline(requestedAt, restarted, active.refreshRetried)
 			if deadline.IsZero() {
 				continue
 			}
@@ -219,14 +278,12 @@ func waitForFFmpegKeyframe(ctx context.Context, requests <-chan struct{}, restar
 				continue
 			}
 			select {
-			case err := <-done:
-				return time.Time{}, err
+			case <-active.done:
+				return time.Time{}, 0, active.err
 			default:
 			}
-			log.Printf("[capture] restarting CLI encoder after %d ms without a decodable keyframe", time.Since(requestedAt).Milliseconds())
-			cancel()
-			<-done
-			return requestedAt, nil
+			log.Printf("[capture] refreshing CLI encoder after %d ms without a decodable keyframe", time.Since(requestedAt).Milliseconds())
+			return requestedAt, 0, nil
 		}
 	}
 }

@@ -53,6 +53,7 @@ interface StreamMetricsOverlayProps {
   onToggleExpanded: () => void;
   transportMode: "p2p" | "ws-relay";
   stats: StreamStats;
+  codecNote?: string;
   fpsHistory: number[];
   fpsCap?: number;
   fixedProfile?: boolean;
@@ -84,6 +85,7 @@ export function StreamMetricsOverlay({
   onToggleExpanded,
   transportMode,
   stats,
+  codecNote,
   fpsHistory,
   fpsCap = 60,
   fixedProfile = false,
@@ -321,6 +323,9 @@ export function StreamMetricsOverlay({
               </span>
               <span className="text-light-muted-text dark:text-dark-muted-text">{tr("audioBitrate")}</span>
               <span>{audioOn ? (stats.audioKbps != null ? `${stats.audioKbps.toFixed(1)} kbps` : "—") : tr("muted")}</span>
+              {codecNote && !fixedProfile && (
+                <span className="col-span-2 text-hud-muted whitespace-normal [overflow-wrap:anywhere]">{codecNote}</span>
+              )}
               {hostPipeline && (
                 <>
                   <span className="text-light-muted-text dark:text-dark-muted-text">{tr("encodingPipeline")}</span>

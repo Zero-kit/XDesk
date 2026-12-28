@@ -124,7 +124,7 @@ func TestGPUProfileSplitAndRejoin(t *testing.T) {
 
 func TestGPURejectedAndSupersededUpdates(t *testing.T) {
 	var pool gpuPool
-	key := gpuProfile{1, 60, 8000, false, false}
+	key := gpuProfile{display: 1, fps: 60, kbps: 8000}
 	sub := &gpuSubscriber{states: make(chan captureState, 1), ceiling: func() int { return 6000 }}
 	started := make(chan context.Context, 1)
 	g := pool.join(key, sub, func(ctx context.Context, _ SampleWriter, _, _ int) error {
@@ -153,6 +153,15 @@ func TestGPURejectedAndSupersededUpdates(t *testing.T) {
 	key.kbps = 4000
 	if gpuTestReceive(t, sub.states).Bitrate != 4000 || pool.groups[key] != g || len(pool.groups) != 1 {
 		t.Fatal("driver rejection advertised the unaccepted target")
+	}
+	g.retune(12000)
+	gpuTestReceive(t, controls(ctx).bitrate)
+	g.announce(captureState{FPS: 60, Bitrate: 4000, TargetKbps: 12000})
+	if gpuTestReceive(t, sub.states).Bitrate != 4000 || pool.groups[key] != nil {
+		t.Fatal("pending resize was advertised as applied or joined the old pool profile")
+	}
+	if !g.retune(4000) || gpuTestReceive(t, controls(ctx).bitrate) != 4000 {
+		t.Fatal("stale resize survived the return to the original rate")
 	}
 }
 
@@ -197,6 +206,68 @@ func TestGPUFullSubscriberAcceptsRecovery(t *testing.T) {
 	_ = g.WriteSample(media.Sample{Data: []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 2}})
 	if sub.waiting || !decoderReady(gpuTestReceive(t, sub.frames).sample.Data, false) {
 		t.Fatal("full subscriber discarded its recovery frame")
+	}
+}
+
+func TestGPUSecondGapRetriesAfterThrottle(t *testing.T) {
+	sub := &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 1)}
+	g := &gpuGroup{pool: &gpuPool{}, members: map[*gpuSubscriber]bool{sub: true}, refresh: make(chan struct{}, 1)}
+	delta := media.Sample{Data: []byte{0, 0, 1, 0x41, 1}}
+	key := media.Sample{Data: []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 2}}
+	_ = g.WriteSample(delta)
+	_ = g.WriteSample(delta)
+	gpuTestReceive(t, g.refresh)
+	_ = g.WriteSample(key)
+	// Another overflow inside the previous request's throttle window.
+	// Pin that window until it is explicitly released below.
+	g.lastRequest = time.Now().Add(time.Minute)
+	_ = g.WriteSample(delta)
+	_ = g.WriteSample(delta)
+	if !sub.waiting || len(g.refresh) != 0 || !sub.retryAt.IsZero() {
+		t.Fatal("a throttled request inherited the old gap's retry deadline")
+	}
+	if !decoderReady(gpuTestReceive(t, sub.frames).sample.Data, false) {
+		t.Fatal("intact keyframe was discarded while waiting")
+	}
+	g.lastRequest = time.Now().Add(-gpuRefreshInterval)
+	_ = g.WriteSample(delta)
+	if len(g.refresh) != 1 || sub.retryAt != g.lastRequest.Add(gpuRefreshRetry) {
+		t.Fatal("missing recovery request when the throttle expired")
+	}
+	gpuTestReceive(t, g.refresh)
+	g.lastRequest = time.Now().Add(-gpuRefreshInterval)
+	_ = g.WriteSample(delta)
+	if len(g.refresh) != 0 || len(sub.frames) != 0 {
+		t.Fatal("a broken chain retried early or leaked a delta")
+	}
+}
+
+func TestGPUThrottledJoinCoalescesWaiters(t *testing.T) {
+	key := gpuProfile{display: 1, fps: 120, kbps: 8000, hevc: true}
+	healthy := &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 3)}
+	pool := &gpuPool{}
+	g := &gpuGroup{pool: pool, key: key, members: map[*gpuSubscriber]bool{healthy: true},
+		refresh: make(chan struct{}, 1), lastRequest: time.Now().Add(time.Minute)}
+	pool.groups = map[gpuProfile]*gpuGroup{key: g}
+	g.hevc.Store(true)
+	join := func() *gpuSubscriber {
+		sub := &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 1)}
+		pool.join(key, sub, nil)
+		return sub
+	}
+	first, second := join(), join()
+	delta := media.Sample{Data: []byte{0, 0, 1, 0x02, 0x01, 0x80}}
+	_ = g.WriteSample(delta)
+	if len(g.refresh) != 0 || !first.retryAt.IsZero() || !second.retryAt.IsZero() {
+		t.Fatal("joining during throttle started a two-second backoff")
+	}
+	g.lastRequest = time.Now().Add(-gpuRefreshInterval)
+	_ = g.WriteSample(delta)
+	if len(g.refresh) != 1 || first.retryAt != g.lastRequest.Add(gpuRefreshRetry) || first.retryAt != second.retryAt {
+		t.Fatal("waiting subscribers did not share a single accepted recovery request")
+	}
+	if healthy.waiting || !healthy.retryAt.IsZero() || len(healthy.frames) != 2 || len(first.frames)+len(second.frames) != 0 {
+		t.Fatal("recovery interfered with a live stream or forwarded a broken chain")
 	}
 }
 

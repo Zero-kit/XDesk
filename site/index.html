@@ -494,7 +494,7 @@
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" x2="12.01" y1="20" y2="20"/></svg></div>
               <h3 data-i18n="f2Title">高清晰度与弱网自适应</h3>
-              <p data-i18n="f2Desc">按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。实验性 HDR10 仅限兼容的 Windows 主机经 QUIC 或 WS 发送至 Mac 和 Android。</p>
+              <p data-i18n="f2Desc">按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。兼容的 Windows 主机可通过 QUIC 或 WS 向 Windows、macOS 和 Android 原生客户端发送 HDR10 画面（实验性）。</p>
               <div class="tag-row"><span class="mini-tag">H.265 / AV1</span><span class="mini-tag">4:4:4</span><span class="mini-tag">ABR / FEC</span></div>
             </div>
             <div class="card">
@@ -732,7 +732,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         wallNote: "按分组筛选电脑与移动设备，使用 Ctrl / ⌘ + K 快速查找。桌面预览按需加载，主机开启隐私模式时自动隐藏。",
         featHeading: "核心能力", featSub: "支持桌面原生串流、浏览器访问和 Android 控制，可按主机设置权限。",
         f1Title: "桌面、浏览器和 Android", f1Desc: "桌面客户端优先打开原生查看器，浏览器可直接连接。Android 可控制电脑或共享手机屏幕。观看手机共享时优先尝试直连。",
-        f2Title: "高清晰度与弱网自适应", f2Desc: "按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。实验性 HDR10 仅限兼容的 Windows 主机经 QUIC 或 WS 发送至 Mac 和 Android。",
+        f2Title: "高清晰度与弱网自适应", f2Desc: "按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。兼容的 Windows 主机可通过 QUIC 或 WS 向 Windows、macOS 和 Android 原生客户端发送 HDR10 画面（实验性）。",
         f3Title: "FPS 智能鼠标与手柄", f3Desc: "在 FPS 瞄准与桌面定位之间自动或手动切换。Windows 和 Linux 主机可按玩家回传手柄震动。Mac 可用键鼠映射，获授权的安装包还支持虚拟手柄。",
         f4Title: "多屏同显与无线副屏", f4Desc: "Windows 和 macOS 主机可切换多个显示器或将画面拆分到不同窗口。可按需创建虚拟副屏，Windows 需要兼容驱动。Linux 主机当前只采集单个画面。",
         f5Title: "独立远程工具", f5Desc: "Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP 端口转发仅限桌面客户端。",
@@ -772,7 +772,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         wallNote: "Filter computers and mobile devices by group or search with Ctrl / ⌘ + K. Desktop previews load on demand and disappear in privacy mode.",
         featHeading: "Core Capabilities", featSub: "Connect from a native desktop viewer, browser or Android device. Set permissions for each host.",
         f1Title: "Desktop, Web & Android", f1Desc: "Desktop clients prefer the native viewer. You can also connect in a browser. Android can control a computer or share its screen. Viewers try a direct connection to phone shares first.",
-        f2Title: "Sharp Text & Adaptive Bitrate", f2Desc: "Choose HEVC or AV1 on supported devices. H.264 text mode requests 4:4:4 and falls back to 4:2:0. Experimental HDR10 requires a compatible Windows host and a supported Mac or Android viewer over QUIC or WS.",
+        f2Title: "Sharp Text & Adaptive Bitrate", f2Desc: "Choose HEVC or AV1 on supported devices. H.264 text mode requests 4:4:4 and falls back to 4:2:0. Compatible Windows hosts can stream HDR10 to native Windows, macOS and Android viewers over QUIC or WS (experimental).",
         f3Title: "FPS Smart Mouse & Gamepads", f3Desc: "Switch between FPS aiming and desktop pointing automatically or manually. Windows and Linux hosts can send each player rumble feedback. Mac hosts support keyboard and mouse mapping, plus virtual gamepads on authorized builds.",
         f4Title: "Multi-Display & Wireless Screen", f4Desc: "Switch displays on Windows and macOS hosts or open them in separate windows. Virtual displays require a compatible driver on Windows. Linux hosts currently capture a single screen.",
         f5Title: "Standalone Remote Tools", f5Desc: "Open files, terminals and apps from the browser or desktop without starting video. Limit transfer speed and resume files up to 512 MiB each. Local TCP forwarding requires the desktop client.",
@@ -904,7 +904,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
           ["观看 Android 共享", "自动优先 WebRTC", "自动优先 QUIC", "自动优先 QUIC", "自动优先 QUIC", "自动优先 QUIC"],
           ["AV1（SDR）", "WebRTC 协商或 WebCodecs 解码", "Media Foundation", "支持 AV1 硬解的 Mac", "FFmpeg 解码", "MediaCodec 硬解"],
           ["4:4:4 文字模式", "展开工具栏 → 4:4:4 文字", "操作 → 4:4:4 清晰文字模式", "操作 → 4:4:4 清晰文字模式", "Ctrl+Alt+C", "串流工具栏 → 4:4:4 清晰文字"],
-          ["HDR10（实验性）", "SDR", "SDR", "支持 EDR 和 HEVC Main10 的 Mac", "SDR", "支持 HDR10 屏幕与 Main10 硬解的设备"],
+          ["HDR10（实验性）", "SDR", "已开启 HDR 的 10 位屏幕与 HEVC Main10 硬解（P010）", "支持 EDR 和 HEVC Main10 的 Mac", "SDR", "支持 HDR10 屏幕与 Main10 硬解的设备"],
           ["麦克风转发到桌面", "控制模式 → 麦克风", "可用 Web", "可用 Web", "可用 Web", "可用支持采集的浏览器"],
           ["独立文件管理", "设备卡片「文件」", "操作 → 独立文件管理", "操作 → 独立文件管理", "Ctrl + Alt + 4", "可用 Web"],
           ["独立远程终端", "设备卡片「终端」", "操作 → 远程终端", "操作 → 远程终端", "Ctrl + Alt + 5", "可用 Web"],
@@ -936,7 +936,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
           ["View Android Shares", "WebRTC first in Auto", "QUIC first in Auto", "QUIC first in Auto", "QUIC first in Auto", "QUIC first in Auto"],
           ["AV1 (SDR)", "WebRTC or WebCodecs", "Media Foundation", "Mac with AV1 hardware decoding", "FFmpeg", "MediaCodec hardware decoding"],
           ["4:4:4 Text Mode", "Expand toolbar → 4:4:4 text", "Actions → 4:4:4 sharp text", "Actions → 4:4:4 sharp text", "Ctrl+Alt+C", "Stream toolbar → 4:4:4 text"],
-          ["HDR10 (Experimental)", "SDR", "SDR", "Mac with EDR and HEVC Main10", "SDR", "HDR10 display and Main10 hardware decoding"],
+          ["HDR10 (Experimental)", "SDR", "10-bit display with HDR enabled and HEVC Main10 hardware decoding (P010)", "Mac with EDR and HEVC Main10", "SDR", "HDR10 display and Main10 hardware decoding"],
           ["Forward Mic to Desktop", "Control mode → Microphone", "Via Web", "Via Web", "Via Web", "Via a compatible browser"],
           ["Headless File Manager", "Card → Files", "Actions → File Manager", "Actions → File Manager", "Ctrl + Alt + 4", "Via Web"],
           ["Headless Terminal", "Card → Terminal", "Actions → Terminal", "Actions → Terminal", "Ctrl + Alt + 5", "Via Web"],
@@ -1172,7 +1172,8 @@ WantedBy=multi-user.target</pre></div>
           <h3>画质与连接</h3>
           <ul>
             <li><strong>文字模式</strong> 请求 H.264 4:4:4。Web 等主机回报实际采样后才点亮开关。主机不支持或浏览器无法解码时回退至 4:2:0。</li>
-            <li><strong>HDR10</strong> 默认关闭。Windows 主机需开启 HDR 并支持 HEVC Main10 编码。控制端需使用兼容的 Mac 或 Android 原生客户端，选择自动或 H.265、4:2:0 和本地光标。仅 QUIC 和 WS 支持 HDR10。浏览器、WebRTC、仅观看、远程光标和 AV1 使用 SDR。</li>
+            <li><strong>HDR10</strong> 默认关闭。Windows 主机需开启 HDR 并支持 HEVC Main10 硬编。控制端可使用兼容的 Windows、macOS 或 Android 原生客户端。在桌面端打开「串流与输入 → 允许 HDR10（实验性）」，选择自动或 H.265、4:2:0 和本地光标。仅 QUIC 和 WS 支持 HDR10。浏览器、WebRTC、仅观看、远程光标和 AV1 使用 SDR。</li>
+            <li><strong>Windows 控制端</strong> 需在 10 位屏幕上开启系统 HDR，并支持 HEVC Main10 硬解输出 P010。按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>I</kbd> 查看实际动态范围。将窗口移到 SDR 屏幕后会回退到 SDR。回到 HDR 屏幕后，关闭串流窗口并重新连接即可再次检测。</li>
             <li><strong>Android 屏幕共享</strong> 仅供观看，自动模式优先尝试直连。所有观看端共用同一种编码。若无法解码，请在手机上选 H.264 后重新共享。Android 10 及以上可分享允许采集的应用声音，采集失败时只传画面。</li>
           </ul>
           <h3>输入与会话</h3>
@@ -1283,7 +1284,8 @@ WantedBy=multi-user.target</pre></div>
           <h3>Video &amp; connections</h3>
           <ul>
             <li><strong>Text mode</strong> requests H.264 4:4:4. The web switch lights up when the host confirms actual sampling. Unsupported hosts or browser decode failures fall back to 4:2:0.</li>
-            <li><strong>HDR10</strong> is off by default. Enable HDR on a Windows host with HEVC Main10 encoding. On a compatible native Mac or Android viewer, select Auto or H.265, 4:2:0 and the local cursor. Only QUIC and WS carry HDR10. Browsers, WebRTC, view-only mode, the remote cursor and AV1 use SDR.</li>
+            <li><strong>HDR10</strong> is off by default. Enable HDR on a Windows host with HEVC Main10 hardware encoding. Use a compatible native Windows, macOS or Android viewer. On desktop, open Streaming &amp; input and turn on Allow HDR10 (experimental). Select Auto or H.265, 4:2:0 and the local cursor. Only QUIC and WS carry HDR10. Browsers, WebRTC, view-only mode, the remote cursor and AV1 use SDR.</li>
+            <li><strong>Windows viewers</strong> require a 10-bit display with HDR enabled in Windows and HEVC Main10 hardware decoding with P010 output. Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>I</kbd> to check the active dynamic range. Moving the window to an SDR display switches the stream to SDR. Move back to the HDR display, close the viewer and reconnect to check again.</li>
             <li><strong>Android screen shares</strong> are view-only. Auto mode tries a direct route first. All viewers receive the same codec. If decoding fails, select H.264 on the phone and restart sharing. Android 10 and later can share permitted app audio. Video continues without sound if audio capture fails.</li>
           </ul>
           <h3>Input &amp; sessions</h3>

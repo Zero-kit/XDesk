@@ -257,7 +257,7 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
 
 @implementation XDeskMacCapturer
 
-- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC {
+- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC maxLong:(int)maxLong sourceLong:(int *)sourceLong {
     if (@available(macOS 12.3, *)) {
         __block SCShareableContent *content = nil;
         __block NSError *contentErr = nil;
@@ -335,16 +335,8 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
             width = 1920;
             height = 1080;
         }
-        int maxLong = 2880;
-        if (bitrateKbps > 0 && bitrateKbps <= 3500) {
-            maxLong = 1280;
-        } else if (bitrateKbps > 0 && bitrateKbps <= 6000) {
-            maxLong = 1920;
-        } else if (bitrateKbps > 0 && bitrateKbps <= 16000) {
-            // Cap Retina 2x capture to 2048px on Balanced for crisp text and smooth decoding.
-            maxLong = 2048;
-        }
         int longSide = width > height ? width : height;
+        *sourceLong = longSide;
         if (longSide > maxLong) {
             double scale = (double)maxLong / (double)longSide;
             width = (int)llround((double)width * scale);
@@ -791,7 +783,7 @@ const char *xdesk_mac_cursor_shape(void) {
     }
 }
 
-int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc) {
+int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc, int max_long, int *source_long) {
     @autoreleasepool {
     initCapturerRegistry();
     XDeskMacCapturer *capturer = [XDeskMacCapturer new];
@@ -801,7 +793,7 @@ int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int b
     gCapturers[@(handle)] = capturer;
     [gCapturersLock unlock];
 
-    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps chroma444:(chroma_444 != 0) useHEVC:(use_hevc != 0)];
+    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps chroma444:(chroma_444 != 0) useHEVC:(use_hevc != 0) maxLong:max_long sourceLong:source_long];
     if (rc != 0) {
         [gCapturersLock lock];
         [gCapturers removeObjectForKey:@(handle)];

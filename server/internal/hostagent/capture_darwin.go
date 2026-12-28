@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/product"
+	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -172,6 +173,15 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		bitrateKbps = product.CaptureBitrateKbps
 	}
 
+	var resize resizePlan
+	for ctx.Err() == nil && bitrateKbps > 0 {
+		bitrateKbps = runMacCapture(ctx, track, audioTrack, displayID, fps, bitrateKbps, &resize)
+	}
+}
+
+// A resize reuses the transport and audio preferences. Drain the previous
+// generation before opening a new ScreenCaptureKit/VideoToolbox session.
+func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayID uint32, fps, bitrateKbps int, resize *resizePlan) int {
 	markAudioError(audioTrack, false)
 	handle := macCaptureSeq.Add(1)
 	meter := captureMeter(ctx)
@@ -223,7 +233,7 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		var activeHEVC bool
 		writer := confirmedWriter{SampleWriter: track, latch: frameLatch(ctx), confirm: func(data []byte) {
 			codec := annexBCodec(activeHEVC)
-			firstCodec <- captureState{encodedCodec: codec, Chroma444: ctrl.chroma444 && chroma444SPS(data, codec)}
+			firstCodec <- captureState{encodedCodec: codec, Chroma444: ctrl.chroma444 && stream.Chroma444SPS(data, codec)}
 		}}
 		for {
 			select {
@@ -256,17 +266,20 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	if useHEVC {
 		hevcFlag = 1
 	}
-	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag, hevcFlag)
+	var sourceLong C.int
+	limit := encodeLongLimit(bitrateKbps, true)
+	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag, hevcFlag, C.int(limit), &sourceLong)
+	encodedLong := min(int(sourceLong), limit) &^ 1
 	if rc != 0 {
 		if ctx.Err() != nil {
-			return
+			return 0
 		}
 		if rc == -10 {
 			log.Printf("[capture] macOS native ScreenCaptureKit start failed: no active displays (display may be asleep or locked)")
 		} else {
 			log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted and hardware encoding is available", rc)
 		}
-		return
+		return 0
 	}
 	if ctrl.remoteCursor {
 		C.xdesk_mac_cursor_toggle(C.uint64_t(handle), 1)
@@ -278,14 +291,21 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		changed = w.ps.captureAudioChange
 	}
 	var bitrate <-chan int
+	var timer *time.Timer
+	var due <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	state := captureState{FPS: fps, Bitrate: bitrateKbps, cursorIncluded: ctrl.remoteCursor}
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return 0
 		case <-target.stopped:
 			cancelSender()
-			return
+			return 0
 		case actual := <-firstCodec:
 			state.Chroma444 = actual.Chroma444
 			state.encodedCodec = actual.encodedCodec
@@ -302,6 +322,21 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 			if kbps > 0 {
 				state.Bitrate = int(C.xdesk_mac_capture_set_bitrate(C.uint64_t(handle), C.int(kbps)))
 				notifyCapture(ctx, state)
+				resize.update(time.Now(), int(sourceLong), encodedLong, kbps, true)
+				if resize.due.IsZero() {
+					due = nil
+				} else {
+					if timer == nil {
+						timer = time.NewTimer(time.Until(resize.due))
+					} else {
+						timer.Reset(time.Until(resize.due))
+					}
+					due = timer.C
+				}
+			}
+		case <-due:
+			if next := resize.take(time.Now()); next > 0 {
+				return next
 			}
 		case <-changed:
 			C.xdesk_mac_audio_toggle(C.uint64_t(handle), xdeskAudioWanted(C.uint64_t(handle)))

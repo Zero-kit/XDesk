@@ -93,6 +93,33 @@ func windowsGraphicsCaptureDesktop() bool {
 	return desk == "" || strings.EqualFold(desk, "Default")
 }
 
+func canWarmWindowsOutput(d winOutput, fps int, encoder, desktop string) bool {
+	return fps > 1 && d.ID != 0 && d.monitor != 0 && d.Width > 0 && d.Height > 0 &&
+		!strings.Contains(encoder, "hwdownload") && strings.EqualFold(desktop, "Default")
+}
+
+// A virtual monitor can disappear or be replaced while a second process
+// is opening. Verify the actual output (including HMONITOR, device name,
+// adapter and geometry) before letting its first frame reach the viewer.
+func windowsWarmPolicy(ctx context.Context, d winOutput, fps int, encoder string) *cliWarmPolicy {
+	if !canWarmWindowsOutput(d, fps, encoder, activeInputDesktopName()) {
+		return nil
+	}
+	return &cliWarmPolicy{
+		admit: func(context.Context) bool {
+			return !displayTransition.Load() && strings.EqualFold(activeInputDesktopName(), "Default")
+		},
+		validate: func() bool {
+			if displayTransition.Load() || ctx.Err() != nil {
+				return false
+			}
+			current, err := findOutput(controls(ctx).display, nil)
+			return err == nil && reflect.DeepEqual(current, d) && !displayTransition.Load() &&
+				strings.EqualFold(activeInputDesktopName(), "Default")
+		},
+	}
+}
+
 func tryWindowsVirtualCapture(ctx context.Context, track SampleWriter, fps, bitrateKbps int) {
 	d, err := stableCaptureOutput(ctx)
 	if err != nil || !d.IsVirtual {
@@ -171,9 +198,10 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 	log.Printf("[capture] display=%d adapter=%d output=%d desktop=(%d,%d) size=%dx%d rotation=%d source=%s remote_cursor=%v",
 		d.ID, d.adapter, d.index, d.left, d.top, d.Width, d.Height, d.rotation, source, ctrl.remoteCursor)
 	cacheKey := fmt.Sprintf("%s,adapter=%d,hevc=%v,av1=%v,c444=%v", source, d.adapter, preferHEVC, ctrl.av1, ctrl.chroma444)
+	cacheKey += ",encoder=" + ctrl.encoder
 	cached, _ := workingEncoders.Load(cacheKey)
 	last, _ := cached.(string)
-	preference := os.Getenv("XDESK_ENCODER")
+	preference := ctrl.encoder
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if ctrl.chroma444 {
 			wantI, wantJ := strings.HasSuffix(candidates[i].name, "_444"), strings.HasSuffix(candidates[j].name, "_444")
@@ -191,25 +219,41 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		var failureKey string
+		if cand.isAV1 {
+			if ctrl.autoAV1 && !fastAV1Candidate(cand.name, ctrl.encoder, d.vendor) {
+				continue
+			}
+			failureKey = fmt.Sprintf("%s|%s|%x|%dx%d@%d|%s|%t", ffmpegPath, cacheKey, d.vendor, d.Width, d.Height, fps, cand.name, ctrl.autoAV1)
+			if failedAV1.skip(failureKey, time.Now()) {
+				continue
+			}
+		}
 		if graphicsCapture && time.Since(probeStarted) >= 6*time.Second {
 			break
 		}
-		err := refreshableFFmpeg(ctx, func(child context.Context) error {
+		warm := windowsWarmPolicy(ctx, d, fps, cand.name)
+		err := refreshableCLI(ctx, bitrateKbps, warm, func(child context.Context, bitrateKbps int) error {
 			current, err := stableCaptureOutput(child)
 			if err != nil || !reflect.DeepEqual(current, d) {
 				log.Printf("[capture] refreshing display output: previous=%+v current=%+v err=%v", d, current, err)
 				return errOutputChanged
 			}
-			if graphicsCapture && !windowsGraphicsCaptureDesktop() {
+			if (graphicsCapture || warm != nil) && !windowsGraphicsCaptureDesktop() {
 				return errOutputChanged
 			}
-			return runWindowsFFmpegCandidate(child, ffmpegPath, cand, track, fps, bitrateKbps, rotation, cacheKey)
+			active := cand
+			active.args = ffmpegRateArgs(cand.args, bitrateKbps)
+			return runWindowsFFmpegCandidate(child, ffmpegPath, active, track, fps, bitrateKbps, rotation, cacheKey)
 		})
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err == errOutputChanged {
 			return err
+		}
+		if cand.isAV1 && errors.Is(err, errEncoderStartup) {
+			failedAV1.remember(failureKey, time.Now())
 		}
 		lastErr = err
 		log.Printf("[capture] ffmpeg candidate %s failed: %v", cand.name, err)
@@ -226,6 +270,8 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 	return lastErr
 }
 
+var errEncoderStartup = errors.New("GPU encoder failed before its first frame")
+
 func runWindowsFFmpegCandidate(
 	ctx context.Context,
 	ffmpegPath string,
@@ -240,7 +286,12 @@ func runWindowsFFmpegCandidate(
 	var stdout, stderr io.ReadCloser
 	var waitProc func()
 	var err error
-	if desk := activeInputDesktopName(); desk != "" {
+	desk := activeInputDesktopName()
+	if observer, _ := ctx.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver); observer != nil && observer.ready != nil &&
+		(displayTransition.Load() || !strings.EqualFold(desk, "Default")) {
+		return errOutputChanged
+	}
+	if serviceWorkerMode.Load() && desk != "" {
 		log.Printf("[capture] launching ffmpeg (%s) on winsta0\\%s", cand.name, desk)
 		stdout, stderr, waitProc, err = startProcessOnDesktop(candCtx, ffmpegPath, cand.args, desk)
 		if err != nil {
@@ -270,21 +321,25 @@ func runWindowsFFmpegCandidate(
 		// IVF carries post-mux packet lengths on stdout. Drain diagnostics
 		// separately so a verbose driver cannot block the video pipe.
 		go func() { _, _ = io.Copy(io.Discard, stderr) }()
-		var ivf av1IVFReader
+		ivf := newAV1IVFReader(ctx)
 		read = func() ([]byte, error) { return ivf.read(stdout) }
 	}
 	// Stop candidates that cannot produce a first frame. Canceling the process
 	// also releases either blocked pipe read.
-	timeout := time.AfterFunc(3*time.Second, cancel)
+	wait := 3 * time.Second
+	if cand.isAV1 && controls(ctx).autoAV1 {
+		wait = autoAV1StartTimeout
+	}
+	timeout := time.AfterFunc(wait, cancel)
 	data, err := read()
 	if !timeout.Stop() {
 		if err != nil {
-			return fmt.Errorf("GPU encoder startup timed out: %w", err)
+			return fmt.Errorf("%w: timeout: %w", errEncoderStartup, err)
 		}
-		return errors.New("GPU encoder startup timed out")
+		return fmt.Errorf("%w: timeout", errEncoderStartup)
 	}
 	if err != nil {
-		return fmt.Errorf("no initial video packet: %w", err)
+		return fmt.Errorf("%w: %w", errEncoderStartup, err)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

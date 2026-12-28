@@ -129,6 +129,7 @@ async fn start_host_agent(
     device_id: String,
     device_name: String,
     server_url: Option<String>,
+    service_sync: Option<String>,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<HostProcessManager>();
@@ -164,6 +165,7 @@ async fn start_host_agent(
             cfg.privacy_screen,
             &cfg.encoder,
             resource_dir,
+            service_sync.as_deref(),
         )
     }).await.map_err(|e| e.to_string())?
 }
@@ -184,8 +186,9 @@ async fn get_windows_service_status() -> Result<WinServiceStatus, String> {
 async fn install_windows_service(
     app: tauri::AppHandle,
     config: Option<HostConfig>,
+    session: host_manager::ServiceSession,
 ) -> Result<WinServiceStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().install_windows_service(config))
+    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().install_windows_service(config, session))
         .await.map_err(|e| e.to_string())?
 }
 
@@ -262,6 +265,8 @@ async fn open_native_viewer(
     account_scope: Option<String>,
     device_name: String,
     device_os: String,
+    device_resolution: Option<String>,
+    device_refresh: Option<i32>,
     token: String,
     server_url: String,
     quality: String,
@@ -343,6 +348,11 @@ async fn open_native_viewer(
     .env("XDESK_TOKEN", &token)
     .env("XDESK_VIEWER_ACCOUNT_SCOPE", account_scope.as_deref().unwrap_or(""))
     .env("XDESK_DEVICE_OS", &device_os)
+    .env(
+        "XDESK_DEVICE_RESOLUTION",
+        device_resolution.as_deref().filter(|s| s.len() <= 16 && !s.contains('\0')).unwrap_or(""),
+    )
+    .env("XDESK_DEVICE_REFRESH", device_refresh.unwrap_or_default().to_string())
     .env("XDESK_VIEW_ONLY", if view_only { "1" } else { "0" })
     .env("XDESK_AUDIO", if audio_enabled { "1" } else { "0" })
     .env("XDESK_CLIPBOARD_MODE", match clipboard_mode.as_str() {

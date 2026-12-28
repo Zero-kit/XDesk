@@ -9,6 +9,15 @@ class GamepadStateTest {
         reports += listOf(i, buttons, lt, rt, lx, ly, rx, ry)
     }
 
+    @Test fun stickIdleNoiseRespectsTheDeviceFlatRangeAndSendsOneRelease() {
+        for (x in listOf(.01f, -.03f, .04f, -.1f, .02f, -.01f)) {
+            pad.axes(centeredStick(x, .04f), 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        }
+        assertEquals(listOf(-3276, 0), reports.map { it[4] })
+        assertEquals(.001f, centeredStick(.001f, 0f))
+        assertEquals(.15f, centeredStick(.15f, 1f))
+    }
+
     @Test fun integratesHatAndButtonsWithoutDuplicatingTheSameDirection() {
         pad.button(0x1000, true)
         pad.axes(0f, 0f, 0f, 0f, 0f, 0f, -1f, -1f)

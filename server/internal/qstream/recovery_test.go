@@ -34,6 +34,82 @@ func (s *recoveryStream) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestVideoWriteBudget(t *testing.T) {
+	const ms = time.Millisecond
+	for _, tc := range []struct {
+		name          string
+		period, write time.Duration
+		slow, healthy bool
+	}{
+		{"120Hz overrun", time.Second / 120, 9 * ms, true, false},
+		{"144Hz overrun", time.Second / 144, 7 * ms, true, false},
+		{"120Hz no headroom", time.Second / 120, 8 * ms, false, false},
+		{"120Hz fast", time.Second / 120, 3 * ms, false, true},
+		{"60Hz overrun", time.Second / 60, 18 * ms, true, false},
+		{"60Hz within budget", time.Second / 60, 15 * ms, false, false},
+		{"30Hz within budget", time.Second / 30, 25 * ms, false, false},
+		{"30Hz overrun", time.Second / 30, 36 * ms, true, false},
+		{"30Hz recovery still capped", time.Second / 30, 12 * ms, false, false},
+		{"unspecified", 0, 9 * ms, false, true},
+		{"invalid short", ms, 19 * ms, false, false},
+		{"invalid long", 2 * time.Second, 21 * ms, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := HostConn{onCongestion: func(bool) {}, onHealthy: func() {}}
+			start := time.Unix(100, 0)
+			for i := range 3 {
+				slow, healthy := h.videoFeedbackLocked(false, tc.period, start, start.Add(tc.write))
+				if (slow != nil) != (tc.slow && i == 2) || (healthy != nil) != (tc.healthy && i == 0) {
+					t.Fatalf("write %d: slow=%t healthy=%t", i+1, slow != nil, healthy != nil)
+				}
+				start = start.Add(tc.write)
+			}
+		})
+	}
+}
+
+func TestVideoWriteFeedbackHysteresis(t *testing.T) {
+	const period = time.Second / 120
+	h := HostConn{onCongestion: func(bool) {}, onHealthy: func() {}}
+	at := time.Unix(100, 0)
+	write := func(key bool, elapsed time.Duration, wantSlow, wantHealthy bool) {
+		t.Helper()
+		slow, healthy := h.videoFeedbackLocked(key, period, at, at.Add(elapsed))
+		if (slow != nil) != wantSlow || (healthy != nil) != wantHealthy {
+			t.Fatalf("at %v: slow=%t healthy=%t", at, slow != nil, healthy != nil)
+		}
+		at = at.Add(elapsed)
+	}
+	overrun := func() { write(false, 12*time.Millisecond, false, false) }
+	for range 4 {
+		overrun()
+		at = at.Add(time.Second)
+	}
+	overrun()
+	overrun()
+	write(true, 80*time.Millisecond, false, false)
+	overrun()
+	overrun()
+	write(false, 6*time.Millisecond, false, false)
+	overrun()
+	overrun()
+	write(false, 12*time.Millisecond, true, false)
+	for range 4 {
+		overrun()
+	}
+	at = h.lastEarlyCongest.Add(1500 * time.Millisecond)
+	overrun()
+	overrun()
+	write(false, 12*time.Millisecond, true, false)
+	at = h.lastEarlyCongest.Add(2900 * time.Millisecond)
+	write(false, time.Millisecond, false, false)
+	at = h.lastEarlyCongest.Add(3 * time.Second)
+	write(false, time.Millisecond, false, true)
+	write(false, time.Millisecond, false, false)
+	at = h.lastHealthyTick.Add(3 * time.Second)
+	write(false, time.Millisecond, false, true)
+}
+
 func TestRecoveryRetryAfterSuppressedRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	conn := &recoveryConn{fail: true}
@@ -46,7 +122,7 @@ func TestRecoveryRetryAfterSuppressedRequest(t *testing.T) {
 	var first atomic.Bool
 	write := func(key bool) {
 		t.Helper()
-		if err := h.WriteTrackedVideo([]byte{1}, CodecH264, key, &first); err != nil {
+		if err := h.WriteTrackedVideo([]byte{1}, CodecH264, key, time.Second/120, &first); err != nil {
 			t.Fatal(err)
 		}
 	}

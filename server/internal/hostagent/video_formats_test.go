@@ -81,7 +81,7 @@ func TestRTCVideoNegotiation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.Codec().MimeType != webrtc.MimeTypeAV1 || captureError(w) != "av1_unavailable" {
+	if w.Codec().MimeType != webrtc.MimeTypeAV1 || captureError(w, "") != "av1_unavailable" {
 		t.Fatal("wrong track")
 	}
 	w.video.waitKey = true
@@ -100,7 +100,7 @@ func TestRTCVideoNegotiation(t *testing.T) {
 	for _, codec := range []string{codecAV1, codecHEVC} {
 		w.codec = codec
 		expected := codec + "_unavailable"
-		new(Agent).sendCaptureState(ps, captureState{Error: captureError(w)})
+		new(Agent).sendCaptureState(ps, captureState{Error: captureError(w, "")})
 		if len(ps.relayCtrlCh) != 1 {
 			t.Fatal("expected a single codec fallback notification")
 		}
@@ -157,21 +157,21 @@ func TestHDR10Transport(t *testing.T) {
 func TestHDR10SPS(t *testing.T) {
 	// FFmpeg 7.1 libx265, Main10 4:2:0 PQ studio range, 64x64.
 	b, err := hex.DecodeString("00000142010102200000030090000003000003001ea0208104d96e92930bc05a848804820000030002000003003210")
-	if err != nil || !hdr10SPS(b) {
+	if err != nil || !stream.HDR10SPS(b) {
 		t.Fatal("valid Main10 rejected")
 	}
 	for i := 0; i < 32; i++ {
-		if hdr10SPS(b[:i]) {
+		if stream.HDR10SPS(b[:i]) {
 			t.Fatalf("accepted truncated SPS %d", i)
 		}
 	}
 	b[6] = 1
-	if hdr10SPS(b) {
+	if stream.HDR10SPS(b) {
 		t.Fatal("accepted Main profile")
 	}
 	b[6] = 2
 	b[33] ^= 1
-	if hdr10SPS(b) {
+	if stream.HDR10SPS(b) {
 		t.Fatal("accepted mismatched VUI")
 	}
 }
@@ -219,7 +219,7 @@ func TestHDR10SyntheticReference(t *testing.T) {
 		}
 	}
 	hevc := syntheticVideo(t, raw, "-f", "rawvideo", "-s", "64x64", "-pix_fmt", "p010le", "-i", "pipe:0", "-frames:v", "1", "-threads", "1", "-c:v", "libx265", "-x265-params", "pools=none:frame-threads=1:log-level=error:bframes=0:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc", "-tune", "zerolatency", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-color_range", "tv", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-profile:v", "main10", "-f", "hevc", "pipe:1")
-	if !decoderReady(hevc, true) || !hdr10SPS(hevc) {
+	if !decoderReady(hevc, true) || !stream.HDR10SPS(hevc) {
 		t.Fatal("Main10 SPS or keyframe missing")
 	}
 }

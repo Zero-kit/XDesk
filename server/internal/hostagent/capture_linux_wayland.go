@@ -3,9 +3,11 @@
 package hostagent
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -52,6 +54,7 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 				ps.capLock.Lock()
 				live := portal.ctx.Err() == nil
 				if live {
+					portal.bindVisibility(ps, input, fps)
 					ps.gamepadMu.Lock()
 					ps.portal.Store(input)
 					ps.gamepadMu.Unlock()
@@ -65,9 +68,7 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 					limited()
 				}
 			}
-			err = refreshableFFmpeg(portal.ctx, func(child context.Context) error {
-				return runWaylandGStreamerPipeWire(child, gstPath, portal, track, fps, bitrateKbps)
-			})
+			err = runWaylandGStreamerPipeWire(portal.ctx, gstPath, portal, track, fps, bitrateKbps)
 			if ctx.Err() == nil {
 				log.Printf("[capture] linux portal stream ended: %v", err)
 			}
@@ -81,7 +82,7 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 	}
 	limited()
 	if wfPath, err := exec.LookPath("wf-recorder"); err == nil {
-		err := refreshableFFmpeg(ctx, func(child context.Context) error {
+		err := refreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, bitrateKbps int) error {
 			return runWaylandWFRecorder(child, wfPath, track, fps, bitrateKbps)
 		})
 		if ctx.Err() != nil {
@@ -99,6 +100,7 @@ var errPortalDenied = fmt.Errorf("screen sharing not granted")
 
 type waylandPortal struct {
 	ctx                   context.Context
+	visibility            waylandVisibility
 	done                  chan struct{}
 	cursorWG              sync.WaitGroup
 	conn                  *net.UnixConn
@@ -326,31 +328,92 @@ func (p *waylandPortal) observeCapture(ctx context.Context, track SampleWriter, 
 	return observeCLICapture(ctx, track, "Wayland (PipeWire+GStreamer)", fps, bitrateKbps, 0, codecH264)
 }
 
-func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *waylandPortal, track SampleWriter, fps, bitrateKbps int) error {
-	fd, err := portal.pipewireFD()
-	if err != nil {
-		return err
-	}
-	defer fd.Close()
+func waylandGStreamerArgs(portal *waylandPortal, fps, bitrateKbps int) []string {
 	nodeID := strconv.FormatUint(uint64(portal.node), 10)
 	fpsStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps)
-	args := []string{
-		"-q",
+	return []string{
 		"pipewiresrc", "fd=3", "path=" + nodeID, "do-timestamp=true", "keepalive-time=1000",
 		// Desktop portals often publish variable-rate caps (0/1).
 		// Drop excess frames ahead of conversion and never duplicate idle ones.
-		"!", "videorate", "drop-only=true", "max-rate=" + fpsStr,
+		"!", "videorate", "name=rate", "drop-only=true", "max-rate=" + fpsStr,
+		"!", "valve", "name=gate",
 		"!", "videoconvert",
 		"!", "video/x-raw,format=I420",
-		"!", "x264enc", "tune=zerolatency", "speed-preset=ultrafast",
+		"!", "x264enc", "name=encoder", "tune=zerolatency", "speed-preset=ultrafast",
 		"bitrate=" + brStr, "key-int-max=" + strconv.Itoa(max(15, fps)), "bframes=0",
 		"!", "video/x-h264,stream-format=byte-stream,alignment=au",
 		"!", "multipartmux",
 		"!", "fdsink", "fd=1", "sync=false",
 	}
-	obs := portal.observeCapture(ctx, track, fps, bitrateKbps)
-	return streamVideoProcess(ctx, gstPath, args, readMultipartPacket, obs, fps, fd)
+}
+
+// gst-launch cannot set a pipeline clock directly. Probe this optional
+// property only for the CLI path, never risking a parse error on older hosts.
+func waylandCLIClock(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	props, err := exec.CommandContext(ctx, "gst-inspect-1.0", "pipewiresrc").Output()
+	return err == nil && bytes.Contains(props, []byte("provide-clock"))
+}
+
+func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *waylandPortal, track SampleWriter, fps, bitrateKbps int) error {
+	fd, err := portal.pipewireFD()
+	if err != nil {
+		return err
+	}
+	rate := controls(ctx).openBitrate(bitrateKbps)
+	// Keep a foreground timing base even if the session starts hidden.
+	// A 1 Hz videorate clock can delay the next visible frame by a second.
+	foreground := fps
+	if foreground == backgroundFPS {
+		foreground = captureFPS(portal.visibility.initial, 0)
+	}
+	used, err := runLiveWaylandGStreamer(ctx, waylandGStreamerArgs(portal, foreground, rate), fd, portal, track, fps, rate)
+	if used || ctx.Err() != nil || errors.Is(err, errWaylandVideoWrite) {
+		fd.Close()
+		fd = nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, errWaylandVideoWrite) {
+		return err
+	}
+	log.Printf("[capture] GStreamer fallback within the authorized portal: %v", err)
+	// A started pipeline owns its remote. Never share it with the fallback,
+	// re-open the portal or silently capture a different desktop.
+	defer func() {
+		if fd != nil {
+			fd.Close()
+		}
+	}()
+	systemClock := waylandCLIClock(ctx)
+	return portal.visibility.runLegacy(ctx, fps, func(ctx context.Context, fps int) error {
+		return refreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, kbps int) error {
+			if err := child.Err(); err != nil {
+				return err
+			}
+			mediaFD := fd
+			fd = nil
+			if mediaFD == nil {
+				var err error
+				mediaFD, err = portal.pipewireFD()
+				if err != nil {
+					return err
+				}
+			}
+			defer mediaFD.Close()
+			args := waylandGStreamerArgs(portal, fps, kbps)
+			if systemClock {
+				args = append([]string{"-q", args[0], "provide-clock=false"}, args[1:]...)
+			} else {
+				args = append([]string{"-q"}, args...)
+			}
+			obs := portal.observeCapture(child, track, fps, kbps)
+			return streamVideoProcess(child, gstPath, args, readMultipartPacket, obs, fps, mediaFD)
+		})
+	})
 }
 
 func runWaylandWFRecorder(ctx context.Context, wfPath string, track SampleWriter, fps, bitrateKbps int) error {

@@ -8,6 +8,8 @@ const WindowsServiceName = "XDeskHostService"
 
 func InitServiceLog() {}
 
+func captureEncoderPreference(_ string) string { return "" }
+
 func EnableServiceInputDesktop(_ bool) {}
 
 func activeUserHomeDir() string { return "" }
@@ -17,6 +19,10 @@ func canSendCtrlAltDel() bool { return false }
 func SendCtrlAltDel() bool { return false }
 
 func InstallWindowsService(_ string, _ []string) error {
+	return errors.New(hostText("仅 Windows 支持系统服务模式", "Service mode requires Windows"))
+}
+
+func SyncWindowsService(_ string, _ ServiceBinding) error {
 	return errors.New(hostText("仅 Windows 支持系统服务模式", "Service mode requires Windows"))
 }
 

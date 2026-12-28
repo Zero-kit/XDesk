@@ -1,6 +1,7 @@
 package mobilecore
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"time"
@@ -105,6 +106,7 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 		return
 	}
 	payload := annexB
+	owned := false
 	if isKey && len(h.codecCfg) > 0 && h.activeCode == norm && (norm != "av1" || !stream.AV1DecoderReady(payload)) {
 		// A temporal delimiter, if present, must stay first.
 		prefix := 0
@@ -112,6 +114,7 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 			_, _, rest, _ := stream.NextAV1OBU(annexB)
 			prefix = len(annexB) - len(rest)
 		}
+		owned = true
 		payload = make([]byte, 0, len(h.codecCfg)+len(annexB))
 		payload = append(payload, annexB[:prefix]...)
 		payload = append(payload, h.codecCfg...)
@@ -126,6 +129,9 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 	}
 	h.viewersMu.RUnlock()
 
+	if len(payload) > stream.MaxVideoFrameSize {
+		return
+	}
 	if norm == "av1" {
 		isKey = stream.AV1DecoderReady(payload)
 	}
@@ -144,17 +150,25 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 		qCodec = qstream.CodecAV1
 	}
 
+	// gomobile owns annexB only for this call. All direct senders can
+	// share one immutable copy, including an already assembled keyframe.
+	frame := shareVideoFrame{codec: byte(qCodec), key: isKey, period: dur}
+	request := false
 	for _, v := range list {
 		if v.paused.Load() != 0 || (v.needKey.Load() && !isKey) {
 			continue
 		}
-		if isKey {
-			v.needKey.Store(false)
-		}
-		if v.quicConn != nil {
-			_ = v.quicConn.WriteVideoFrameCodec(payload, byte(qCodec), isKey)
-		} else if v.track != nil {
-			_ = v.track.WriteSample(media.Sample{Data: payload, Duration: dur})
+		if v.directVideo != nil {
+			if frame.data == nil {
+				if owned {
+					frame.data = payload
+				} else {
+					frame.data = bytes.Clone(payload)
+				}
+			}
+			if queueShareVideo(v, v.directVideo, frame, isKey) {
+				request = true
+			}
 		} else if v.relayVideo != nil {
 			pkt := make([]byte, 6+len(payload))
 			pkt[0] = 0x01
@@ -162,19 +176,70 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 			elapsedMs := uint32(time.Since(v.startTime).Milliseconds())
 			binary.BigEndian.PutUint32(pkt[2:6], elapsedMs)
 			copy(pkt[6:], payload)
-			select {
-			case v.relayVideo <- pkt:
-			default:
-				// A dropped delta breaks subsequent frames. Clear the backlog
-				// and resume this viewer only on a decodable keyframe.
-				discardShareQueue(v.relayVideo)
-				if isKey {
-					select {
-					case v.relayVideo <- pkt:
-					default:
-					}
-				} else {
-					v.needKey.Store(true)
+			if queueShareVideo(v, v.relayVideo, pkt, isKey) {
+				request = true
+			}
+		}
+	}
+	if request {
+		h.requestKeyframe()
+	}
+}
+
+type shareVideoFrame struct {
+	data   []byte
+	codec  byte
+	key    bool
+	period time.Duration
+}
+
+// A blocked QUIC write can take 250 ms. Never hold up MediaCodec, audio
+// or other viewers. Missing a delta invalidates only this viewer's chain.
+func queueShareVideo[T any](v *shareViewer, queue chan T, frame T, key bool) bool {
+	v.mediaMu.Lock()
+	defer v.mediaMu.Unlock()
+	if v.paused.Load() != 0 || (v.needKey.Load() && !key) {
+		return false
+	}
+	if key {
+		if len(queue) == cap(queue) {
+			// A fresh random-access point supersedes a full backlog.
+			discardShareQueue(queue)
+		}
+		v.needKey.Store(false)
+	}
+	select {
+	case queue <- frame:
+		return false
+	default:
+		v.needKey.Store(true)
+		discardShareQueue(queue)
+		return true
+	}
+}
+
+func (v *shareViewer) writeDirectVideo(f shareVideoFrame) error {
+	if v.quicConn != nil {
+		return v.quicConn.WriteTrackedVideo(f.data, f.codec, f.key, f.period, nil)
+	}
+	return v.track.WriteSample(media.Sample{Data: f.data, Duration: f.period})
+}
+
+func (h *ScreenHost) sendDirectVideo(ctx context.Context, v *shareViewer, write func(shareVideoFrame) error) {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case frame := <-v.directVideo:
+			if v.paused.Load() != 0 || v.needKey.Load() || ctx.Err() != nil {
+				continue
+			}
+			if err := write(frame); err != nil && ctx.Err() == nil {
+				v.mediaMu.Lock()
+				discardShareQueue(v.directVideo)
+				request := !v.needKey.Swap(true) && v.paused.Load() == 0
+				v.mediaMu.Unlock()
+				if request {
 					h.requestKeyframe()
 				}
 			}
@@ -266,14 +331,15 @@ func (h *ScreenHost) broadcastAudio(pcm16LE []byte) {
 		}
 		pkt = pkt[:size+1]
 		for _, v := range list {
-			if !v.wantsAudio() {
-				continue
+			v.mediaMu.Lock()
+			if v.wantsAudio() {
+				if v.directAudio != nil {
+					queueShareAudio(v.directAudio, pkt[1:])
+				} else if v.relayAudio != nil {
+					queueShareAudio(v.relayAudio, pkt)
+				}
 			}
-			if v.directAudio != nil {
-				queueShareAudio(v.directAudio, pkt[1:])
-			} else if v.relayAudio != nil {
-				queueShareAudio(v.relayAudio, pkt)
-			}
+			v.mediaMu.Unlock()
 		}
 	}
 }

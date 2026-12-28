@@ -323,7 +323,9 @@ func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *
 	if traceRecovery {
 		asm.stats = &a.recovery
 	}
-	requestPLI()
+	if !s.hidden.Load() {
+		requestPLI()
+	}
 	now := time.Now()
 	feedback := videoFeedback{startup: now.Add(startupPLIRetry)}
 	var armed, nextBudget time.Time
@@ -365,7 +367,7 @@ func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *
 		if dropped := asm.droppedFrames - before; dropped > 0 {
 			s.droppedFrames.Add(dropped)
 		}
-		if feedback.request(now, needPLI, frames, codecLabel) {
+		if feedback.request(now, needPLI, frames, codecLabel) && !s.hidden.Load() {
 			requestPLI()
 		}
 		for _, frameCopy := range frames {
@@ -399,11 +401,13 @@ func (s *Session) sendOffer(a *attempt) error {
 	if err := pc.SetLocalDescription(offer); err != nil {
 		return err
 	}
+	codec := s.rtcOfferCodec()
 	raw, _ := json.Marshal(struct {
 		webrtc.SessionDescription
 		Codec     string `json:"codec"`
+		AutoAV1   bool   `json:"auto_av1,omitempty"`
 		Chroma444 bool   `json:"chroma_444"`
-	}{offer, s.preferredCodec(), s.chroma444.Load()})
+	}{offer, codec, s.automaticAV1Request(codec), s.chroma444.Load()})
 	a.sendRTC(signalingMsg{
 		Type:         "rtc.offer",
 		To:           s.cfg.DeviceID,

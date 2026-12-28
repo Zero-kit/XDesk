@@ -119,6 +119,7 @@ func (s *Session) changeNativeChroma444(on bool) {
 
 func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling bool) {
 	s.prefsMu.Lock()
+	changed := quality != "" && quality != s.quality || fpsCap > 0 && fpsCap != s.fpsCap
 	if quality != "" {
 		s.quality = quality
 		if updateCeiling {
@@ -136,8 +137,32 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 	s.prefsMu.Unlock()
 	codec := s.preferredCodec()
 
+	mode := s.getMode()
+	s.configureMouse()
+	if updateCeiling && changed {
+		s.av1.constrained.Store(false)
+		if mode == "p2p" && s.usesAutomaticCodec() && !s.autoAV1Candidate() {
+			s.modeMu.RLock()
+			av1 := s.activeCodec == "AV1"
+			s.modeMu.RUnlock()
+			if av1 {
+				s.renegotiateVideo()
+				return
+			}
+		}
+	}
+	if updateCeiling && s.maybeProbeAV1(true) {
+		return
+	}
+	s.sendControlPacket(s.videoPreferences(q, fps, codec, mode))
+	if !updateCeiling {
+		s.maybeProbeAV1(false)
+	}
+}
+
+func (s *Session) videoPreferences(q string, fps int, codec, mode string) map[string]any {
 	bitrate := stream.PresetBitrate(q)
-	if s.getMode() == "ws-relay" || s.preferredTransport() == "turn" {
+	if mode == "ws-relay" || s.preferredTransport() == "turn" {
 		if capKbps := stream.RelayBitrateCap(q); capKbps > 0 && (bitrate == 0 || capKbps < bitrate) {
 			bitrate = capKbps
 		}
@@ -159,8 +184,8 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 		"abr_enabled":      s.cfg.ABREnabled,
 		"remote_cursor":    s.remoteCursor.Load() || s.ViewOnly(),
 	}
-	s.addCodecPrefs(fields, codec, s.getMode())
-	s.sendControlPacket(fields)
+	s.addCodecPrefs(fields, codec, mode)
+	return fields
 }
 
 // Caller holds modeMu. Outgoing pings must not keep the last reply fresh.
@@ -171,10 +196,40 @@ func (s *Session) recentRTT(now time.Time) int64 {
 	return s.lastRTTMs
 }
 
+// The HUD may continue displaying the last RTT. A feedback controller must
+// never mistake the same reply for consecutive healthy network samples.
+// Caller holds modeMu.
+func (s *Session) nextRTT(now time.Time, after *time.Time) int64 {
+	if !s.lastPongAt.After(*after) {
+		return -1
+	}
+	*after = s.lastPongAt
+	return s.recentRTT(now)
+}
+
+func (s *Session) pingTransport() time.Time {
+	if s.hidden.Load() {
+		return time.Time{}
+	}
+	s.modeMu.Lock()
+	now := time.Now()
+	// An initial relay frame and the first stats tick can coincide.
+	if s.pingAt.After(s.lastPongAt) && now.Sub(s.pingAt) < 500*time.Millisecond {
+		s.modeMu.Unlock()
+		return time.Time{}
+	}
+	s.pingAt = now
+	s.modeMu.Unlock()
+	if !s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": now.UnixMilli()}) {
+		return time.Time{}
+	}
+	return now
+}
+
 // evaluateABR reports 1Hz lightweight telemetry to the Host single-loop ABR controller
 // instead of switching discrete quality tiers on the client (which causes encoder restarts).
 func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, _ time.Time) {
-	if !s.cfg.ABREnabled || !s.connected.Load() || s.fixedShare.Load() {
+	if !s.cfg.ABREnabled || !s.connected.Load() || s.fixedShare.Load() || s.hidden.Load() || s.routed() != s {
 		return
 	}
 	if rttMs < 0 && droppedDelta == 0 {
@@ -190,6 +245,8 @@ func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, _ time.Time) {
 func (s *Session) statsLoop() {
 	var prevDropped int64
 	var prevAttempt *attempt
+	var lastFeedback time.Time
+	var feedback av1Feedback
 	last := time.Now()
 	t := time.NewTicker(1 * time.Second)
 	defer t.Stop()
@@ -209,14 +266,28 @@ func (s *Session) statsLoop() {
 			if dt <= 0 {
 				continue
 			}
-			if !s.gotFirstFrame.Load() || s.routed() != s {
+			owner := s.VideoOwner()
+			s.audio.bytes.Swap(0)
+			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
+			if !s.gotFirstFrame.Load() || owner.source != s {
+				feedback = av1Feedback{}
 				s.frameCounter.Swap(0)
 				s.byteCounter.Swap(0)
-				s.audio.bytes.Swap(0)
 				continue
 			}
+			shown := owner.attempt.watch.takePresented()
+			late := owner.attempt.lateAV1.Swap(0)
+			decodeDrops := owner.attempt.decoderDrops.Swap(0)
 			frames := s.frameCounter.Swap(0)
 			bytes := s.byteCounter.Swap(0)
+			// Transport keepalives are independent of HUD pings. Drain the
+			// background sample so it cannot bias ABR or AV1 on restore.
+			if s.hidden.Load() {
+				feedback = av1Feedback{}
+				prevDropped, prevAttempt = s.droppedFrames.Load(), owner.attempt
+				lastFeedback = now
+				continue
+			}
 			kbps := float64(bytes*8) / dt / 1000
 			rate := fmt.Sprintf("%.1f kbps", kbps)
 			if kbps >= 1000 {
@@ -227,9 +298,12 @@ func (s *Session) statsLoop() {
 			remoteIP := s.remoteIP
 			codec := s.activeCodec
 			audioFailed, rttMs := s.hostAudioFailed, s.recentRTT(now)
+			feedbackRTT := s.nextRTT(now, &lastFeedback)
+			hostRate, target, sent := s.hostRate, s.hostTargetKbps, s.hostSendKbps
 			s.modeMu.RUnlock()
 
 			modeID, modeLabel := "direct", Localized("直连", "Direct")
+			directICE := false
 			switch mode {
 			case "quic":
 				if ip := net.ParseIP(remoteIP); ip != nil && (ip.IsPrivate() || ip.IsLoopback()) {
@@ -246,8 +320,11 @@ func (s *Session) statsLoop() {
 					if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil && pair.Remote != nil {
 						if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
 							modeID, modeLabel = "turn", Localized("TURN 中转", "TURN relay")
-						} else if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeHost && pair.Remote.Typ == webrtc.ICECandidateTypeHost {
-							modeID, modeLabel = "lan", Localized("局域网直连", "Direct LAN")
+						} else if pair.Local != nil {
+							directICE = true
+							if pair.Local.Typ == webrtc.ICECandidateTypeHost && pair.Remote.Typ == webrtc.ICECandidateTypeHost {
+								modeID, modeLabel = "lan", Localized("局域网直连", "Direct LAN")
+							}
 						}
 						if pair.Remote.Address != "" {
 							remoteIP = pair.Remote.Address
@@ -268,11 +345,22 @@ func (s *Session) statsLoop() {
 				droppedDelta = 0
 			}
 			prevDropped = curDropped
-			s.evaluateABR(rttMs, droppedDelta, now)
+			s.evaluateABR(feedbackRTT, droppedDelta, now)
+			if dt >= 0.6 && dt <= 1.5 {
+				s.observeAV1(&feedback, av1Sample{
+					owner: owner, mode: mode, codec: codec, rtt: feedbackRTT,
+					received: int(frames), shown: shown, dropped: int(decodeDrops), late: int(late),
+					host: hostRate, target: target, sentKbps: sent, receivedKbps: int(kbps),
+				}, now)
+			} else {
+				feedback = av1Feedback{}
+			}
 
-			s.audio.bytes.Swap(0)
-			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
 			s.modeMu.Lock()
+			iceChanged := s.directICE != directICE && s.attempt.Load() == owner.attempt
+			if iceChanged {
+				s.directICE = directICE
+			}
 			s.lastFPS = int(float64(frames)/dt + 0.5)
 			s.lastBitrateKbps = int(kbps + 0.5)
 			s.lastModeID, s.lastModeLabel = modeID, modeLabel
@@ -288,10 +376,11 @@ func (s *Session) statsLoop() {
 			if len(s.rttHistory) > 30 {
 				s.rttHistory = s.rttHistory[len(s.rttHistory)-30:]
 			}
-			s.pingAt = time.Now()
-			stamp := s.pingAt.UnixMilli()
 			s.modeMu.Unlock()
-			s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": stamp})
+			if iceChanged {
+				s.configureMouse()
+			}
+			s.pingTransport()
 			if s.cb.OnStats != nil {
 				statsLine := modeLabel
 				if remoteIP != "" {

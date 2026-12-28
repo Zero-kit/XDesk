@@ -7,12 +7,17 @@ import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../compo
 import { ConfirmDialog, Button, Card, Checkbox, InlineFeedback, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict, isTauriRuntime } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
+import type { WinServiceStatus, HostStatus } from "../lib/hostStatus";
 import { APP_VERSION } from "../lib/product";
 
 type Feedback = { text: string; tone: "info" | "success" | "error" };
 
 interface LocalHostPageProps {
-  hostRunning: boolean | null;
+  hostState: HostStatus;
+  winSvc: WinServiceStatus | null;
+  setWinSvc: (next: WinServiceStatus) => void;
+  onInstallService: (config?: LocalHostConfig) => Promise<WinServiceStatus>;
+  serviceSyncFailed: boolean;
   config: LocalHostConfig;
   onChange: (next: LocalHostConfig) => Promise<boolean> | void;
   onForwardApplied: (next: LocalHostConfig) => void;
@@ -28,11 +33,9 @@ interface LinuxOutputs {
   probed: boolean;
 }
 
-interface WinServiceStatus {
-  supported: boolean;
-  installed: boolean;
-  running: boolean;
-}
+const hostLabels = {
+  online: "hostRunning", offline: "hostOffline", unknown: "hostStatusUnknown", stopped: "hostStopped", paused: "incomingConnectionsPaused",
+} as const;
 
 type DriverStatus = "ready" | "other" | "missing";
 type DriverState = DriverStatus | "checking" | "unknown";
@@ -227,13 +230,15 @@ function DiagnosticsCard({ config }: { config: LocalHostConfig }) {
   );
 }
 
-export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
+export function LocalHostPage({
+  config, onChange, onForwardApplied, hostState = "unknown", draft, setDraft, svcBusy, setSvcBusy,
+  winSvc, setWinSvc, onInstallService, serviceSyncFailed,
+}: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
   const [tab, setTab] = useState("sharing");
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
   const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
-  const [winSvc, setWinSvc] = useState<WinServiceStatus | null>(null);
   const pending = !!winSvc?.installed && Object.keys(draft).length > 0;
   const saved = config;
   if (pending) config = { ...config, ...draft };
@@ -241,19 +246,15 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
   const [svcMsg, setSvcMsg] = useState<Feedback>();
 
   const refreshPerms = useCallback(async () => {
-    const [permRes, signRes, svcRes] = await Promise.all([
+    const [permRes, signRes] = await Promise.all([
       invokeTauri<MacPermissions>("get_macos_permissions"),
       invokeTauri<MacLocalSignStatus>("get_macos_local_sign_status"),
-      invokeTauri<WinServiceStatus>("get_windows_service_status"),
     ]);
     if (permRes) {
       setPerms(permRes);
     }
     if (signRes) {
       setSignStatus(signRes);
-    }
-    if (svcRes) {
-      setWinSvc(svcRes);
     }
   }, []);
 
@@ -279,9 +280,8 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
     setSvcBusy(true);
     setSvcMsg({ text: install ? tr("installingService") : tr("removingService"), tone: "info" });
     try {
-      const next = await invokeTauriStrict<WinServiceStatus>(
-        install ? "install_windows_service" : "uninstall_windows_service",
-      );
+      const next = install ? await onInstallService() : await invokeTauriStrict<WinServiceStatus>("uninstall_windows_service");
+      if (install && !next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
       if (!next.installed) setDraft({});
       setSvcMsg({ text: install ? tr("serviceEnabled") : tr("serviceRemoved"), tone: "success" });
@@ -317,14 +317,14 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
 
   const applyService = async () => {
     setConfirmRestart(false);
-    if (svcBusy || !pending) return;
+    if (svcBusy || !winSvc?.installed || !saved.allow_remote_control) return;
     setSvcBusy(true);
     setSvcMsg({ text: tr("applyingServiceSettings"), tone: "info" });
     try {
-      const next = await invokeTauriStrict<WinServiceStatus>("install_windows_service", { config });
+      const next = await onInstallService(config);
       if (!next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
-      if (await onChange(config) === false) {
+      if (pending && await onChange(config) === false) {
         setSvcMsg({ text: tr("saveFailed"), tone: "error" });
         return;
       }
@@ -350,9 +350,9 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
       ]} />
       <ConfirmDialog
         open={confirmRestart}
-        title={tr("applySettingsAndRestartService")}
-        description={tr("serviceRestartWarning")}
-        confirmLabel={tr("applyAndRestart")}
+        title={tr(pending ? "applySettingsAndRestartService" : "repairService")}
+        description={tr(pending && !serviceSyncFailed ? "serviceRestartWarning" : "repairServiceWarning")}
+        confirmLabel={tr(pending ? "applyAndRestart" : "repairAndRestart")}
         onCancel={() => setConfirmRestart(false)}
         onConfirm={applyService}
       />
@@ -379,17 +379,17 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
           <span
             role="status"
             className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[12px] font-medium ${
-              hostRunning
+              hostState === "online"
                 ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
                 : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                hostRunning ? "bg-online" : "bg-light-muted-text dark:bg-dark-muted-text"
+                hostState === "online" ? "bg-online" : "bg-light-muted-text dark:bg-dark-muted-text"
               }`}
             />
-            {hostRunning == null ? tr("hostStatusUnknown") : hostRunning ? tr("hostRunning") : saved.allow_remote_control ? tr("hostStopped") : tr("incomingConnectionsPaused")}
+            {tr(hostLabels[hostState])}
           </span>
         </header>
 
@@ -462,10 +462,11 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
           />
           {winSvc?.supported && (
             <SettingRow
+              wideControl
               title={tr("windowsServiceModeUacAndLock")}
               description={tr("windowsServiceHelp")}
               control={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       winSvc.running
@@ -473,12 +474,17 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
                         : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text border border-light-border dark:border-dark-border"
                     }`}
                   >
-                    {winSvc.running ? tr("serviceRunning") : winSvc.installed ? tr("installed") : tr("notInstalled")}
+                    {winSvc.running ? tr("serviceRunning") : winSvc.installed ? tr("serviceStopped") : tr("notInstalled")}
                   </span>
+                  {winSvc.installed && !pending && saved.allow_remote_control && (
+                    <Button size="sm" variant="secondary" disabled={svcBusy} onClick={() => setConfirmRestart(true)}>
+                      {tr("repairService")}
+                    </Button>
+                  )}
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={svcBusy || pending}
+                    disabled={svcBusy || pending || (!winSvc.installed && !saved.allow_remote_control)}
                     onClick={() => void handleToggleWinService(!winSvc.installed)}
                   >
                     {svcBusy ? tr("working") : winSvc.installed ? tr("removeService") : tr("installService")}
@@ -488,6 +494,11 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
             />
           )}
         </div>
+        {winSvc?.installed && saved.allow_remote_control && !svcBusy && (serviceSyncFailed || (winSvc.running && hostState === "offline")) && (
+          <InlineFeedback tone="info" className="text-xs">
+            {tr(serviceSyncFailed ? "serviceSyncFailed" : "serviceOfflineHelp")}
+          </InlineFeedback>
+        )}
         {svcMsg && (
           <InlineFeedback tone={svcMsg.tone} className="text-xs animate-panel-enter">{svcMsg.text}</InlineFeedback>
         )}

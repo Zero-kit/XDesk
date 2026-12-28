@@ -228,6 +228,11 @@ func paintWinMetricsHUD(hwnd uintptr) {
 
 	// --- 30s Live FPS Sparkline Chart ---
 	chartTop := gridTop + rowH*3 + sc(4)
+	if m.FallbackReason != "" {
+		procSelectObject.Call(memDC, fontLbl)
+		drawWinText(memDC, m.FallbackReason, winRect{Left: pad, Top: chartTop - sc(2), Right: w - pad, Bottom: chartTop + sc(12)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
+		chartTop += sc(16)
+	}
 	chartRC := winRect{Left: pad, Top: chartTop, Right: w - pad, Bottom: h - sc(10)}
 	drawWinRoundBox(memDC, chartRC, sc(6), pal.TrackBg, pal.PillBorder, true)
 
@@ -362,7 +367,9 @@ func updateWinMetricsHUD() {
 		vw = int(r.videoW.Load())
 		vh = int(r.videoH.Load())
 	}
-	data := s.MetricsData(vw, vh)
+	active := s.routed()
+	data := active.MetricsData(vw, vh)
+	data.Codec = active.presentedCodecLabel(data.Codec)
 	winMetricsMu.Lock()
 	winMetricsSnap = data
 	winMetricsMu.Unlock()

@@ -18,39 +18,22 @@ func (r *recordingSampleWriter) WriteSample(s media.Sample) error {
 	return nil
 }
 
-func TestFlushCompleteNALUsCodecHEVC(t *testing.T) {
-	vps := []byte{0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x11}
-	sps := []byte{0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x22}
-	pps := []byte{0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0x33}
-	idr := []byte{0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0x80, 0x44}
-	trail := []byte{0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x80, 0x55}
-	tail := []byte{0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x80}
-
-	var buf []byte
-	buf = append(buf, vps...)
-	buf = append(buf, sps...)
-	buf = append(buf, pps...)
-	buf = append(buf, idr...)
-	buf = append(buf, trail...)
-	buf = append(buf, tail...)
-
-	rec := &recordingSampleWriter{}
-	rem := flushCompleteNALUsCodec(buf, rec, time.Second/60, true)
-
-	if len(rec.samples) != 2 {
-		t.Fatalf("expected 2 HEVC Access Units, got %d", len(rec.samples))
+// Reversing a one-pixel chroma pattern leaves luma and 4:2:0 chroma
+// unchanged. A 4:4:4 filter must keep both distinct frames and drop only
+// the exact duplicates, including when desktop content is otherwise idle.
+func TestIdleFilterPreserves444(t *testing.T) {
+	const pixels = 64 * 64
+	first := bytes.Repeat([]byte{128}, 3*pixels)
+	second := bytes.Clone(first)
+	for i := pixels; i < 2*pixels; i += 2 {
+		first[i], first[i+1] = 32, 224
+		second[i], second[i+1] = 224, 32
 	}
-
-	wantAU1 := append(append(append([]byte{}, vps...), sps...), pps...)
-	wantAU1 = append(wantAU1, idr...)
-	if !bytes.Equal(rec.samples[0], wantAU1) {
-		t.Fatalf("unexpected AU1: got %x want %x", rec.samples[0], wantAU1)
-	}
-	if !bytes.Equal(rec.samples[1], trail) {
-		t.Fatalf("unexpected AU2: got %x want %x", rec.samples[1], trail)
-	}
-	if !bytes.Equal(rem, tail) {
-		t.Fatalf("unexpected remainder: got %x want %x", rem, tail)
+	in := bytes.Join([][]byte{first, first, second, second}, nil)
+	out := syntheticVideo(t, in, "-f", "rawvideo", "-pix_fmt", "yuv444p", "-s", "64x64", "-r", "60", "-i", "pipe:0",
+		"-vf", idleFilterFor(60, "yuv444p"), "-fps_mode", "vfr", "-pix_fmt", "yuv444p", "-f", "rawvideo", "pipe:1")
+	if !bytes.Equal(out, append(first, second...)) {
+		t.Fatalf("unexpected 4:4:4 content or duplicate count, got %d bytes", len(out))
 	}
 }
 

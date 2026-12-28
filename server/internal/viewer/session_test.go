@@ -89,37 +89,34 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 		}
 	})
 
-	sess.pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil {
-			_ = hostPC.AddICECandidate(c.ToJSON())
+	// This fixture has no signaling queue. Exchange complete descriptions
+	// so fast host candidates cannot arrive before the corresponding SDP.
+	exchange := func(from, to *webrtc.PeerConnection, desc webrtc.SessionDescription) {
+		t.Helper()
+		gathered := webrtc.GatheringCompletePromise(from)
+		if err := from.SetLocalDescription(desc); err != nil {
+			t.Fatalf("SetLocalDescription %s: %v", desc.Type, err)
 		}
-	})
-	hostPC.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil {
-			_ = sess.pc.AddICECandidate(c.ToJSON())
+		select {
+		case <-gathered:
+		case <-ctx.Done():
+			t.Fatalf("gather %s candidates: %v", desc.Type, ctx.Err())
 		}
-	})
+		if err := to.SetRemoteDescription(*from.LocalDescription()); err != nil {
+			t.Fatalf("SetRemoteDescription %s: %v", desc.Type, err)
+		}
+	}
 
 	offer, err := sess.pc.CreateOffer(nil)
 	if err != nil {
 		t.Fatalf("CreateOffer: %v", err)
 	}
-	if err := sess.pc.SetLocalDescription(offer); err != nil {
-		t.Fatalf("SetLocalDescription offer: %v", err)
-	}
-	if err := hostPC.SetRemoteDescription(offer); err != nil {
-		t.Fatalf("host SetRemoteDescription: %v", err)
-	}
+	exchange(sess.pc, hostPC, offer)
 	ans, err := hostPC.CreateAnswer(nil)
 	if err != nil {
 		t.Fatalf("CreateAnswer: %v", err)
 	}
-	if err := hostPC.SetLocalDescription(ans); err != nil {
-		t.Fatalf("host SetLocalDescription: %v", err)
-	}
-	if err := sess.pc.SetRemoteDescription(ans); err != nil {
-		t.Fatalf("SetRemoteDescription answer: %v", err)
-	}
+	exchange(hostPC, sess.pc, ans)
 
 	deadline := time.After(4 * time.Second)
 	for !(sess.inputOpen.Load() && sess.ctrlOpen.Load()) {

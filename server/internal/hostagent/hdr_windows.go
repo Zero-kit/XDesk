@@ -3,12 +3,14 @@ package hostagent
 import (
 	"fmt"
 	"unsafe"
+
+	"xdesk/server/internal/winvideo"
 )
 
 // DXGI_FORMAT (dxgiformat.h) and DXGI_COLOR_SPACE_TYPE (dxgicommon.h).
 const (
 	dxgiRGBA16F       = 10
-	dxgiP010          = 104
+	dxgiP010          = winvideo.FormatP010
 	rgbFullLinear709  = 1
 	ycbcrStudioPQ2020 = 13
 )
@@ -21,17 +23,11 @@ func (g *desktopGPU) duplicateFP16() (*comObj, error) {
 	if err != nil {
 		return nil, err
 	}
-	var d struct {
-		outputDesc
-		bitsPerColor, colorSpace                          uint32
-		red, green, blue, white                           [2]float32
-		minLuminance, maxLuminance, maxFullFrameLuminance float32
-	}
-	const rgbFullG2084NoneP2020 = 12
+	var d winvideo.OutputDesc1
 	if err := output6.invoke("IDXGIOutput6::GetDesc1", 27, unsafe.Pointer(&d)); err != nil {
 		return nil, err
 	}
-	if d.bitsPerColor < 10 || d.colorSpace != rgbFullG2084NoneP2020 {
+	if !d.HDR10Active() {
 		return nil, fmt.Errorf("HDR inactive on display")
 	}
 	// DuplicateOutput1 (inherited from IDXGIOutput5) may still return

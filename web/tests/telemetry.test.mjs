@@ -23,10 +23,14 @@ test("missing telemetry stays distinct from measured zero and configured permiss
     const { tr } = await load("i18n/index.ts");
     const render = (View, props) => renderToStaticMarkup(createElement(View, props));
     const text = markup => markup.replace(/<[^>]*>/g, "");
-    const host = hostRunning => text(render(LocalHostPage, { config, hostRunning }));
+    const { hostStatus } = await load("lib/hostStatus.ts");
+    const host = (running, online, allowed = true) => text(render(LocalHostPage, { config, hostState: hostStatus(allowed, running, online) }));
     assert.ok(host(null).includes(tr("hostStatusUnknown")));
     assert.ok(host(false).includes(tr("hostStopped")));
-    assert.ok(host(true).includes(tr("hostRunning")));
+    assert.ok(host(true, true).includes(tr("hostRunning")));
+    assert.ok(host(true, false).includes(tr("hostOffline")));
+    assert.ok(host(true, null).includes(tr("hostStatusUnknown")));
+    assert.ok(host(true, true, false).includes(tr("incomingConnectionsPaused")));
     const offline = text(render(LoginPage, { mode: "web", theme: "system", health: null }));
     assert.ok(!offline.includes(tr("serverV")));
     assert.ok(offline.includes("Web v"));

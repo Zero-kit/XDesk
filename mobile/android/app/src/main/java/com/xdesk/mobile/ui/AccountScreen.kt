@@ -380,6 +380,9 @@ fun AccountScreen(
                 enabled = codecs != null,
                 onSelect = { updatePrefs(prefs.copy(codec = it)) },
             )
+            if (prefs.codec == "auto" && "av1" in codecs?.options(false).orEmpty()) {
+                Text(msgText(R.string.auto_codec_note), color = colors.muted, fontSize = 12.sp)
+            }
 
             PrefLabel(msgText(R.string.transport))
             ZincOptionRow(
@@ -408,11 +411,16 @@ fun AccountScreen(
             ZincSwitchRow(msgText(R.string.enable_remote_audio_by_default), prefs.audioEnabled) { updatePrefs(prefs.copy(audioEnabled = it)) }
             ZincSwitchRow(msgText(R.string.stream_chroma_444), prefs.chroma444) { updatePrefs(prefs.copy(chroma444 = it)) }
             Text(msgText(R.string.stream_chroma_444_note), color = colors.muted, fontSize = 12.sp)
-            if (hdrAvailable) {
-                val compatible = !prefs.chroma444 && prefs.transportMode != "turn" &&
+            if (codecs != null) {
+                val compatible = hdrAvailable && !prefs.chroma444 && prefs.transportMode != "turn" &&
                     (prefs.codec == "auto" || prefs.codec == "h265")
                 ZincSwitchRow("HDR10", prefs.hdr10 && compatible, enabled = compatible) { updatePrefs(prefs.copy(hdr10 = it)) }
-                Text(msgText(R.string.hdr10_note), color = colors.muted, fontSize = 12.sp)
+                val hint = when {
+                    !hdrDisplay -> R.string.hdr10_display_required
+                    !hdrAvailable -> R.string.hdr10_decoder_required
+                    else -> R.string.hdr10_note
+                }
+                Text(msgText(hint), color = colors.muted, fontSize = 12.sp)
             }
             ZincSwitchRow(msgText(R.string.adaptive_bitrate_abr), prefs.abrEnabled) { updatePrefs(prefs.copy(abrEnabled = it)) }
             ZincSwitchRow(msgText(R.string.clipboard_sync), prefs.clipboardEnabled, enabled = clipboardAvailable) { updatePrefs(prefs.copy(clipboardEnabled = it)) }

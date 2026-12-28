@@ -2,7 +2,7 @@
 
 package viewer
 
-func NativeAV1Supported() bool                      { return false }
+func NativeAV1Supported(_ bool, _, _ int) bool      { return false }
 func NativeHDR10Supported() bool                    { return false }
 func EnqueueNativeFrame(_ []byte, _ string, _ bool) {}
 

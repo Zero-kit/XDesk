@@ -29,7 +29,7 @@ const (
 // The byte counter may be shared with other queues on the same connection.
 type RelayVideoQueue[T interface{ RelayVideoInfo() ([]byte, time.Time) }] struct {
 	mu          sync.Mutex
-	waitKey     bool
+	waitKey     atomic.Bool
 	requested   bool
 	lastRequest time.Time
 	newestKey   time.Time
@@ -65,6 +65,35 @@ func (q *RelayVideoQueue[T]) request(now time.Time) RelayRefresh {
 	return RelayCongested
 }
 
+// Skip an unusable sample before allocating its wire buffer. A concurrent
+// Take may still detect a stale chain, so Push rechecks under the queue lock.
+func (q *RelayVideoQueue[T]) Skip(ch chan T, queued *atomic.Int64, size int, key bool, now time.Time) (bool, RelayRefresh) {
+	if size <= relayVideoBytes && (key || !q.waitKey.Load()) {
+		return false, RelayOK
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if size > relayVideoBytes {
+		return true, q.oversize(ch, queued, now, key)
+	}
+	if !key && q.waitKey.Load() {
+		return true, q.request(now)
+	}
+	return false, RelayOK
+}
+
+// A fresh IDR too large for even an empty queue is new congestion evidence.
+// Preserve the control/audio reserve and the ordinary refresh rate limit.
+func (q *RelayVideoQueue[T]) oversize(ch chan T, queued *atomic.Int64, now time.Time, key bool) RelayRefresh {
+	q.discard(ch, queued)
+	q.waitKey.Store(true)
+	refresh := q.request(now)
+	if key && refresh == RelayRetry {
+		return RelayCongested
+	}
+	return refresh
+}
+
 // Push never blocks on socket I/O. Its result tells the caller to request a
 // recovery frame outside the lock. A new random access picture can replace
 // the entire unsent reference chain, including a previously queued keyframe.
@@ -72,6 +101,9 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 	data, now := msg.RelayVideoInfo()
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if len(data) > relayVideoBytes {
+		return q.oversize(ch, queued, now, key)
+	}
 	if key {
 		// A bare IDR may depend on parameter sets just queued separately.
 		// Keep their original order while the FIFO still has room.
@@ -87,8 +119,8 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 			q.discard(ch, queued)
 			q.newestKey = now
 		}
-		q.waitKey = false
-	} else if q.waitKey {
+		q.waitKey.Store(false)
+	} else if q.waitKey.Load() {
 		return q.request(now)
 	}
 	n := int64(len(data))
@@ -104,7 +136,7 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 	}
 	queued.Add(-n)
 	q.discard(ch, queued)
-	q.waitKey = true
+	q.waitKey.Store(true)
 	return q.request(now)
 }
 
@@ -116,12 +148,12 @@ func (q *RelayVideoQueue[T]) Take(ch chan T, queued *atomic.Int64, msg T, now ti
 	defer q.mu.Unlock()
 	queued.Add(-int64(len(data)))
 	// A producer may supersede the frame between the channel read and Take.
-	if q.waitKey || at.Before(q.newestKey) {
+	if q.waitKey.Load() || at.Before(q.newestKey) {
 		return false, RelayOK
 	}
 	if now.Sub(at) > RelayVideoQueueAge && len(ch) > 0 {
 		q.discard(ch, queued)
-		q.waitKey = true
+		q.waitKey.Store(true)
 		return false, q.request(now)
 	}
 	return true, RelayOK

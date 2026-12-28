@@ -83,14 +83,17 @@ const (
 	wsPopup            = 0x80000000
 
 	wmDestroy           = 0x0002
+	wmMove              = 0x0003
 	wmSize              = 0x0005
 	wmActivate          = 0x0006
 	wmSetFocus          = 0x0007
 	wmKillFocus         = 0x0008
 	wmClose             = 0x0010
 	wmEraseBkgnd        = 0x0014
+	wmSettingChange     = 0x001A
 	wmSetCursor         = 0x0020
 	wmGetMinMaxInfo     = 0x0024
+	wmDisplayChange     = 0x007E
 	wmSetIcon           = 0x0080
 	wmInput             = 0x00FF
 	wmKeyDown           = 0x0100
@@ -296,12 +299,12 @@ var (
 	winKBHookCB     uintptr
 )
 
-func EnqueueNativeFrame(data []byte, codec string, _ bool) {
+func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	winUI.mu.Lock()
 	r := winUI.renderer
 	winUI.mu.Unlock()
 	if r != nil {
-		r.enqueue(data, codec)
+		r.enqueue(data, codec, hdr10)
 	}
 }
 

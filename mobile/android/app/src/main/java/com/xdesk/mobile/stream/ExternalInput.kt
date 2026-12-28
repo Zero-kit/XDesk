@@ -118,6 +118,12 @@ internal class MotionRemainder {
     fun clear() { remainder = 0f }
 }
 
+private fun MotionEvent.batchedDelta(axis: Int): Float {
+    var delta = getAxisValue(axis)
+    for (i in 0 until historySize) delta += getHistoricalAxisValue(axis, i)
+    return delta
+}
+
 internal class ExternalInput(
     private val target: View,
     private val session: () -> Session?,
@@ -192,14 +198,8 @@ internal class ExternalInput(
                 val relative = captured && event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
                 val x = if (relative) MotionEvent.AXIS_X else MotionEvent.AXIS_RELATIVE_X
                 val y = if (relative) MotionEvent.AXIS_Y else MotionEvent.AXIS_RELATIVE_Y
-                var mx = event.getAxisValue(x)
-                var my = event.getAxisValue(y)
-                for (i in 0 until event.historySize) {
-                    mx += event.getHistoricalAxisValue(x, i)
-                    my += event.getHistoricalAxisValue(y, i)
-                }
-                val ix = dx.take(mx)
-                val iy = dy.take(my)
+                val ix = dx.take(event.batchedDelta(x))
+                val iy = dy.take(event.batchedDelta(y))
                 if (ix != 0 || iy != 0) current.sendMouseRel(ix.toLong(), iy.toLong())
             }
             buttons.update(event.buttonState) { button, down -> current.sendMouseButtonRel(button.toLong(), down) }
@@ -221,8 +221,8 @@ internal class ExternalInput(
             }
         }
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
-            val x = wheelX.take(event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120f)
-            val y = wheelY.take(event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120f)
+            val x = wheelX.take(event.batchedDelta(MotionEvent.AXIS_HSCROLL) * 120f)
+            val y = wheelY.take(event.batchedDelta(MotionEvent.AXIS_VSCROLL) * 120f)
             if (x != 0 || y != 0) current.sendMouseWheelXY(x.toLong(), y.toLong())
         }
         return true

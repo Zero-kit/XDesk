@@ -36,8 +36,14 @@ type Config struct {
 	CmdCtrlSwap         bool
 	Chroma444           bool
 	Codec               string
-	AV1                 bool // Viewer can decode AV1, including a fixed-codec mobile share.
-	HDR10               bool // HEVC Main10 with PQ on QUIC or relay only.
+	AV1                 bool        // Viewer can decode AV1, including a fixed-codec mobile share.
+	DisableHEVC         bool        // Viewer cannot decode HEVC, including AV1 fallback.
+	AV1MaxFPS           int         // Decoder capability for the active display. -1 unsupported, 0 unknown.
+	DeviceRefresh       int         // Refresh rate of the remote display, when reported.
+	ProbeAV1            func() bool // Optional deferred local hardware check after changing quality.
+	AV1Unavailable      bool        // An explicit AV1 request failed the local capability check.
+	HDR10Unavailable    bool        // An explicit HDR request failed the local capability check.
+	HDR10               bool        // HEVC Main10 with PQ on QUIC or relay only.
 	SmartMouseMode      string
 	TransportMode       string
 	Theme               string
@@ -110,6 +116,7 @@ type Session struct {
 	handover             *nativeHandover
 	candidateFor         string
 	probeReady           func() // signals that control and input can accompany the first video frame
+	probeHDR10           bool   // Do not replace an active HDR stream with an SDR-only RTC candidate.
 	probeCodec           string // initial codec for seamless handover, guarded by prefsMu
 	upload               atomic.Pointer[fileUpload]
 	mainDisplay          atomic.Bool
@@ -150,7 +157,10 @@ type Session struct {
 	activeCodec     string
 	hostAudioFailed bool
 	hostTargetKbps  int
+	hostFPS         int
+	directICE       bool // Both selected ICE candidates are known to be non-relay.
 	hostEncoderKbps int
+	hostRate        av1HostRate // latest independent capture/send sample, guarded by modeMu
 	hostSendKbps    int
 	pipeline        string
 	lastPongAt      time.Time
@@ -171,6 +181,8 @@ type Session struct {
 	preferH264      atomic.Bool
 	hdr10Active     atomic.Bool
 	hdr10Notified   atomic.Bool
+	av1             *av1Capability
+	hdr10Rejected   *atomic.Bool // Local output failure applies to every route of this viewer.
 	codecRejected   atomic.Bool
 	remoteCursor    atomic.Bool
 	viewOnly        atomic.Bool
@@ -182,6 +194,7 @@ type Session struct {
 	feedback        gamepadFeedback
 	gamepadBlurred  atomic.Bool
 	inputPolicyMu   sync.Mutex
+	inputRelease    atomic.Uint32 // Focus/visibility edge awaiting the input lock.
 	heldKeys        keyBindings
 	heldButtons     map[int]bool
 	chroma444       atomic.Bool
@@ -235,13 +248,16 @@ func randomSessionID() string {
 }
 
 func NewSession(cfg Config, cb Callbacks) *Session {
-	cfg.AV1 = cfg.AV1 || strings.EqualFold(strings.TrimSpace(cfg.Codec), "av1")
+	cfg.HDR10 = cfg.HDR10 && !cfg.DisableHEVC
+	cfg.AV1 = !cfg.AV1Unavailable && (cfg.AV1 || strings.EqualFold(strings.TrimSpace(cfg.Codec), "av1"))
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	s := &Session{
-		cfg:        cfg,
-		mediaBytes: new(atomic.Uint64),
-		audio:      audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
-		cb:         cb,
+		cfg:           cfg,
+		mediaBytes:    new(atomic.Uint64),
+		hdr10Rejected: new(atomic.Bool),
+		av1:           new(av1Capability),
+		audio:         audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
+		cb:            cb,
 
 		transportMode:   "p2p",
 		lastRTTMs:       -1,
@@ -256,6 +272,9 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		uploadGate:      make(chan struct{}, 1),
 		reconnectCh:     make(chan struct{}, 1),
 	}
+	s.av1.root = s
+	s.av1.available.Store(cfg.AV1)
+	s.av1.display.Store(&av1Display{cfg.AV1MaxFPS, cfg.DeviceRefresh})
 	s.remoteOS = strings.ToLower(strings.TrimSpace(cfg.DeviceOS))
 	s.fixedShare.Store(IsMobileShare(s.remoteOS))
 	s.viewOnly.Store(cfg.ViewOnly || s.fixedShare.Load())
@@ -393,6 +412,7 @@ func (s *Session) resetAttempt() {
 
 	s.finishDisplayOperation(s.displayOperation.Load())
 	s.inputPolicyMu.Lock()
+	s.inputRelease.Store(0)
 	clear(s.heldKeys)
 	clear(s.heldButtons)
 	s.mouse.reset()
@@ -424,9 +444,12 @@ func (s *Session) resetAttempt() {
 	s.transportMode = "p2p"
 	s.remoteIP = ""
 	s.activeCodec = ""
+	s.hdr10Active.Store(false)
 	s.codecRejected.Store(false)
 	s.hostAudioFailed, s.pipeline = false, ""
 	s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps = 0, 0, -1
+	s.hostFPS, s.directICE = 0, false
+	s.hostRate = av1HostRate{}
 	s.lastPongAt = time.Time{}
 	s.lastFPS, s.lastBitrateKbps = -1, -1
 	s.fpsHistory, s.rttHistory = nil, nil
@@ -436,6 +459,7 @@ func (s *Session) resetAttempt() {
 	s.gapBudget = gapBudget{}
 	s.wsRelaySince = time.Time{}
 	s.modeMu.Unlock()
+	s.configureMouse()
 
 	s.cursorCacheMu.Lock()
 	s.cursorCache = nil
@@ -669,6 +693,8 @@ func (s *Session) handleControlText(raw []byte) {
 		FPS               int                       `json:"fps_cap"`
 		Bitrate           int                       `json:"bitrate_kbps"`
 		Pipeline          string                    `json:"pipeline"`
+		AV1Overloaded     bool                      `json:"av1_overloaded"`
+		AV1Fallback       bool                      `json:"av1_fallback"`
 		Chroma444         bool                      `json:"chroma_444"`
 		CursorUnavailable bool                      `json:"remote_cursor_unavailable"`
 		Requested444      bool                      `json:"requested_chroma_444"`
@@ -783,7 +809,7 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if pkt.Type == "relay.pong" {
 		s.modeMu.Lock()
-		if !s.pingAt.IsZero() && pkt.TS == s.pingAt.UnixMilli() {
+		if s.pingAt.After(s.lastPongAt) && pkt.TS == s.pingAt.UnixMilli() {
 			now := time.Now()
 			rtt := now.Sub(s.pingAt)
 			s.gapBudget.observe(now, rtt)
@@ -798,13 +824,28 @@ func (s *Session) handleControlText(raw []byte) {
 		s.modeMu.Lock()
 		s.hostAudioFailed = pkt.AudioFailed
 		s.hostSendKbps = -1
+		if pkt.Send != nil {
+			s.hostRate = av1HostRate{at: time.Now(), sent: *pkt.Send}
+			if pkt.Capture != nil {
+				s.hostRate.captured = *pkt.Capture
+			}
+		}
 		if pkt.VideoSendKbps != nil {
 			s.hostSendKbps = *pkt.VideoSendKbps
 		}
 		s.modeMu.Unlock()
+		if pkt.AV1Overloaded {
+			s.noteAV1Overload(s.VideoOwner(), av1HostOverloaded)
+		}
 		return
 	}
 	if pkt.Type == "stream.state" {
+		// Only a matching host acknowledgement can establish an encoder
+		// fallback. A delayed frame from before a preferences change cannot.
+		if pkt.AV1Fallback && pkt.Error == "" && pkt.Pipeline != "" && !s.fixedShare.Load() && s.routed() == s &&
+			(s.candidateFor == "" || s.promotedDirect.Load()) {
+			s.av1.failure.CompareAndSwap(0, av1HostFallback)
+		}
 		s.canSendCAD.Store(pkt.CanSendCAD && strings.EqualFold(pkt.OS, "windows"))
 		if pkt.OS != "" {
 			deviceOS := strings.ToLower(strings.TrimSpace(pkt.OS))
@@ -826,6 +867,11 @@ func (s *Session) handleControlText(raw []byte) {
 		// our preferences. Only the matching request can confirm a fallback.
 		if pkt.Pipeline != "" && pkt.Error == "" && !s.fixedShare.Load() && pkt.Requested444 == s.chroma444.Load() {
 			if pkt.Requested444 && !pkt.Chroma444 && s.chroma444.CompareAndSwap(true, false) {
+				// Drop the temporary AVC constraint on variable-codec
+				// transports, without altering the user's stored preference.
+				if s.routed() == s && (s.candidateFor == "" || s.promotedDirect.Load()) && s.getMode() != "p2p" {
+					s.applyStreamPrefs("", 0, false)
+				}
 				s.notifyTransientStatus(Localized("当前串流不支持 4:4:4，已回退到 4:2:0", "4:4:4 unavailable on this stream. Switched to 4:2:0"), 3*time.Second)
 			}
 			if s.cb.OnChroma444 != nil {
@@ -847,11 +893,13 @@ func (s *Session) handleControlText(raw []byte) {
 		s.modeMu.Lock()
 		s.pipeline = pkt.Pipeline
 		s.hostTargetKbps, s.hostEncoderKbps = pkt.TargetKbps, pkt.EncoderKbps
+		s.hostFPS = pkt.FPS
 		if pkt.FPS == 0 {
 			s.hostAudioFailed = false
 			s.hostSendKbps = -1
 		}
 		s.modeMu.Unlock()
+		s.configureMouse()
 		if s.cb.OnStreamState != nil {
 			s.cb.OnStreamState(pkt.Quality, pkt.FPS, pkt.Bitrate, pkt.Pipeline)
 		}
@@ -956,7 +1004,11 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "host.status" && pkt.Status == "error" && pkt.Error != "" {
 		if (pkt.Error == "av1_unavailable" || pkt.Error == "hevc_unavailable") && !s.fixedScreenShare() && !s.preferH264.Load() {
 			if s.routed() == s {
-				s.PreferH264()
+				if pkt.Error == "av1_unavailable" {
+					s.rejectAV1(av1HostFallback)
+				} else {
+					s.PreferH264()
+				}
 			}
 			return
 		}

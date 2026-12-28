@@ -44,7 +44,12 @@ type Config struct {
 	Quality          string // "eco" | "balanced" | "original"
 	FPSCap           int    // 30 | 60 | 120 | 144
 	Chroma444        bool
-	AV1              bool   // hardware decode capability
+	AV1              bool // hardware decode capability
+	DisableHEVC      bool // advertise AV1 with AVC fallback on devices without HEVC
+	AV1MaxFPS        int  // current source size: 0 unknown, -1 unsupported
+	DeviceRefresh    int  // source refresh rate in Hz, 0 unknown
+	AV1Unavailable   bool
+	HDR10Unavailable bool
 	HDR10            bool   // requested only with a compatible display and HEVC Main10 decoder
 	Codec            string // "auto" | "h265" | "h264" | "av1"
 	TransportMode    string // "auto" | "turn" | "ws-relay"
@@ -59,7 +64,7 @@ type Config struct {
 // Video frames are Annex B NALUs or low-overhead AV1 OBUs.
 // Audio frames are interleaved stereo 48kHz PCM16 LE.
 type Listener interface {
-	OnVideoFrame(data []byte, codec string, av1Key bool, hdr10 bool)
+	OnVideoFrame(data []byte, codec string, av1Key bool, hdr10 bool, routeID int64)
 	OnAudioPCM(pcm16LE []byte)
 	OnStatus(status string)
 	OnNotice(message string)
@@ -80,6 +85,7 @@ type Listener interface {
 type Session struct {
 	mu      sync.Mutex
 	session *viewer.Session
+	video   videoRoute
 	started bool
 	closed  bool
 }
@@ -124,6 +130,11 @@ func NewSession(cfg *Config, listener Listener) *Session {
 		VideoLimitKbps:      cfg.VideoLimitKbps,
 		Codec:               codec,
 		AV1:                 cfg.AV1,
+		DisableHEVC:         cfg.DisableHEVC,
+		AV1MaxFPS:           cfg.AV1MaxFPS,
+		DeviceRefresh:       cfg.DeviceRefresh,
+		AV1Unavailable:      cfg.AV1Unavailable,
+		HDR10Unavailable:    cfg.HDR10Unavailable,
 		HDR10:               cfg.HDR10,
 		TransportMode:       transport,
 		ServerURL:           cfg.ServerURL,
@@ -138,14 +149,19 @@ func NewSession(cfg *Config, listener Listener) *Session {
 
 	// Snapshot the transport's color flag with the frame, before the decoder
 	// queues it. A later route switch must not relabel a queued SDR frame.
+	s := &Session{}
 	var hdr10 atomic.Bool
 	vcb := viewer.Callbacks{
 		OnHDR10: hdr10.Store,
 		OnVideoFrame: func(data []byte, codec string) {
 			if listener != nil && len(data) > 0 {
+				route := s.videoFrame(data, codec, hdr10.Load())
+				if route.id == 0 || route.failed {
+					return
+				}
 				// gomobile already copies []byte across JNI into a fresh Java byte[]; avoid double copying.
 				av1Key := strings.EqualFold(codec, "AV1") && stream.AV1DecoderReady(data)
-				listener.OnVideoFrame(data, codec, av1Key, hdr10.Load())
+				listener.OnVideoFrame(data, codec, av1Key, route.hdr10, route.id)
 			}
 		},
 		OnPCM: func(samples []int16) {
@@ -235,9 +251,8 @@ func NewSession(cfg *Config, listener Listener) *Session {
 		},
 	}
 
-	return &Session{
-		session: viewer.NewSession(vcfg, vcb),
-	}
+	s.session = viewer.NewSession(vcfg, vcb)
+	return s
 }
 
 // Start begins connecting in a background goroutine.
@@ -263,6 +278,7 @@ func (s *Session) Close() {
 	s.closed = true
 	vs := s.session
 	s.session = nil
+	s.video = videoRoute{}
 	s.mu.Unlock()
 
 	if vs != nil {
@@ -385,6 +401,13 @@ func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
 	}
 }
 
+// SetAV1Display rechecks automatic codec selection after a monitor switch.
+func (s *Session) SetAV1Display(maxFPS, refresh int) {
+	if vs := s.active(); vs != nil {
+		vs.SetAV1Display(maxFPS, refresh)
+	}
+}
+
 func (s *Session) SetChroma444(on bool) {
 	if vs := s.active(); vs != nil {
 		vs.SetChroma444(on)
@@ -400,18 +423,6 @@ func (s *Session) SetRemoteCursor(on bool) {
 func (s *Session) RequestCodec(codec string) {
 	if vs := s.active(); vs != nil {
 		vs.RequestCodec(codec)
-	}
-}
-
-func (s *Session) VideoPresented() {
-	if vs := s.active(); vs != nil {
-		vs.VideoPresented()
-	}
-}
-
-func (s *Session) PreferH264() {
-	if vs := s.active(); vs != nil {
-		vs.PreferH264()
 	}
 }
 

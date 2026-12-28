@@ -72,3 +72,40 @@ func TestDecoderReadyRequiresCompleteHeaders(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkDecoderReadyDelta(b *testing.B) {
+	access := append([]byte{0, 0, 1, 0x41, 1}, bytes.Repeat([]byte{0x5a}, 256<<10)...)
+	b.ReportAllocs()
+	for b.Loop() {
+		if DecoderAccessUnitReady(access, false) {
+			b.Fatal("delta accepted")
+		}
+	}
+}
+
+func TestAnnexBFirstSlice(t *testing.T) {
+	for _, tc := range []struct {
+		hevc       bool
+		delta, key byte
+		headers    []byte
+	}{
+		{false, 0x41, 0x65, []byte{0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 1}},
+		{true, 0, 38, []byte{0, 0, 1, 64, 1, 0, 0, 1, 66, 1, 0, 0, 1, 68, 1}},
+	} {
+		standalone := []byte{0, 0, 1, tc.key, 1}
+		full := bytes.Join([][]byte{tc.headers, standalone}, nil)
+		if k, h := AnnexBFrameKind(tc.headers, tc.hevc); k || !h {
+			t.Fatal("parameter sets lost")
+		}
+		if k, h := AnnexBFrameKind(standalone, tc.hevc); !k || h || DecoderAccessUnitReady(standalone, tc.hevc) {
+			t.Fatal("bare keyframe classification")
+		}
+		if k, h := AnnexBFrameKind(full, tc.hevc); !k || h || !DecoderAccessUnitReady(full, tc.hevc) {
+			t.Fatal("independent keyframe rejected")
+		}
+		invalid := append([]byte{0, 0, 0, 1, tc.delta, 1}, full...)
+		if k, h := AnnexBFrameKind(invalid, tc.hevc); k || h || DecoderAccessUnitReady(invalid, tc.hevc) {
+			t.Fatal("late IDR classified an earlier delta as safe")
+		}
+	}
+}

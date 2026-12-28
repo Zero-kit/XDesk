@@ -31,6 +31,7 @@ type gpuProfile struct {
 	fps, kbps int
 	hevc      bool
 	hdr10     bool
+	encoder   string
 }
 type gpuPool struct {
 	mu     sync.Mutex
@@ -67,13 +68,26 @@ type nativeRun func(context.Context, SampleWriter, int, int) error
 func (g *gpuGroup) PreferHEVC() bool      { return g.key.hevc }
 func (g *gpuGroup) SetActiveCodec(v bool) { g.hevc.Store(v) }
 
+const (
+	gpuRefreshInterval = 300 * time.Millisecond
+	gpuRefreshRetry    = 2 * time.Second
+)
+
 func (g *gpuGroup) requestLocked() {
-	if time.Since(g.lastRequest) < 300*time.Millisecond {
+	now := time.Now()
+	if now.Sub(g.lastRequest) < gpuRefreshInterval {
 		return
 	}
 	select {
 	case g.refresh <- struct{}{}:
-		g.lastRequest = time.Now()
+		g.lastRequest = now
+		// One accepted request covers everyone currently waiting. A gap
+		// during the throttle window remains eligible on the next sample.
+		for sub := range g.members {
+			if sub.waiting {
+				sub.retryAt = now.Add(gpuRefreshRetry)
+			}
+		}
 	default:
 	}
 }
@@ -134,18 +148,28 @@ func (g *gpuGroup) retune(kbps int) bool {
 	return true
 }
 
+// A deferred surface resize owns the requested profile even on a driver
+// that rejected the hot rate. Otherwise the old key could swallow a return
+// to the original rate, or allow another peer to join the wrong group.
+func (s captureState) poolBitrate() int {
+	if s.TargetKbps > 0 {
+		return s.TargetKbps
+	}
+	return s.Bitrate
+}
+
 func (g *gpuGroup) announce(state captureState) {
 	g.pool.mu.Lock()
 	defer g.pool.mu.Unlock()
 	if len(g.members) == 0 {
 		return
 	}
-	if state.FPS > 0 && state.Bitrate > 0 && state.Bitrate != g.key.kbps {
+	if rate := state.poolBitrate(); state.FPS > 0 && rate > 0 && rate != g.key.kbps {
 		if len(g.bitrate) > 0 {
 			// A newer target is queued behind this acknowledgement.
 			return
 		}
-		g.reindexLocked(state.Bitrate)
+		g.reindexLocked(rate)
 	}
 	g.state = state
 	for sub := range g.members {
@@ -169,7 +193,7 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 	defer g.pool.mu.Unlock()
 	fresh := g.meter.fresh.Swap(0)
 	hevc := g.hevc.Load()
-	checked, ready := false, false
+	checked, ready, needRefresh := false, false, false
 	for sub := range g.members {
 		sub.meter.supported.Store(true)
 		sub.meter.fresh.Add(fresh)
@@ -182,10 +206,7 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 				// A clean IDR can supersede a full queue immediately.
 				discardGPUBacklog(sub.frames)
 			} else if sub.waiting {
-				if time.Now().After(sub.retryAt) {
-					g.requestLocked()
-					sub.retryAt = time.Now().Add(2 * time.Second)
-				}
+				needRefresh = needRefresh || !time.Now().Before(sub.retryAt)
 				continue
 			}
 		}
@@ -194,9 +215,13 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 			sub.waiting = false
 		default:
 			sub.waiting = true
+			sub.retryAt = time.Time{}
 			sub.meter.recordOverflow()
-			g.requestLocked()
+			needRefresh = true
 		}
+	}
+	if needRefresh {
+		g.requestLocked()
 	}
 	return nil
 }
@@ -208,15 +233,18 @@ func (p *gpuPool) join(key gpuProfile, sub *gpuSubscriber, run nativeRun) *gpuGr
 		p.groups = make(map[gpuProfile]*gpuGroup)
 	}
 	g := p.groups[key]
+	sub.waiting = true
 	if g == nil {
+		// A new encoder always starts with a keyframe.
+		sub.retryAt = time.Now().Add(gpuRefreshRetry)
 		ctx, cancel := context.WithCancel(context.Background())
 		g = &gpuGroup{
 			pool: p, key: key, cancel: cancel, done: make(chan struct{}),
 			refresh: make(chan struct{}, 1), bitrate: make(chan int, 1),
-			members: make(map[*gpuSubscriber]bool),
+			members: map[*gpuSubscriber]bool{sub: true},
 		}
 		p.groups[key] = g
-		ctx = context.WithValue(ctx, captureControlKey{}, captureControl{display: key.display, hdr10: key.hdr10, refresh: g.refresh, bitrate: g.bitrate, ceiling: g.ceiling})
+		ctx = context.WithValue(ctx, captureControlKey{}, captureControl{display: key.display, encoder: key.encoder, hdr10: key.hdr10, refresh: g.refresh, bitrate: g.bitrate, ceiling: g.ceiling})
 		ctx = context.WithValue(ctx, captureCounterKey{}, &g.meter)
 		ctx = context.WithValue(ctx, captureCallbackKey{}, g.announce)
 		go func() {
@@ -230,15 +258,14 @@ func (p *gpuPool) join(key gpuProfile, sub *gpuSubscriber, run nativeRun) *gpuGr
 			p.mu.Unlock()
 		}()
 	} else {
-		if g.state.FPS > 0 && g.state.Bitrate == g.key.kbps {
+		if g.state.FPS > 0 && g.state.poolBitrate() == g.key.kbps {
 			sub.states <- g.state
 		}
+		sub.retryAt = time.Time{}
+		g.members[sub] = true
 		g.requestLocked()
-		log.Printf("[capture] shared MFT display=%d subscribers=%d", key.display, len(g.members)+1)
+		log.Printf("[capture] shared MFT display=%d subscribers=%d", key.display, len(g.members))
 	}
-	sub.waiting = true
-	sub.retryAt = time.Now().Add(2 * time.Second)
-	g.members[sub] = true
 	return g
 }
 func (g *gpuGroup) leave(sub *gpuSubscriber) {
@@ -263,7 +290,7 @@ func (g *gpuGroup) leave(sub *gpuSubscriber) {
 func (p *gpuPool) stream(ctx context.Context, w SampleWriter, fps, kbps int, run nativeRun) error {
 	codec, _ := w.(CodecAwareSampleWriter)
 	ctl := controls(ctx)
-	key := gpuProfile{ctl.display, fps, kbps, codec != nil && codec.PreferHEVC(), ctl.hdr10}
+	key := gpuProfile{display: ctl.display, fps: fps, kbps: kbps, hevc: codec != nil && codec.PreferHEVC(), hdr10: ctl.hdr10, encoder: ctl.encoder}
 	meter := captureMeter(ctx)
 	defer meter.supported.Store(false)
 	for ctx.Err() == nil {

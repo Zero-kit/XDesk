@@ -116,6 +116,48 @@ func TestRelaySaturationRetiresOnlyTheBlockedRoute(t *testing.T) {
 	}
 }
 
+func TestRelayBlockedHoverOnlySupersedesConsecutivePositions(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	conn := stallRelay(t, s)
+	send := func(seq uint32) {
+		raw := stream.EncodeMouseAbs(.4, .7, seq)
+		s.sendInputBinary(raw[:])
+		clear(raw[:])
+	}
+	send(1)
+	awaitRelaySignal(t, conn.started)
+	for seq := uint32(2); seq <= 1000; seq++ {
+		send(seq)
+	}
+	s.SendMouseWheel(120)
+	send(1001)
+	send(1002)
+	s.SendKey(0x41, true)
+	send(1003)
+	s.SendKey(0x41, false)
+	close(conn.resume)
+	s.relayWS.stop()
+	awaitRelaySignal(t, s.relayWS.done)
+	if len(conn.packets) != 7 || s.inputSent.Load() != 7 || s.relayWS.bytes.Load() != 0 {
+		t.Fatalf("stale hover queue or dropped input: got %d writes", len(conn.packets))
+	}
+	for i, seq := range map[int]uint32{0: 1, 1: 1000, 3: 1002, 5: 1003} {
+		packet := conn.packets[i]
+		if packet[0] != 4 || [stream.MouseAbsSize]byte(packet[1:]) != stream.EncodeMouseAbs(.4, .7, seq) {
+			t.Fatalf("position crossed control barrier or mutated during write: %x", packet)
+		}
+	}
+	if packet := conn.packets[2]; packet[0] != 4 || [5]byte(packet[1:]) != stream.EncodeMouseWheel(0, 120) {
+		t.Fatalf("wheel lost: %x", packet)
+	}
+	for _, i := range []int{4, 6} {
+		var key keyboardPacket
+		if json.Unmarshal(conn.packets[i][1:], &key) != nil || key.VK != 0x41 || key.Down != (i == 4) {
+			t.Fatalf("lost key edge: %s", conn.packets[i])
+		}
+	}
+}
+
 func TestCloseReleasesHeldInputOnActiveRoute(t *testing.T) {
 	for _, route := range []string{"original", "promoted"} {
 		t.Run(route, func(t *testing.T) {

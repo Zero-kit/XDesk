@@ -37,9 +37,10 @@ setlocal DisableDelayedExpansion\r\n\
 chcp 65001 >nul\r\n\
 echo [%date% %time%] update started >> \"%XDESK_UPDATE_LOG%\"\r\n\
 ping -n 3 127.0.0.1 >nul\r\n\
-set \"SVC_WAS_RUNNING=0\"\r\n\
 powershell -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create($env:XDESK_UPDATE_PREPARE))\" >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-if \"%ERRORLEVEL%\"==\"10\" set \"SVC_WAS_RUNNING=1\"\r\n\
+set \"PREP_RC=%ERRORLEVEL%\"\r\n\
+echo [%date% %time%] preparation exit code=%PREP_RC% >> \"%XDESK_UPDATE_LOG%\"\r\n\
+if not \"%PREP_RC%\"==\"0\" if not \"%PREP_RC%\"==\"10\" goto relaunch\r\n\
 ping -n 2 127.0.0.1 >nul\r\n\
 {install_line}\r\n\
 set \"INSTALL_RC=%ERRORLEVEL%\"\r\n\
@@ -47,9 +48,10 @@ echo [%date% %time%] installer exit code=%INSTALL_RC% >> \"%XDESK_UPDATE_LOG%\"\
 if \"%INSTALL_RC%\"==\"0\" (\r\n\
   del /f /q \"%XDESK_UPDATE_INSTALLER%\" >nul 2>&1\r\n\
 )\r\n\
-if \"%SVC_WAS_RUNNING%\"==\"1\" (\r\n\
-  sc start XDeskHostService >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-)\r\n\
+if not \"%PREP_RC%\"==\"10\" goto relaunch\r\n\
+powershell -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create($env:XDESK_UPDATE_PREPARE)) -Restore\" >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
+echo [%date% %time%] service restore exit code=%ERRORLEVEL% >> \"%XDESK_UPDATE_LOG%\"\r\n\
+:relaunch\r\n\
 start \"\" \"%XDESK_UPDATE_EXE%\"\r\n\
 del /f /q \"%~f0\" >nul 2>&1\r\n"
     );

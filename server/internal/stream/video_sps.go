@@ -1,18 +1,21 @@
-package hostagent
+package stream
 
-import "xdesk/server/internal/stream"
+const (
+	codecHEVC = "hevc"
+	codecH264 = "h264"
+)
 
-// Validate the encoder's actual output once on startup. MFT drivers may
+// HDR10SPS checks a HEVC access unit for Main10 PQ BT.2020. MFT drivers may
 // accept Main10 attributes but encode 8-bit pictures or omit the VUI.
-func hdr10SPS(frame []byte) bool {
+func HDR10SPS(frame []byte) bool {
 	var rbsp [4096]byte
 	r := spsReader{data: spsRBSP(frame, codecHEVC, rbsp[:])}
 	return r.main10PQ()
 }
 
-// Read the encoded chroma_format_idc instead of inferring support from a
+// Chroma444SPS checks the encoded chroma_format_idc instead of inferring support from a
 // requested FFmpeg profile or a successful VideoToolbox property setter.
-func chroma444SPS(frame []byte, codec string) bool {
+func Chroma444SPS(frame []byte, codec string) bool {
 	var rbsp [4096]byte
 	r := spsReader{data: spsRBSP(frame, codec, rbsp[:])}
 	switch codec {
@@ -35,7 +38,7 @@ func chroma444SPS(frame []byte, codec string) bool {
 }
 
 func spsRBSP(frame []byte, codec string, dst []byte) []byte {
-	for nalu := range stream.AnnexBNALUs(frame) {
+	for nalu := range AnnexBNALUs(frame) {
 		switch codec {
 		case codecHEVC:
 			if len(nalu) < 3 || nalu[0]>>1&63 != 33 {

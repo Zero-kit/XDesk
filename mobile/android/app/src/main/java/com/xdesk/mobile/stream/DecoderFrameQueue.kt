@@ -1,7 +1,9 @@
 package com.xdesk.mobile.stream
 
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 internal enum class FrameKind { DELTA, CONFIG, KEY }
 
@@ -10,6 +12,8 @@ internal class EncodedFrame(
     val mime: String,
     av1Key: Boolean = false,
     val hdr10: Boolean = false,
+    val routeId: Long = 0L,
+    val receivedUs: Long = System.nanoTime() / 1000L,
 ) {
     val kind = when (mime) {
         AV1_MIME -> if (av1Key) FrameKind.KEY else FrameKind.DELTA
@@ -41,55 +45,108 @@ internal class EncodedFrame(
     }
 }
 
+// MediaCodec echoes the queue-entry timestamp. Exclude time in the network
+// and ignore vendor timestamps outside the local decoder's recovery window.
+// The shared viewer requires sustained lateness across multiple intervals.
+internal fun lateAv1Output(frameUs: Long, nowUs: Long): Boolean =
+    frameUs > 0 && nowUs - frameUs in 65_000L..2_500_000L
+
 /** Keep the decodable prefix in FIFO order. A missing reference invalidates all following deltas. */
 internal class DecoderFrameQueue {
     // Keep the three-frame budget, plus room for an IDR following separate VPS/SPS/PPS.
-    private val frames = ArrayBlockingQueue<EncodedFrame>(4)
+    private val frames = ArrayDeque<EncodedFrame>(4)
+    private val lock = ReentrantLock()
+    private val wake = lock.newCondition()
+    @Volatile var routeId = 0L
+        private set
     private var waitingForKey = false
     private var lastRequestMs = -1000L
+    private var dropped = 0L
 
-    @Synchronized
-    fun offer(frame: EncodedFrame) {
-        if (waitingForKey && frame.kind == FrameKind.DELTA) return
+    fun offer(frame: EncodedFrame) = lock.withLock {
+        if (frame.routeId < routeId) return
+        // A route starting on a delta has no picture to enqueue. Wake the
+        // worker to request an IDR even when it was asleep on an idle desktop.
+        val newRoute = frame.routeId != routeId
+        if (newRoute) {
+            // Never retain stale parameter sets, even for a switch between
+            // two H.264 routes or a 4:4:4 -> 4:2:0 fallback within one route.
+            routeId = frame.routeId
+            frames.clear()
+            dropped = 0L
+            lastRequestMs = -1000L
+            waitingForKey = frame.kind == FrameKind.DELTA
+            if (waitingForKey) wake.signal()
+        }
+        if (waitingForKey && frame.kind == FrameKind.DELTA) {
+            dropped++
+            return
+        }
         if (frames.size >= 3) {
             when (frame.kind) {
                 FrameKind.KEY, FrameKind.CONFIG -> {
-                    frames.removeIf { it.kind != FrameKind.CONFIG || it.mime != frame.mime }
-                    if (!frames.offer(frame)) {
+                    frames.removeIf {
+                        if (it.kind != FrameKind.CONFIG) dropped++
+                        it.kind != FrameKind.CONFIG || it.mime != frame.mime
+                    }
+                    if (frames.size >= 4) {
                         frames.clear()
+                        if (frame.kind != FrameKind.CONFIG) dropped++
                         waitingForKey = true
                     } else {
+                        frames.addLast(frame)
                         waitingForKey = frame.kind == FrameKind.CONFIG
                     }
                 }
-                FrameKind.DELTA -> waitingForKey = true
+                FrameKind.DELTA -> {
+                    dropped++
+                    waitingForKey = true
+                }
             }
         } else {
-            frames.offer(frame)
+            frames.addLast(frame)
             if (frame.kind == FrameKind.KEY) waitingForKey = false
         }
+        wake.signal()
     }
 
     // An input timeout inside MediaCodec also breaks the chain. A later key
     // already in the queue and its dependants remain usable.
-    @Synchronized
-    fun inputDropped() {
-        while (frames.peek()?.kind == FrameKind.DELTA) frames.poll()
+    fun inputDropped(owner: Long = routeId, picture: Boolean = true) = lock.withLock {
+        if (owner != routeId) return
+        if (picture) dropped++
+        while (frames.peek()?.kind == FrameKind.DELTA) {
+            frames.poll()
+            dropped++
+        }
         waitingForKey = waitingForKey || frames.none { it.kind == FrameKind.KEY }
     }
 
+    fun takeDropped(owner: Long): Long = lock.withLock {
+        if (owner != routeId) return 0
+        return dropped.also { dropped = 0 }
+    }
+
     // Request on the decoder thread, never from a gomobile network callback.
-    @Synchronized
-    fun needsKeyframe(nowMs: Long): Boolean {
+    fun needsKeyframe(nowMs: Long): Boolean = lock.withLock {
         if (!waitingForKey || nowMs - lastRequestMs < 1000L) return false
         lastRequestMs = nowMs
         return true
     }
 
-    val hasInput: Boolean get() = frames.isNotEmpty()
+    val hasInput: Boolean get() = lock.withLock { frames.isNotEmpty() }
 
-    fun poll(timeoutMs: Long): EncodedFrame? = frames.poll(timeoutMs, TimeUnit.MILLISECONDS)
-    fun clear() = frames.clear()
+    fun poll(timeoutMs: Long): EncodedFrame? = lock.withLock {
+        if (frames.isEmpty() && timeoutMs > 0 && !(waitingForKey && lastRequestMs < 0L)) {
+            // The worker must retry lost IDR requests, but need not poll a
+            // healthy static stream. Interrupting this wait releases the worker.
+            val timeout = if (waitingForKey) minOf(timeoutMs, 1000L) else timeoutMs
+            if (timeout == Long.MAX_VALUE) wake.await() else wake.await(timeout, TimeUnit.MILLISECONDS)
+        }
+        frames.pollFirst()
+    }
+
+    fun clear() = lock.withLock { frames.clear() }
 }
 
 // Wait on the decoder, not the *next* network frame. In the common case
@@ -115,9 +172,14 @@ internal class DecoderOutputWindow {
 
     fun stalled(nowMs: Long) = latestPtsUs >= 0 && nowMs - pendingSince >= 2500L
 
-    // An idle desktop sleeps on the blocking input queue. Incoming frames
-    // wake it immediately. Keep checking delayed codec output after startup.
-    fun queueWaitMs() = if (latestPtsUs >= 0) 25L else 250L
+    // Some devices return a picture just after the 12 ms dequeue budget.
+    // Keep checking briefly so the final frame won't sit for another 25 ms.
+    // Back off for stalled codecs and sleep indefinitely on an idle desktop.
+    fun queueWaitMs(nowMs: Long): Long = when {
+        latestPtsUs < 0 -> Long.MAX_VALUE
+        nowMs < deadlineMs + 32L -> 2L
+        else -> 25L
+    }
 
     fun clear() { latestPtsUs = -1L }
 }

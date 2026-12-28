@@ -6,6 +6,12 @@ import android.os.Vibrator
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import kotlin.math.abs
+
+// Filter the neutral range advertised by this stick only. A controller with
+// no flat range keeps full precision. Avoid emitting idle jitter over the link.
+internal fun centeredStick(value: Float, flat: Float): Float =
+    if (flat > 0f && flat < 1f && abs(value) <= flat) 0f else value
 
 /**
  * Translates Android Bluetooth/USB gamepad events into XDesk's XUSB-compatible
@@ -50,6 +56,11 @@ class GamepadController(
         val rt = if (has(MotionEvent.AXIS_RTRIGGER)) MotionEvent.AXIS_RTRIGGER else MotionEvent.AXIS_GAS
         val analogLeft = has(lt)
         val analogRight = has(rt)
+        private fun flat(axis: Int) = device?.getMotionRange(axis, InputDevice.SOURCE_JOYSTICK)?.flat ?: 0f
+        val flatX = flat(MotionEvent.AXIS_X)
+        val flatY = flat(MotionEvent.AXIS_Y)
+        val flatRx = flat(rx)
+        val flatRy = flat(ry)
     }
 
     private inline fun pad(id: Int, device: () -> InputDevice?): Pad? {
@@ -106,8 +117,10 @@ class GamepadController(
         if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.action != MotionEvent.ACTION_MOVE) return false
         val pad = pad(event.deviceId) { event.device } ?: return false
         pad.state.axes(
-            event.getAxisValue(MotionEvent.AXIS_X), event.getAxisValue(MotionEvent.AXIS_Y),
-            event.getAxisValue(pad.rx), event.getAxisValue(pad.ry),
+            centeredStick(event.getAxisValue(MotionEvent.AXIS_X), pad.flatX),
+            centeredStick(event.getAxisValue(MotionEvent.AXIS_Y), pad.flatY),
+            centeredStick(event.getAxisValue(pad.rx), pad.flatRx),
+            centeredStick(event.getAxisValue(pad.ry), pad.flatRy),
             event.getAxisValue(pad.lt), event.getAxisValue(pad.rt),
             event.getAxisValue(MotionEvent.AXIS_HAT_X), event.getAxisValue(MotionEvent.AXIS_HAT_Y),
         )

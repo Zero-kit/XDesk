@@ -6,6 +6,7 @@
 bin/
 client/
 data/
+xdesk-backup.*/
 design/
 dist-server/
 docs/
@@ -48,3 +49,4 @@ server/xdesk-gpu-check.exe
 # Local web listener certificate chain and private key
 /tls/
 **/*.tls/
+/docker-compose.override.yml

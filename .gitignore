@@ -1,5 +1,6 @@
 # Local runtime data & compiled binaries
 /data/
+/xdesk-backup.*/
 *.db
 *.db.bak
 *.db-wal
@@ -70,3 +71,4 @@ mobile/android/app/libs/
 # Local web listener certificate chain and private key
 /tls/
 *.tls/
+/docker-compose.override.yml

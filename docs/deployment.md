@@ -8,11 +8,13 @@
 
 ## Docker Compose 部署
 
+**先备齐同一版本的服务端和客户端。** 公开版本可在[同一条发布记录](https://github.com/Zero-kit/XDesk/releases)核对安装包，镜像标签使用相应版本号（去掉开头的 `v`）。开发构建如未发布，请由管理员从同一工作树[构建桌面端](development.md#桌面安装包)，按下方步骤[在本服务提供安装包](#提供同版桌面安装包)。当前源码不接受 v0.6.3 或 v0.6.4-dev.2 标签的 Host。旧主机会收到 HTTP 426，需更换配套客户端并完成本机授权。
+
 在仓库根目录启动服务。默认从源码构建，数据库保存在宿主机的 `./data` 目录。Linux 首次部署前请确保该目录对容器用户 UID 10001 可写。
 
 服务进程以 UID 10001 运行。`/app/xdesk-server` 由 root 拥有，权限为 `0555`。`/app/data` 供运行用户写入数据库和自动签发的 TLS 文件。
 
-如果其他设备从局域网接入，先在 Compose 文件中启用 `XDESK_PUBLIC_HOST`，填实际使用的宿主机局域网 IP 或域名。
+如果其他设备从局域网接入，在项目的 `.env` 中设置 `XDESK_PUBLIC_HOST=192.168.1.20`，示例地址换成实际的宿主机 IP 或域名。只需保留一行，重建容器时仍需使用相同配置。
 
 ```bash
 # 仅首次在 Linux 新建目录时执行
@@ -28,33 +30,161 @@ docker compose up -d --build
 
 桌面端首次检测到默认地址不可达时会展开地址栏，之后也可以从登录页编辑地址。Android 可在登录页编辑地址。输入管理员提供的服务端地址并点击「测试并保存」。省略协议时使用 HTTPS。连接成功后显示响应时间，检测失败时保留当前服务器和地址草稿。Android 访问局域网时可在此授权。
 
-使用预构建镜像时，在 [docker-compose.yml](../docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:latest` 并移除 `build` 段，执行 `docker compose pull && docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`。
+使用预构建镜像时，在 [docker-compose.yml](../docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:VERSION`，将 `VERSION` 替换为实际客户端版本号（去掉开头的 `v`），移除 `build` 段，执行 `docker compose pull xdesk-server && docker compose up -d --no-build xdesk-server`。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 测试环境可用 `ghcr.io/zero-kit/xdesk-server:dev` 跟踪最新预览版，或使用 `:0.6.2-dev.1` 这样的固定标签部署指定预览版。
 
 ---
 
+## 提供同版桌面安装包
+
+安装引导有两种来源。分享前先检查，接收方打开 `https://服务器地址/#install` 时再次检查。界面会列出可下载的系统和可识别的架构。请确认包含目标电脑的平台，尤其要区分 Apple Silicon 和 Intel。当前没有文件、版本不一致或检查失败时，分享页不会提供二维码和复制按钮。
+
+- **官方发行版**。不设置 `XDESK_INSTALLERS_DIR` 时，只在用户打开安装引导后查询本服务对应渠道的官方清单。必须是同一版本、上传完成、摘要和文件大小有效的桌面包。服务端以 HEAD 检查官方地址及文件大小，结果缓存 30 秒。接收方浏览器仍需能访问 GitHub 下载地址。服务器能访问不代表另一台电脑也能访问。
+- **管理员托管**。设置目录后只使用本地安装包。适合私有网络或未发布版本。无需给普通用户提供编译工具。没有匹配文件时不会改用其他版本或连接外部清单。
+
+### 使用本机构建或可信发行包
+
+1. 只使用来源和版本已核对的文件。将对应版本的安装包及校验清单放在专用目录下。目录名为版本号，去掉开头的 v。文件名以 `XDesk_版本号_` 开头，保留架构名及原后缀。支持 `-setup.exe`、`.msi`、`.dmg`、`.AppImage`、`.deb`、`.rpm`。RPM 也接受 `XDesk-版本号-数字发行号.架构.rpm`。官方清单和本地目录使用同一套版本检查。不得重命名其他版本来充当匹配包。
+2. 优先使用经核对的 `SHA256SUMS-windows.txt`、`SHA256SUMS-macos.txt` 或 `SHA256SUMS-linux.txt`。自己构建的包可在构建机上生成 `SHA256SUMS`，每行用两个空格分隔 SHA-256 与文件名。下面以本轮 Apple Silicon 测试包为例，在**仅含该文件的临时目录**执行。交付目录如果已附清单，只需核对，无需重新生成。
+
+```bash
+shasum -a 256 XDesk_0.6.4-dev.3_aarch64.dmg > SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+```
+
+3. 仓库 Compose 部署将上述文件放到宿主机 `./data/installers/0.6.4-dev.3/`，让容器用户 UID 10001 有读取权限。在同一项目的 `.env` 中单独一行写入 `XDESK_INSTALLERS_DIR=/app/data/installers`。新安装按所选模式启动。已安装的服务需保留现有镜像和叠加配置，加入环境变量后重建容器。独立程序将环境变量指向本机的 `installers` 绝对目录，然后重启服务。
+4. 服务启动时按清单逐项核对 SHA-256。查看日志 `[installers]` 行确认可用数量，或在浏览器中打开 `/api/installers` 查看版本、来源、文件名、字节数和摘要。使用目标电脑打开安装页并核对实际下载。文件增删或替换后需重启以重新载入清单。删除或替换的原文件不再由旧清单提供。
+
+**公开范围**　列出的安装包及其元数据可被任何能访问该服务的人匿名下载。不要放私密文件或把此目录作为用户上传目录。请将发布目录设为仅管理员可写，服务只需读权限。摘要用来核对内容，发布者身份仍需通过受信渠道和平台签名核实。本入口只用于首次安装，自动更新继续使用原有的签名校验。
+
+## 选择网络模式
+
+| 模式 | 适用场景 | 行为 |
+| --- | --- | --- |
+| 极简（仓库默认） | 只能访问一个 TCP 端口 | 保留局域网直连和 WebSocket 中继，关闭容器内置 TURN。默认 TCP 8080，无需发布 UDP。 |
+| 标准 | 家庭网络或 NAS，需要自动选路和 UDP 中继 | 叠加 `docker-compose.standard.yml`，开启内置 STUN/TURN。默认再映射 UDP 8080、49152–49252。首次从可访问的非回环地址创建管理员时，服务可根据入口记录主机地址。 |
+| 高级 | 自定义 TURN、TLS 或反向代理 | 根据实际网络在前两种配置上调整。详见下方[端口说明](#端口说明)和[反向代理](#反向代理与单端口穿透)。 |
+
+新装选择标准模式时，在准备好数据目录后执行以下命令。
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.standard.yml up -d --build
+```
+
+客户端可自动选择路径。禁止 UDP 的网络仍可使用 TCP 中继。标准模式的 TURN 默认禁止向私网和 CGNAT 中继。容器的设置不改变独立二进制默认值。原来依赖内置 TURN 的部署切勿直接用新的极简配置替换旧文件，请保留原文件或一起加载标准模式。手工固定端口、外部 TURN 或 TLS 时需复核相应的配置和证书。
+
 ## 升级与数据备份
 
 信令和媒体封装仅使用当前格式。升级时请一并替换服务端、桌面主控与被控组件、Android 客户端，并刷新已打开的浏览器页面。
 
-升级会保留桌面端已保存的设置，服务端已禁用远程控制的设备保持禁用。桌面主机配置缺字段或包含未知字段时会关闭远控、文件、终端、端口转发和自启，需在客户端重新确认设置。
+服务器拒绝未声明同账号访问能力的旧主机上线。升级后，已设为「仅控制其他电脑」的设备继续关闭被控。已为当前服务器和账号确认用途的桌面主机沿用该选择。服务端已禁用远程控制的设备保持禁用。桌面主机配置缺少必填字段或包含未知字段时会关闭远控、文件、终端、端口转发和自启，需在客户端重新确认设置。
 
-**升级无人值守设备前请先安排本地恢复手段。** 新版直连和中继都要求[设备配对](user-guide.md#设备配对)，旧版的账号登录和 Host 设备凭据无法代替配对。请在维护窗口内打开被控端桌面客户端，按需修复或同步 Windows 服务，将密钥通过独立可信渠道导入每台控制端。命令行部署需另配 `XDESK_ENDPOINT_KEY`。离开现场前先重启被控端并验证重连。缺少密钥时服务不会退回旧协议。
+**升级无人值守设备前请先安排本地恢复手段。** 未授权[同账号连接](user-guide.md#同账号连接)的旧主机在本机重新确认用途前保持离线。请在维护窗口内登录桌面端并按提示授权，核对 Windows 服务同步状态。独立命令行 Host 需要在启动参数中显式添加 `--account-access`，详见[凭据与命令行部署](user-guide.md#被控端凭据与-windows-系统服务)。离开现场前先重启被控端并验证重连。
 
-服务端启动时统一准备 SQLite 数据库。空库会创建所有功能需要的结构，版本 5 的库会在一个事务中升级到版本 6，原有端口转发规则保留为 TCP。服务端在提交前核对当前结构，缺少必需的表、字段、索引或触发器时会打印具体名称并停止启动。失败的迁移会回滚，未识别的结构版本会被拒绝。可用 `sqlite3 -readonly data/xdesk.db 'PRAGMA user_version;'` 查看当前版本。
+### 升级前检查
 
-升级前建议先对 SQLite 数据库做一致性备份（避免直接拷贝运行中的 WAL 文件）：
+先查看[版本范围、分批清单与兼容周期](upgrade-compatibility.md)。本版迁移评估从 v0.6.4-dev.3 到预定的 v0.6.4，未发布版本不可据此上线。首批一台，随后按账号每批最多三台。每批需在实际重启后验证操作，再复核授权和版本。分批针对桌面客户端，单实例服务端仍需安排维护窗口。
+
+**还在远程出差，且没有第二条恢复路径时，先保持原服务运行。** 旧客户端无法自动获得新版本要求的本机授权。先为每台机下载配套客户端，确认有人能到场或已有其他可靠访问路径，再安排维护窗口。旧服务端不具备新接口时，新客户端可能需要等服务端升级后才能完成最终授权。
+
+1. 已具备预检界面的管理员可在「账号与安全 → 服务端配置 → 服务端升级」检查稳定版，或单独点击「检查所有账号的被控设备」。此操作不变更设备权限。报告按主机列出所属账号、名称、ID、系统、版本和风险。已关闭被控的设备单独计数。
+2. 没有预检界面的旧服务端可使用**目标版本的程序**在原服务仍运行时执行下方检查。建议先用 SQLite 在线备份生成独立快照。此命令支持结构 5–8，不启动新服务、不迁移数据库。不要把旧程序直接指向新版数据库。
 
 ```bash
-sqlite3 data/xdesk.db ".backup data/xdesk.db.bak"
-# 或先停止容器再备份整个 ./data 目录：
-docker compose stop && cp -a data data.bak && docker compose up -d
+umask 077
+review=$(mktemp -d)
+sqlite3 data/xdesk.db ".backup '$review/snapshot.db'"
+./xdesk-server --check-upgrade "$review/snapshot.db"
 ```
 
-SQLite 的 `.backup` 不包含自动生成的 TLS 文件。如需保留原有证书身份，请一并安全备份 `data/xdesk.db.tls/`，恢复时保持私钥仅服务端用户可读。
+返回码 0 表示没有需现场复核的主机，2 表示存在风险或待确认项，1 表示检查本身失败。快照包含账号数据，请妥善保管并在复核后移除。报告和快照都不应公开。命令行只读取数据库，无法判断主机是否仍在线。
 
-生产环境推荐使用固定版本标签。完成备份后修改镜像标签，再执行 `docker compose pull && docker compose up -d`。若回滚到 v0.6.3，先停服务，再用升级前的备份恢复版本 5 的数据库（用 SQLite 恢复或恢复完整备份目录），然后启动旧服务端并换回配套客户端。
+| 状态 | 维护前的动作 |
+| --- | --- |
+| `legacy` | 记录版本早于 v0.6.4-dev.3。v0.6.3 和 v0.6.4-dev.2 标签的旧 Host 将被拒绝。准备配套客户端和本机授权。 |
+| `unknown_version` | 缺少可判定的版本。核对实际客户端构建和授权。 |
+| `approval_required` | 没有可用的设备授权。需要本机登录并允许被控。 |
+| `offline` 或 `unverified` | 设备离线或只能看到快照。确认开机、服务自启、系统权限和本机授权，再实测重连。 |
+| `outside_window` | 目标不在检查程序的声明范围，或客户端版本高于目标。使用目标发行版复核，暂停当前升级。 |
+| `account_access_seen` | 当前在线连接已使用独立设备凭据和同账号接入协议。仍需核对目标版本的其他变更，现场确认重启后能否连接。 |
+
+现有检查只覆盖同账号授权迁移，不能预判今后发行版可能新增的协议要求。版本未知或缺少实时证据的设备都不会自动通过。版本信息来自最近一次上报，正式切换前应再次核对。
+
+### 核对构建和结构
+
+本分支的新构建执行 `./xdesk-server --version`，容器内执行 `docker compose exec xdesk-server /app/xdesk-server --version`。命令只读程序文件，不打开数据库。核对运行实例可看启动日志的构建行或 `GET /api/health` 的 `version`、`revision`、`build_sha256` 和 `schema_version`。后者为启动成功时的目标结构。旧构建缺字段时请记录二进制 SHA-256 或容器镜像摘要。请勿转发带初始化令牌的完整日志。
+
+当前分支目标为 **SQLite 结构 8**。可用 `sqlite3 -readonly data/xdesk.db 'PRAGMA user_version;'` 检查磁盘上的结构。当前开发版本已递进为 `0.6.4-dev.3`。先前工作区曾显示与预览标签相同的版本号，排障时仍需一起记录构建摘要、修订号和数据库结构。
+
+| 升级前 | 本次启动执行的迁移 |
+| --- | --- |
+| v0.6.3，结构 5 | 5 → 6，为原有转发规则补 TCP 协议并更新相关账号同步修订号，继续以下两步 |
+| v0.6.4-dev.2 标签，结构 6 | 6 → 7，新增双因素认证表，继续下一步 |
+| 结构 7 | 7 → 8，新增独立设备授权表和禁用远控时撤销授权的触发器 |
+| 空库或结构 8 | 空库直接创建结构 8，已有结构 8 校验后打开 |
+
+迁移和结构校验在同一事务中执行。缺少表、列、必要索引或触发器会回滚。服务端拒绝未知版本和无版本的非空库。旧程序拒绝结构 8 是预期保护，禁止手改 `user_version`。
+
+### 备份、升级与恢复
+
+以下工具适用于 Linux 上标准的 `docker-compose.yml`、服务名 `xdesk-server` 和 `./data:/app/data` 绑定挂载，可选标准网络叠加文件。需要 Python 3、Docker Compose v2（支持 `up --wait`），以及能保留文件权限和属主的执行身份。Linux 上目录通常属于 UID 10001，需由具有相应权限的管理员执行。确认现有配置与正在运行的容器相符，备好外部证书、环境变量及原有密钥，预留旧镜像、数据快照和恢复副本所需磁盘。不要在维护时切换 Compose 项目名或 Docker 上下文。
+
+在原部署目录操作。若缺少工具，从目标版本的源码包取出 [scripts/xdesk-maintenance.py](../scripts/xdesk-maintenance.py) 放到同名路径。目标标签必须是已发布、支持预检的版本。以管理员界面显示的稳定版为准。下面的 `v0.6.4` 仅作格式示例。
+
+| 来源 | `--source` | 如何匹配版本 |
+| --- | --- | --- |
+| Git 仓库 | `git` | 从 `origin` 获取指定标签，在临时工作树中构建，当前分支不变。 |
+| 源码包 | `archive` | 将目标源码解压到 `XDesk-0.6.4/`，工具先核对该目录的 `config/release.json`。 |
+| 官方镜像 | `image` | 拉取去掉 `v` 的明确镜像标签。 |
+
+**先检查，暂不停机。** 三种来源都会核对候选程序版本，在禁用网络的候选容器中只读检查包含已提交 WAL 的临时数据库副本。检查结果可能包含主机名和账号名。
+
+```bash
+target=v0.6.4
+python3 scripts/xdesk-maintenance.py check "$target" --source git
+```
+
+**确认维护窗口和受影响设备的恢复方式后再执行。** 工具保存正在运行的镜像、Compose 文件、`.env` 与 `tls/`，停服后复制完整数据目录并检查权限、完整性和外键。备份失败时尝试启动原容器。成功后打印备份目录及恢复命令，将已核对的镜像固定在工具管理的 `docker-compose.override.yml`，等待新版健康检查。`--prepared` 仅表示已安排恢复，不替代任何本机授权。
+
+```bash
+python3 scripts/xdesk-maintenance.py upgrade "$target" --source git --prepared
+```
+
+升级后核对 `/api/health` 的版本、数据库结构、证书、用户登录、设备授权、转发规则、真实画面与输入。保留备份和脚本打印的路径。原部署若显式用了多个 `-f`，以后重建必须继续加载固定镜像文件，避免重新构建旧源码。
+
+```bash
+# 仅适用于使用维护工具固定过镜像的标准模式
+docker compose -f docker-compose.yml -f docker-compose.standard.yml -f docker-compose.override.yml up -d --no-build --pull never xdesk-server
+```
+
+**回退会将业务状态恢复到备份时间。** 使用脚本实际打印的目录名替换示例，确认没有需要先导出的写入。工具先校验备份并加载原镜像，再停服并把当前数据和配置保存在备份目录下的 `restore.*/after-upgrade/` 中，不会合并后续写入。还需还原部署目录之外的配置和配套客户端，核对升级后撤销过的授权。
+
+```bash
+python3 scripts/xdesk-maintenance.py restore xdesk-backup.XXXXXXXX --confirm
+```
+
+**自定义部署或手工回退。** 命名卷、远程 Docker、非标准配置、现有自定义 override 和外部密钥管理需按部署实际处理。独立二进制或绑定目录可在停服后使用下方流程。先停止服务、保留旧程序或镜像及外部配置，再完整复制，不能在运行中只复制主库。
+
+```bash
+set -eu
+umask 077
+backup=$(mktemp -d ./xdesk-backup.XXXXXXXX)
+cp -a data "$backup/data"
+test "$(sqlite3 "$backup/data/xdesk.db" 'PRAGMA integrity_check;')" = ok
+printf 'Backup %s\n' "$backup"
+```
+
+保留上一步的 `backup`。需要手工恢复时，先停服，再执行下列命令，切回对应旧程序和配置后启动。
+
+```bash
+test -s "${backup:?}/data/xdesk.db"
+test ! -e "$backup/after-upgrade"
+mv data "$backup/after-upgrade"
+cp -a "$backup/data" data
+```
+
+[历史版本升级测试](../scripts/test-server-upgrade.py)从旧标签建立临时数据库，复验预检、迁移和回退。[维护脚本测试](../scripts/test-xdesk-maintenance.py)使用真实 SQLite 和模拟 Docker 命令。Linux CI 已配置容器复验。在一次性隔离 Linux 主机上以 root 身份执行 `python3 scripts/test-compose-lifecycle.py --run-isolated`，用当前源码构建两份独立标记的镜像验证容器切换、登录、证书和恢复。该项与历史版本迁移分别记录。
 
 ---
 
@@ -63,8 +193,8 @@ SQLite 的 `.backup` 不包含自动生成的 TLS 文件。如需保留原有证
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
 | `8080` | TCP | Web 控制端、REST API、WebSocket 信令与单端口中转（`/ws/relay`） |
-| `8080` | UDP | 内置 STUN / TURN 入口（与 HTTP 共用同端口） |
-| `49152-49252` | UDP | TURN 中继媒体转发端口段 |
+| `8080` | UDP | 标准模式的内置 STUN / TURN 入口 |
+| `49152-49252` | UDP | 标准模式的 TURN 中继媒体转发端口段 |
 
 ---
 
@@ -72,10 +202,10 @@ SQLite 的 `.backup` 不包含自动生成的 TLS 文件。如需保留原有证
 
 ### 自定义宿主机端口（例如改用 `18080`）
 
-在 [docker-compose.yml](../docker-compose.yml) 的 `environment` 下设置 `XDESK_PUBLIC_HOST` 为公网域名或 IP。使用以下命令将 HTTP 和 STUN/TURN 的宿主机端口同时映射到 `18080`。
+在 `.env` 设置 `XDESK_PUBLIC_HOST` 为公网域名或 IP。以下命令在标准模式中将 HTTP 和 STUN/TURN 的宿主机端口同时映射到 `18080`。
 
 ```bash
-XDESK_PORT=18080 docker compose up -d
+XDESK_PORT=18080 docker compose -f docker-compose.yml -f docker-compose.standard.yml up -d
 ```
 
 后续重建容器时继续传入 `XDESK_PORT`，也可将其写入同目录的 `.env` 文件。
@@ -169,7 +299,8 @@ mkdir -p bin
 | `XDESK_TURN_PORT` | 跟随 `XDESK_ADDR` | 内置 STUN / TURN 容器内监听 UDP 端口 |
 | `XDESK_TURN_PUBLIC_PORT` | 留空 | 对外下发的 STUN / TURN 端口覆盖（反代 / 端口映射场景使用） |
 | `XDESK_TURN_MIN_PORT` / `XDESK_TURN_MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
-| `XDESK_DISABLE_TURN` | `false` | 设为 `true` 可停用内置 STUN/TURN，仅下发显式配置的地址 |
+| `XDESK_INSTALLERS_DIR` | 空 | 可选的桌面安装包父目录。设置后仅提供[校验通过的同版文件](#提供同版桌面安装包)。 |
+| `XDESK_DISABLE_TURN` | 独立程序和标准模式为 `false`，极简 Compose 为 `true` | 设为 `true` 可停用内置 STUN/TURN，仅下发显式配置的地址 |
 | `XDESK_STUN_URL` / `XDESK_TURN_URL` | 留空 | 自定义 STUN 和 TURN 地址 |
 | `XDESK_TURN_TLS_CERT` / `XDESK_TURN_TLS_KEY` | 留空 | 同时设置证书链和私钥文件路径可开启内置 TURN over TLS |
 | `XDESK_TURN_TLS_HOST` | 跟随公网主机名 | 证书覆盖且客户端可访问的 TURN TLS 主机名 |
@@ -200,7 +331,7 @@ Android 17 及以上访问局域网服务或使用同网段直连时需授予本
 
 ## 双因素认证与升级
 
-本版把 SQLite 结构从 6 升级到 7。升级前按本文备份，回退旧服务端时恢复对应版本的备份。先更新所有登录客户端，再由用户在「会话与安全」管理双因素认证。验证器使用基于时间的 6 位验证码，每 30 秒更新。已使用的时间步不可重复验证，请保持设备时间同步。启用和关闭时会撤销其他登录会话，被控端也可能需要重新登录。
+双因素认证表在结构 7 引入。完整迁移顺序和恢复要求见[升级与数据备份](#升级与数据备份)。先更新所有登录客户端，再由用户在「会话与安全」管理双因素认证。验证器使用基于时间的 6 位验证码，每 30 秒更新。已使用的时间步不可重复验证，请保持设备时间同步。启用和关闭时会撤销其他登录会话，被控端也可能需要重新登录。
 
 验证器密钥经服务器密钥派生的密钥加密保存。请独立保管服务端密钥和 8 个一次性恢复码。若使用默认配置，签名密钥与密文同在数据库内，应严格限制备份访问。更换 `XDESK_JWT_SECRET` 会使原验证器密钥无法解密，轮换前先关闭双因素认证，轮换后重新绑定。若已更换，可用未使用的恢复码分别登录和关闭认证，再重新设置。命令行 Host 使用密码登录时通过 `XDESK_OTP` 提供当次验证码，无人值守启动应使用[独立设备凭据](user-guide.md#被控端凭据与-windows-系统服务)。
 
@@ -208,6 +339,6 @@ Android 17 及以上访问局域网服务或使用同网段直连时需授予本
 
 ## 被控端本机确认
 
-交互式桌面运行 `xdesk-host -confirm-connections` 或设置 `XDESK_CONFIRM_CONNECTIONS=true`，可要求每次新建桌面、文件或终端连接前在本机确认。默认关闭。20 秒内未批准、已有弹窗、客户端取消或系统无法显示确认窗口时拒绝连接。Linux 需要 Zenity，macOS 使用系统对话框，Windows 需要可交互的 PowerShell 桌面。无人值守服务不应依赖交互弹窗。
+在交互式桌面上，为独立 Host 的启动参数追加 `--confirm-connections` 或设置 `XDESK_CONFIRM_CONNECTIONS=true`，可要求每次新建桌面、文件或终端连接前在本机确认。默认关闭。20 秒内未批准、已有弹窗、客户端取消或系统无法显示确认窗口时拒绝连接。Linux 需要 Zenity，macOS 使用系统对话框，Windows 需要可交互的 PowerShell 桌面。无人值守服务不应依赖交互弹窗。
 
 开启此模式时停用独立预览、端口转发、远程电源命令和后台直连升级；保留已批准的连接。部分控制端可能在提示到期前已超时。此选项不控制唤醒包或设备更新任务。

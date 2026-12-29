@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"xdesk/server/internal/hostagent/capturepipe"
 	"xdesk/server/internal/messages"
 )
 
@@ -370,7 +371,7 @@ func waylandGStreamerArgs(portal *waylandPortal, fps, bitrateKbps int) []string 
 		"!", "x264enc", "name=encoder", "tune=zerolatency", "speed-preset=ultrafast",
 		"bitrate=" + brStr, "key-int-max=" + strconv.Itoa(max(15, fps)), "bframes=0",
 		"!", "video/x-h264,stream-format=byte-stream,alignment=au",
-		"!", "multipartmux", "boundary=" + captureMultipartBoundary,
+		"!", "multipartmux", "boundary=" + capturepipe.MultipartBoundary,
 		"!", "fdsink", "fd=1", "sync=false",
 	}
 }
@@ -438,7 +439,7 @@ func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *wa
 				args = append([]string{"-q"}, args...)
 			}
 			obs := portal.observeCapture(child, track, fps, kbps)
-			return streamVideoProcess(child, gstPath, args, readMultipartPacket, obs, fps, mediaFD)
+			return streamVideoProcess(child, gstPath, args, capturepipe.ReadMultipart, obs, fps, mediaFD)
 		})
 	})
 }
@@ -455,5 +456,5 @@ func runWaylandWFRecorder(ctx context.Context, wfPath string, track SampleWriter
 		"-f", "/dev/stdout",
 	}
 	obs := observeCLICapture(ctx, track, "Wayland (wf-recorder)", fps, bitrateKbps, 0, codecH264)
-	return streamVideoProcess(ctx, wfPath, args, readAVIPacket, obs, fps)
+	return streamVideoProcess(ctx, wfPath, args, capturepipe.ReadAVI, obs, fps)
 }

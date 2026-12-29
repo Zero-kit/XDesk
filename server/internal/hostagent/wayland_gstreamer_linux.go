@@ -14,6 +14,7 @@ import (
 
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/unix"
+	"xdesk/server/internal/hostagent/capturepipe"
 )
 
 //go:embed wayland_gstreamer.py
@@ -202,7 +203,7 @@ func runLiveWaylandGStreamer(ctx context.Context, args []string, fd *os.File, po
 		cancel()
 	}()
 	command := append([]string{"-I", "-c", waylandGStreamerScript, strconv.Itoa(fps)}, args...)
-	err = streamVideoProcess(child, "python3", command, readMultipartPacket, w, fps, fd, remote)
+	err = streamVideoProcess(child, "python3", command, capturepipe.ReadMultipart, w, fps, fd, remote)
 	cancel()
 	conn.Close()
 	<-done

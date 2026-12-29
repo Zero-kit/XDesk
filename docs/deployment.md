@@ -164,7 +164,7 @@ mkdir -p bin
 | `XDESK_TURN_TLS_HOST` | 跟随公网主机名 | 证书覆盖且客户端可访问的 TURN TLS 主机名 |
 | `XDESK_TURN_TLS_ADDR` | `:443` | 独立 TURN TLS 监听地址。与 HTTPS 使用不同监听地址，或经 TCP 入口按域名分流。Docker 也需映射此 TCP 端口 |
 | `XDESK_TURN_USER` / `XDESK_TURN_PASS` | 留空 | 外部 TURN 服务的用户名和密码 |
-| `XDESK_TURN_DENY_PRIVATE` | `false` | 设为 `true` 时禁止 TURN 中继转发至私网/回环地址（公网 VPS 部署推荐开启防 SSRF） |
+| `XDESK_TURN_DENY_PRIVATE` | `false` | 独立二进制默认关闭，Compose 重建容器后默认开启。开启时禁止向私网及 CGNAT 目标中继。可信内网有需要时可在 `.env` 中设为 `false`。回环和链路本地地址始终禁用 |
 | `XDESK_TRUSTED_PROXIES` | `loopback` | 允许采信 `X-Forwarded-For/Host` 的反代来源（支持 `loopback` / `private` / `none` / `all` 或逗号分隔 IP/CIDR） |
 
 ---

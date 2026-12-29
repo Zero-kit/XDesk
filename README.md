@@ -63,6 +63,8 @@ The Linux host syncs up to 128 KiB of clipboard text per copy. For image formats
 | `8080` | UDP | Built-in STUN / TURN listener (shares port with HTTP) |
 | `49152-49252` | UDP | TURN relay media port range |
 
+Compose now blocks private and CGNAT destinations for the built-in TURN relay by default, including after container recreation. Only if a trusted LAN needs these destinations, set `XDESK_TURN_DENY_PRIVATE=false` in `.env` and run `docker compose up -d`. Standalone binary defaults are unchanged.
+
 For custom ports, reverse proxies (Nginx/Caddy), `frp` single-TCP tunneling, single-binary builds, environment variables, upgrades, and SQLite backups, see the **[Deployment Guide](docs/deployment.md)**.
 
 The container runs as UID 10001. Keep the mounted data directory writable by that user. The bundled server executable is owned by root and has mode `0555`.

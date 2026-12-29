@@ -63,6 +63,8 @@ Linux 被控端每次最多同步 128 KiB 的剪贴板文本。图片格式、Wi
 | `8080` | UDP | 内置 STUN / TURN 入口（与 HTTP 共用同端口） |
 | `49152-49252` | UDP | TURN 中继媒体转发端口段 |
 
+使用 Compose 新建或重建容器时，内置 TURN 默认禁止向私网及 CGNAT 目标转发。仅当可信局域网确需此类中继时，在 `.env` 设置 `XDESK_TURN_DENY_PRIVATE=false` 并执行 `docker compose up -d`。独立二进制默认值不变。
+
 自定义端口、Nginx/Caddy 反向代理、外部 TLS 证书、`frp` 单 TCP 穿透、单二进制部署、环境变量表以及升级备份步骤，请参阅 **[部署指南](docs/deployment.md)**。
 
 容器以 UID 10001 运行，挂载的数据目录需允许该用户写入。镜像中的服务端可执行文件由 root 拥有，权限为 `0555`。

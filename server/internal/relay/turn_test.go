@@ -91,7 +91,22 @@ func TestDynamicRelayGeneratorAllocatePacketConn(t *testing.T) {
 	}
 }
 
+func TestTURNPrivatePolicy(t *testing.T) {
+	for _, setting := range []string{"true", "false"} {
+		t.Setenv("XDESK_TURN_DENY_PRIVATE", setting)
+		for _, ip := range []string{"10.0.0.1", "172.16.5.1", "192.168.1.1", "fd00::1", "100.64.0.1", "100.127.255.254"} {
+			if allowTURNPeerIP(nil, net.ParseIP(ip)) != (setting == "false") {
+				t.Errorf("policy %s for %s", setting, ip)
+			}
+		}
+		if !allowTURNPeerIP(nil, net.ParseIP("203.0.113.10")) || allowTURNPeerIP(nil, net.ParseIP("::1")) || allowTURNPeerIP(nil, net.ParseIP("169.254.1.2")) {
+			t.Errorf("unexpected baseline for %s", setting)
+		}
+	}
+}
+
 func TestAllowTURNPeerIP(t *testing.T) {
+	t.Setenv("XDESK_TURN_DENY_PRIVATE", "")
 	blocked := []string{"0.0.0.0", "0.10.20.30", "127.0.0.1", "169.254.169.254", "198.18.0.1", "198.19.255.254", "::ffff:198.19.0.1", "::1", "fe80::1", "224.0.0.1"}
 	for _, s := range blocked {
 		if allowTURNPeerIP(nil, net.ParseIP(s)) {

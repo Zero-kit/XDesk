@@ -50,6 +50,14 @@ jobs:
           python3 scripts/test-package-macos-hid.py
           python3 scripts/test-upload-release-assets.py
 
+      - name: Check Compose TURN defaults and LAN override
+        run: |
+          for value in "" true false; do
+            actual=$(XDESK_TURN_DENY_PRIVATE="$value" docker compose config --format json |
+              jq -er '.services["xdesk-server"].environment.XDESK_TURN_DENY_PRIVATE')
+            test "$actual" = "${value:-true}"
+          done
+
       - name: Check Windows update service lifecycle
         shell: pwsh
         run: |

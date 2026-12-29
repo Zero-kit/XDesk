@@ -23,6 +23,8 @@ services:
       # 自签名和外部证书均可关闭明文入口。
       # - XDESK_HTTPS_ONLY=true
       - XDESK_JWT_SECRET=${XDESK_JWT_SECRET:-}
+      # 默认禁止 TURN 向私网和 CGNAT 目标转发。仅在可信内网确需此功能时设为 false。
+      - XDESK_TURN_DENY_PRIVATE=${XDESK_TURN_DENY_PRIVATE:-true}
       # 指定外部域名或 IP，可将它加入自动证书，并让内置 TURN 解析 Relay IP。
       # - XDESK_PUBLIC_HOST=desk.example.com
       # 仅在套用 Nginx HTTPS 443 反代、或容器外 UDP 映射端口与 HTTP 端口不同步时设置：

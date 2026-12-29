@@ -1,11 +1,11 @@
-//go:build linux && !android && cgo && xdesk_media
+//go:build linux && !android && cgo
 
 package hostagent
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../media/xdesk_media
-#cgo LDFLAGS: -lxdesk_media
-#include "xdesk_media.h"
+#cgo LDFLAGS: -ldl
+#include "media_loader_linux.h"
 
 // 24-bit TrueColor in little-endian 32-bit pixels, limited range BT.709.
 // The caller checks even dimensions, byte count and RGB masks.
@@ -32,14 +32,14 @@ import "C"
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
-	"time"
+	"path/filepath"
 	"unsafe"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func supportsBGRX(setup *xproto.SetupInfo, screen *xproto.ScreenInfo) bool {
@@ -66,7 +66,7 @@ func supportsBGRX(setup *xproto.SetupInfo, screen *xproto.ScreenInfo) bool {
 func tryMediaX11(ctx context.Context, track SampleWriter, fps, rate int) bool {
 	ctrl := controls(ctx)
 	if os.Getenv("XDESK_MEDIA_X11") != "1" || isLinuxWayland() || os.Getenv("DISPLAY") == "" ||
-		ctrl.av1 || ctrl.chroma444 || ctrl.hdr10 || ctrl.remoteCursor || fps < 1 || fps > 144 {
+		ctrl.chroma444 || ctrl.hdr10 || ctrl.remoteCursor || fps < 1 || fps > 144 {
 		return false
 	}
 	conn, err := xgb.NewConn()
@@ -82,82 +82,82 @@ func tryMediaX11(ctx context.Context, track SampleWriter, fps, rate int) bool {
 	}
 	rate = ctrl.openBitrate(rate)
 	cfg := C.XDeskEncConfig{width: C.int32_t(w), height: C.int32_t(h), fps: C.int32_t(fps), bitrate_kbps: C.int32_t(rate), gop_frames: C.int32_t(fps * 2), codec: C.XDESK_CODEC_H264, prefer_backend: C.XDESK_BACKEND_AUTO}
-	enc := C.xdesk_enc_open(&cfg)
+	codec := codecH264
+	if ctrl.av1 {
+		cfg.codec, codec = C.XDESK_CODEC_AV1, codecAV1
+	} else if cw, ok := track.(CodecAwareSampleWriter); ok && cw.PreferHEVC() {
+		cfg.codec, codec = C.XDESK_CODEC_HEVC, codecHEVC
+	}
+	path := os.Getenv("XDESK_MEDIA_LIBRARY")
+	if path == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return false
+		}
+		path = filepath.Join(filepath.Dir(exe), "libxdesk_media.so")
+	}
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	lib := C.CString(path)
+	defer C.free(unsafe.Pointer(lib))
+	enc := C.media_open(lib, &cfg)
+	// A relay can accept AVC when the preferred HEVC encoder is absent.
+	// Fixed WebRTC payloads must keep their negotiated codec.
+	if _, locked := track.(*rtcWriter); enc == nil && codec == codecHEVC && !locked {
+		cfg.codec, codec = C.XDESK_CODEC_H264, codecH264
+		enc = C.media_open(lib, &cfg)
+	}
 	if enc == nil {
 		return false
 	}
-	defer C.xdesk_enc_close(enc)
+	defer C.media_close(enc)
+	src := x11Media{conn: conn, root: screen.Root, w: w, h: h, frame: make([]byte, w*h*3/2), enc: enc}
+	if err := runMediaSession(ctx, track, &src, codec, fps, 0, &rate); err != nil {
+		log.Printf("[capture] X11 media fallback: %v", err)
+		return false
+	}
+	return true
+}
 
-	if cw, ok := track.(interface{ SetActiveCodecName(string) }); ok {
-		cw.SetActiveCodecName(codecH264)
+type x11Media struct {
+	conn  *xgb.Conn
+	root  xproto.Window
+	w, h  int
+	frame []byte
+	enc   *C.MediaLibrary
+}
+
+func (s *x11Media) pipeline() string {
+	var caps C.XDeskEncCaps
+	if C.media_caps(s.enc, &caps) != C.XDESK_OK {
+		return ""
 	}
-	var writer SampleWriter
-	frame := make([]byte, w*h*3/2)
+	return "X11 + xdesk_media (" + C.GoString(&caps.encoder.name[0]) + ")"
+}
+
+func (s *x11Media) retune(kbps int) bool {
+	return C.media_retune(s.enc, C.int(kbps)) == C.XDESK_OK
+}
+
+func (s *x11Media) encode(pts int64, force bool) ([]byte, error) {
+	raw, err := xproto.GetImage(s.conn, xproto.ImageFormatZPixmap, xproto.Drawable(s.root), 0, 0, uint16(s.w), uint16(s.h), 0xffffffff).Reply()
+	if err != nil || raw == nil || len(raw.Data) != s.w*s.h*4 {
+		return nil, fmt.Errorf("X11 GetImage failed: %v", err)
+	}
 	ptr := func(buf []byte) *C.uint8_t { return (*C.uint8_t)(unsafe.Pointer(&buf[0])) }
-	period := time.Second / time.Duration(fps)
-	ticker := time.NewTicker(period)
-	defer ticker.Stop()
-	rates, refresh := ctrl.bitrate, ctrl.refresh
-	var pts int64
-	var lastChange time.Time
-	lastOutput := time.Now()
-	pending := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return true
-		case kbps, ok := <-rates:
-			if !ok {
-				rates = nil
-			} else {
-				pending = kbps
-			}
-			continue
-		case _, ok := <-refresh:
-			if !ok {
-				refresh = nil
-			} else {
-				C.xdesk_enc_request_keyframe(enc)
-			}
-			continue
-		case <-ticker.C:
-		}
-		if pending > 0 && pending != rate && time.Since(lastChange) >= time.Second {
-			if C.xdesk_enc_set_bitrate(enc, C.int32_t(pending)) != C.XDESK_OK {
-				log.Print("[capture] media rate change failed; falling back")
-				return false
-			}
-			rate, pending, lastChange = pending, 0, time.Now()
-			writer = nil
-		}
-		raw, err := xproto.GetImage(conn, xproto.ImageFormatZPixmap, xproto.Drawable(screen.Root), 0, 0, uint16(w), uint16(h), 0xffffffff).Reply()
-		if err != nil || raw == nil || len(raw.Data) != w*h*4 {
-			return false
-		}
-		C.bgrx_nv12(ptr(raw.Data), ptr(frame), cfg.width, cfg.height)
-		var pkt C.XDeskEncodedPacket
-		rc := C.xdesk_enc_encode_nv12(enc, ptr(frame), cfg.width, ptr(frame[w*h:]), cfg.width, C.int64_t(pts), &pkt)
-		pts++
-		if rc == C.XDESK_ERR_AGAIN && time.Since(lastOutput) < 2*time.Second {
-			continue
-		}
-		if rc != C.XDESK_OK || pkt.size == 0 || pkt.size > 64<<20 {
-			return false
-		}
-		now := time.Now()
-		duration := now.Sub(lastOutput)
-		lastOutput = now
-		if writer == nil {
-			var caps C.XDeskEncCaps
-			if C.xdesk_enc_get_caps(enc, &caps) != C.XDESK_OK {
-				return false
-			}
-			pipeline := "X11 + xdesk_media (" + C.GoString(&caps.encoder.name[0]) + ")"
-			writer = observeCapture(ctx, track, pipeline, fps, rate, 0, codecH264)
-		}
-		data := C.GoBytes(unsafe.Pointer(pkt.data), C.int(pkt.size))
-		if ctx.Err() != nil || writer.WriteSample(media.Sample{Data: data, Duration: duration}) != nil {
-			return true
-		}
+	C.bgrx_nv12(ptr(raw.Data), ptr(s.frame), C.int(s.w), C.int(s.h))
+	var pkt C.XDeskEncodedPacket
+	var key C.int
+	if force {
+		key = 1
 	}
+	rc := C.media_encode(s.enc, ptr(s.frame), C.int(s.w), C.int(s.h), C.int64_t(pts), key, &pkt)
+	if rc == C.XDESK_ERR_AGAIN {
+		return nil, nil
+	}
+	if rc != C.XDESK_OK || pkt.data == nil || pkt.size == 0 || pkt.size > 64<<20 {
+		return nil, fmt.Errorf("invalid media output: %d", rc)
+	}
+	return C.GoBytes(unsafe.Pointer(pkt.data), C.int(pkt.size)), nil
 }

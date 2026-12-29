@@ -18,6 +18,7 @@ static int sps_profile(const XDeskEncodedPacket *pkt) {
 }
 
 int main(void) {
+    CHECK(xdesk_media_abi_version() == XDESK_MEDIA_ABI_VERSION);
     XDeskEncCandidate candidates[32];
     int count = xdesk_enc_probe(candidates, 32);
     CHECK(count > 0 && count == xdesk_enc_probe(NULL, 0));

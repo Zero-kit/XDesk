@@ -14,7 +14,9 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#  define COBJMACROS
 #  include <windows.h>
+#  include <libavutil/hwcontext_d3d11va.h>
 #endif
 
 #include "xdesk_media_policy.h"
@@ -66,6 +68,7 @@ static const size_t kEncoderCatalogCount =
 
 struct XDeskEncContext {
     AVCodecContext        *avctx;
+    AVBufferRef           *d3d_pool; // capture surfaces before the optional QSV mapping
     AVFrame               *frame;
     AVPacket              *pkt;
     XDeskEncConfig         cfg;
@@ -167,8 +170,8 @@ static void apply_backend_options(
         av_dict_set(opts, "tune", "ull", 0);
         av_dict_set(opts, "zerolatency", "1", 0);
         av_dict_set(opts, "delay", "0", 0);
+        /* AV1 exposes cbr only as an rc value, not as a boolean option. */
         av_dict_set(opts, "rc", "cbr", 0);
-        av_dict_set(opts, "cbr", "1", 0);
         if (cfg->chroma_444 && spec->codec == XDESK_CODEC_H264) {
             av_dict_set(opts, "profile", "high444p", 0);
         } else if (cfg->chroma_444 && spec->codec == XDESK_CODEC_HEVC) {
@@ -314,6 +317,10 @@ static int drain_encoded_packet(XDeskEncContext *ctx, XDeskEncodedPacket *out_pk
     out_pkt->is_keyframe = is_key;
     out_pkt->hdr10       = ctx->cfg.hdr10 ? 1 : 0;
     return XDESK_OK;
+}
+
+XDESK_MEDIA_API int xdesk_media_abi_version(void) {
+    return XDESK_MEDIA_ABI_VERSION;
 }
 
 XDESK_MEDIA_API int xdesk_enc_probe(XDeskEncCandidate *out, int max_count) {
@@ -508,6 +515,90 @@ static int submit_frame(XDeskEncContext *ctx, int64_t pts, XDeskEncodedPacket *o
     return drain_encoded_packet(ctx, out_pkt);
 }
 
+#if defined(_WIN32)
+XDESK_MEDIA_API XDeskEncContext *xdesk_d3d11_open(const XDeskEncConfig *cfg, void *device) {
+    if (!device || !cfg || cfg->hw_frames_ctx || cfg->chroma_444 ||
+        cfg->width <= 0 || cfg->height <= 0 || (cfg->width & 1) || (cfg->height & 1) ||
+        !xdesk_libav_allowed()) return NULL;
+    AVBufferRef *dev = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+    if (!dev) return NULL;
+    AVHWDeviceContext *hw = (AVHWDeviceContext *)dev->data;
+    AVD3D11VADeviceContext *d3d = (AVD3D11VADeviceContext *)hw->hwctx;
+    d3d->device = (ID3D11Device *)device;
+    ID3D11Device_AddRef(d3d->device);
+    AVBufferRef *pool = NULL;
+    if (av_hwdevice_ctx_init(dev) >= 0) pool = av_hwframe_ctx_alloc(dev);
+    av_buffer_unref(&dev);
+    if (!pool) return NULL;
+    AVHWFramesContext *frames = (AVHWFramesContext *)pool->data;
+    frames->format = AV_PIX_FMT_D3D11;
+    frames->sw_format = cfg->hdr10 ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12;
+    frames->width = cfg->width;
+    frames->height = cfg->height;
+    // A dynamic pool gives each outstanding frame a separate texture, slice 0.
+    ((AVD3D11VAFramesContext *)frames->hwctx)->BindFlags = D3D11_BIND_RENDER_TARGET;
+    XDeskEncContext *ctx = NULL;
+    if (av_hwframe_ctx_init(pool) >= 0) {
+        XDeskEncConfig input = *cfg;
+        if (cfg->prefer_backend == XDESK_BACKEND_QSV) {
+            AVBufferRef *qsv = NULL, *derived = NULL;
+            if (av_hwdevice_ctx_create_derived(&qsv, AV_HWDEVICE_TYPE_QSV, frames->device_ref, 0) >= 0 &&
+                av_hwframe_ctx_create_derived(&derived, AV_PIX_FMT_QSV, qsv, pool,
+                                              AV_HWFRAME_MAP_READ | AV_HWFRAME_MAP_DIRECT) >= 0) {
+                input.hw_frames_ctx = derived;
+                ctx = xdesk_enc_open(&input);
+            }
+            av_buffer_unref(&derived);
+            av_buffer_unref(&qsv);
+        } else {
+            input.hw_frames_ctx = pool;
+            ctx = xdesk_enc_open(&input);
+        }
+        if (ctx) {
+            ctx->d3d_pool = pool;
+            pool = NULL;
+        }
+    }
+    av_buffer_unref(&pool);
+    return ctx;
+}
+
+XDESK_MEDIA_API int xdesk_d3d11_acquire(XDeskEncContext *ctx, void **texture) {
+    if (!texture || !ctx || !ctx->d3d_pool || ctx->frame->buf[0]) return XDESK_ERR_ENCODE_FAILED;
+    if (av_hwframe_get_buffer(ctx->d3d_pool, ctx->frame, 0) < 0) return XDESK_ERR_ENCODE_FAILED;
+    if (ctx->frame->data[1] || !ctx->frame->data[0]) {
+        av_frame_unref(ctx->frame);
+        return XDESK_ERR_ENCODE_FAILED;
+    }
+    *texture = ctx->frame->data[0];
+    return XDESK_OK;
+}
+
+XDESK_MEDIA_API int xdesk_d3d11_submit(XDeskEncContext *ctx, int64_t pts, XDeskEncodedPacket *out) {
+    if (!ctx || !out || !ctx->d3d_pool || !ctx->frame->buf[0])
+        return XDESK_ERR_INVALID_ARG;
+    if (ctx->input_pix_fmt == AV_PIX_FMT_QSV) {
+        AVFrame *mapped = av_frame_alloc();
+        if (mapped) {
+            mapped->format = AV_PIX_FMT_QSV;
+            mapped->hw_frames_ctx = av_buffer_ref(ctx->avctx->hw_frames_ctx);
+        }
+        if (!mapped || !mapped->hw_frames_ctx ||
+            av_hwframe_map(mapped, ctx->frame, AV_HWFRAME_MAP_READ | AV_HWFRAME_MAP_DIRECT) < 0) {
+            av_frame_free(&mapped);
+            av_frame_unref(ctx->frame);
+            return XDESK_ERR_ENCODE_FAILED;
+        }
+        av_frame_unref(ctx->frame);
+        av_frame_move_ref(ctx->frame, mapped);
+        av_frame_free(&mapped);
+    }
+    int rc = submit_frame(ctx, pts, out);
+    av_frame_unref(ctx->frame);
+    return rc;
+}
+#endif
+
 XDESK_MEDIA_API int xdesk_enc_encode_nv12(
     XDeskEncContext    *ctx,
     const uint8_t      *y_plane,
@@ -593,7 +684,7 @@ XDESK_MEDIA_API int xdesk_enc_encode_hwframe(
     XDeskEncodedPacket   *out_pkt
 ) {
     if (!ctx || !frame || !out_pkt) return XDESK_ERR_INVALID_ARG;
-    if (!ctx->avctx->hw_frames_ctx) return XDESK_ERR_UNSUPPORTED;
+    if (!ctx->avctx->hw_frames_ctx || ctx->d3d_pool) return XDESK_ERR_UNSUPPORTED;
     if (!frame->buf[0] || !frame->hw_frames_ctx ||
         frame->hw_frames_ctx->data != ctx->avctx->hw_frames_ctx->data ||
         frame->format != ctx->input_pix_fmt ||
@@ -617,7 +708,7 @@ XDESK_MEDIA_API int xdesk_enc_set_bitrate(XDeskEncContext *ctx, int32_t kbps) {
     /* Reopen alongside the running encoder. Do not claim that updating an
      * AVCodecContext field acknowledges a rate change on every driver.
      * Hooks can own backend-specific resources; leave those sessions alone. */
-    if (ctx->invalidate_hook)
+    if (ctx->invalidate_hook || (ctx->avctx->hw_frames_ctx && ctx->frame->buf[0]))
         return XDESK_ERR_UNSUPPORTED;
     XDeskEncConfig next_cfg = ctx->cfg;
     next_cfg.prefer_backend = ctx->caps.encoder.backend;
@@ -680,6 +771,7 @@ XDESK_MEDIA_API void xdesk_enc_close(XDeskEncContext *ctx) {
     avcodec_free_context(&ctx->avctx);
     av_frame_free(&ctx->frame);
     av_packet_free(&ctx->pkt);
+    av_buffer_unref(&ctx->d3d_pool);
     free(ctx->out_buf);
     free(ctx);
 }

@@ -67,6 +67,17 @@ func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps int, kbps
 	if pref := controls(ctx).encoder; !nativeWindowsCapture(pref) && !matchesVendor(pref, g.desc.Vendor) {
 		return fmt.Errorf("desktop GPU does not match preferred vendor")
 	}
+	ctrl := controls(ctx)
+	if mediaD3DEnabled(ctrl) {
+		err := g.streamD3D(ctx, track, fps, kbps)
+		if err == nil || ctrl.av1 || ctx.Err() != nil {
+			return err
+		}
+		log.Printf("[capture] D3D11 media fallback to MFT: %v", err)
+	}
+	if ctrl.av1 {
+		return fmt.Errorf("AV1 requires another encoder")
+	}
 	if g.hdr10 {
 		return g.tryEncoders(ctx, track, fps, kbps, true)
 	}

@@ -1,4 +1,4 @@
-//go:build linux && (!cgo || !xdesk_media || android)
+//go:build linux && (!cgo || android)
 
 package hostagent
 

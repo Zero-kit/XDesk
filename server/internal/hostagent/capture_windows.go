@@ -248,9 +248,16 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 
 	ctrl := controls(ctx)
 	only := nativeWindowsCapture(ctrl.encoder)
-	// AV1 currently uses FFmpeg hardware encoders. Do not let an
+	// An AV1 capture must bypass the AVC/HEVC-only shared pool. Do not let an
 	// existing AVC/HEVC MFT session override the requested codec.
 	if ctrl.av1 {
+		if mediaD3DEnabled(ctrl) {
+			if err := runNativeGPU(ctx, track, fps, ctrl.openBitrate(bitrateKbps)); err == nil || ctx.Err() != nil {
+				return
+			} else {
+				log.Printf("[capture] D3D11 AV1 fallback: %v", err)
+			}
+		}
 		if !only {
 			tryWindowsVirtualCapture(ctx, track, fps, ctrl.openBitrate(bitrateKbps))
 			for ctx.Err() == nil {

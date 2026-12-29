@@ -94,6 +94,16 @@ typedef struct XDeskEncodedPacket {
 
 typedef struct XDeskEncContext XDeskEncContext;
 
+XDESK_MEDIA_API int xdesk_media_abi_version(void);
+
+#if defined(_WIN32)
+/* Same D3D11 device as capture. The returned texture is borrowed until submit
+ * or close. Serialize acquire -> video processor blit -> submit with retunes. */
+XDESK_MEDIA_API XDeskEncContext *xdesk_d3d11_open(const XDeskEncConfig *cfg, void *device);
+XDESK_MEDIA_API int xdesk_d3d11_acquire(XDeskEncContext *ctx, void **texture);
+XDESK_MEDIA_API int xdesk_d3d11_submit(XDeskEncContext *ctx, int64_t pts, XDeskEncodedPacket *out);
+#endif
+
 /*
  * Optional hook for NVIDIA MIT NvEncoderD3D11 Reference Frame Invalidation (RFI)
  * and Long-Term Reference (LTR) extensions. Stock LGPL libavcodec does not expose

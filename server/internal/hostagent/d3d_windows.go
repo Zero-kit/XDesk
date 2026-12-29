@@ -234,6 +234,10 @@ func (g *desktopGPU) convert(sample *comObj) error {
 	if e = dx.invoke("GetSubresourceIndex", 4, unsafe.Pointer(&index)); e != nil {
 		return e
 	}
+	return g.convertTexture(tex, index)
+}
+
+func (g *desktopGPU) convertTexture(tex *comObj, index uint32) error {
 	ov := [4]uint32{1, 0, 0, 0}
 	var desc d3d11Texture2DDesc
 	tex.call(10, unsafe.Pointer(&desc))

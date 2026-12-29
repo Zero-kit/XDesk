@@ -15,7 +15,8 @@ func supportsHotBitrate(pipeline string) bool {
 }
 
 func supportsAdaptiveBitrate(pipeline string) bool {
-	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline) || strings.HasPrefix(pipeline, "X11 + xdesk_media (")
+	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline) ||
+		strings.HasPrefix(pipeline, "X11 + xdesk_media (") || strings.HasPrefix(pipeline, "DXGI + D3D11 + xdesk_media (")
 }
 
 func sendLatestBitrate(ch chan int, kbps int) {

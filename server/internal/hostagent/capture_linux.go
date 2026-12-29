@@ -230,6 +230,9 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		bitrateKbps = product.CaptureBitrateKbps
 	}
 	ctrl := controls(ctx)
+	if tryMediaX11(ctx, track, fps, bitrateKbps) || ctx.Err() != nil {
+		return
+	}
 	rtc, locked := track.(*rtcWriter)
 	// Native Wayland capture currently emits only AVC. Do not replace it
 	// with an XWayland-only capture to satisfy an AV1 preference.
@@ -238,9 +241,6 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 	if cw, ok := track.(CodecAwareSampleWriter); ok && (!ctrl.av1 || isLinuxWayland()) {
 		cw.SetActiveCodec(false)
-	}
-	if tryMediaX11(ctx, track, fps, bitrateKbps) || ctx.Err() != nil {
-		return
 	}
 	if tryWaylandNativeCapture(ctx, track, fps, bitrateKbps) {
 		return

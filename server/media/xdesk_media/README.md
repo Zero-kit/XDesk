@@ -1,6 +1,6 @@
 # xdesk_media
 
-This C11 library is optional. Default builds retain their existing capture paths. Windows uses MFT and FFmpeg CLI. Linux uses FFmpeg CLI or Wayland GStreamer.
+The standard 64-bit Windows Host and Linux CGO Host include optional runtime loaders. The shared library and its LGPL dependencies are installed separately. Default capture paths remain available without them.
 
 ## Encoder validation (ABI 2)
 
@@ -29,12 +29,12 @@ Output: `build/xdesk_media/libxdesk_media.so`
 For an experimental X11 Host built from the repository root with the library above and OpenH264 enabled, run
 
 ```bash
-export CGO_LDFLAGS="-L$PWD/build/xdesk_media"
+export XDESK_MEDIA_LIBRARY="$PWD/build/xdesk_media/libxdesk_media.so"
 export LD_LIBRARY_PATH="$PWD/build/xdesk_media:$LD_LIBRARY_PATH"
-(cd server && go build -tags xdesk_media -o ../build/xdesk-host ./cmd/xdesk-host)
+(cd server && go build -o ../build/xdesk-host ./cmd/xdesk-host)
 ```
 
-Set `XDESK_MEDIA_X11=1` when launching this binary. The loader needs both shared libraries even with the switch off. This path captures the X11 root with GetImage, converts BGRX to NV12 on CPU and requests AVC in catalog order (NVENC, QSV, VAAPI, then OpenH264 on Linux). VAAPI uses a hardware frame pool with one upload per captured frame. This X11 path still has CPU capture and conversion. The reported backend comes from the first encoded packet. The minimal CI build only includes OpenH264. Use an LGPL FFmpeg build with the target encoder and the corresponding device driver for hardware tests. It declines remote cursor, Wayland, AV1, HDR and 4:4:4. OpenH264 may skip frames for rate control. Live targets are coalesced to at most one reopen per second. Reopening can interrupt output. Verify actual received bitrate and stalls on a moving scene before rollout.
+Set `XDESK_MEDIA_X11=1` when launching this binary. The default path is libxdesk_media.so beside the executable. An explicit override must be absolute. This path captures the X11 root with GetImage, converts BGRX to NV12 on CPU and requests the negotiated AV1, HEVC or AVC codec in catalog order (NVENC, QSV, VAAPI, then OpenH264 on Linux). VAAPI uses a hardware frame pool with one upload per captured frame. This X11 path still has CPU capture and conversion. The reported backend comes from the first encoded packet. The minimal CI build only includes OpenH264. Use an LGPL FFmpeg build with the target encoder and the corresponding device driver for hardware tests. It declines remote cursor, Wayland, HDR and 4:4:4. OpenH264 may skip frames for rate control. Live targets are coalesced to at most one reopen per second. Reopening can interrupt output. Verify actual received bitrate and stalls on a moving scene before rollout.
 
 ### Windows (MSVC + LGPL FFmpeg)
 
@@ -50,7 +50,9 @@ cmake --build build/xdesk_media --config Release
 
 Output: `build/xdesk_media/Release/xdesk_media.dll`
 
-Place `xdesk_media.dll` alongside `avcodec-*.dll` and `avutil-*.dll` in the `xdesk-host` binary directory.
+Place the trusted `xdesk_media.dll`, `avcodec-*.dll`, `avutil-*.dll` and dependencies in the Host binary directory. Set `XDESK_MEDIA_D3D11=1` before launching the Host. The loader checks ABI 2 and all required exports. The capture device supplies NV12 or P010 render targets to the D3D11 video processor. Intel uses a derived QSV context, AMD uses AMF and NVIDIA uses NVENC. The selected FFmpeg build must support the corresponding device and encoder. A missing DLL, unsupported device or failed codec startup returns to the existing MFT or CLI path. Native-only policy, separate cursor and 4:4:4 keep their existing routing.
+
+On each target GPU verify the announced pipeline, actual codec and color metadata, keyframe after retune, display switches and memory use before rollout. Cross-compilation alone cannot confirm device interoperability.
 
 ## Linux CI
 

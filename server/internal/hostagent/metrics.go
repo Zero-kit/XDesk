@@ -8,6 +8,8 @@ import (
 	"os"
 	"sync/atomic"
 	"time"
+
+	"xdesk/server/internal/stream"
 )
 
 type captureCounterKey struct{}
@@ -18,6 +20,51 @@ type captureCounters struct {
 	supported        atomic.Bool
 	overflowAt       chan time.Time
 	previousOverflow time.Time // owned by reportRates for this capture
+	encodeLatency    stream.LatencyWindow
+	queueLatency     stream.LatencyWindow
+	sendLatency      stream.LatencyWindow
+	keyframes        atomic.Uint64
+	keyframeBytes    atomic.Uint64
+	keyframeMaxBytes atomic.Uint64
+}
+
+func (c *captureCounters) recordEncode(d time.Duration) {
+	if c != nil {
+		c.encodeLatency.Record(d)
+	}
+}
+
+func (c *captureCounters) recordEncodeMicros(us int64) {
+	if c != nil {
+		c.encodeLatency.RecordMicros(us)
+	}
+}
+
+func (c *captureCounters) recordQueue(d time.Duration) {
+	if c != nil {
+		c.queueLatency.Record(d)
+	}
+}
+
+func (c *captureCounters) recordSend(d time.Duration) {
+	if c != nil {
+		c.sendLatency.Record(d)
+	}
+}
+
+func (c *captureCounters) recordKeyframe(size int) {
+	if c == nil || size <= 0 {
+		return
+	}
+	c.keyframes.Add(1)
+	sz := uint64(size)
+	c.keyframeBytes.Add(sz)
+	for {
+		cur := c.keyframeMaxBytes.Load()
+		if sz <= cur || c.keyframeMaxBytes.CompareAndSwap(cur, sz) {
+			break
+		}
+	}
 }
 
 func newCaptureCounters(ps *peerSession) *captureCounters {
@@ -74,13 +121,45 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 				continue
 			}
 			n := ps.videoTotals()
+			enc := c.encodeLatency.Snapshot()
+			q := c.queueLatency.Snapshot()
+			snd := c.sendLatency.Snapshot()
+			if ps.quicConn != nil {
+				snd = ps.quicConn.WriteLatency()
+			}
 			if traceRecovery {
 				if drops := c.overflows.Swap(0); drops > 0 {
 					log.Printf("[recovery] host=%s encoder_queue_overflows=%d", ps.recoveryID, drops)
 				}
 				ps.logRecovery()
+				if enc.Count > 0 || q.Count > 0 || snd.Count > 0 {
+					log.Printf("[recovery] host=%s enc_p50_ms=%.1f enc_p95_ms=%.1f queue_p95_ms=%.1f send_p95_ms=%.1f",
+						ps.recoveryID, enc.P50Ms, enc.P95Ms, q.P95Ms, snd.P95Ms)
+				}
 			}
 			stats := n.rates(prev, dt)
+			if enc.Count > 0 {
+				stats["encode_p50_ms"] = enc.P50Ms
+				stats["encode_p95_ms"] = enc.P95Ms
+			}
+			if q.Count > 0 {
+				stats["queue_p50_ms"] = q.P50Ms
+				stats["queue_p95_ms"] = q.P95Ms
+			}
+			if snd.Count > 0 {
+				stats["send_p50_ms"] = snd.P50Ms
+				stats["send_p95_ms"] = snd.P95Ms
+			}
+			if kf := c.keyframes.Swap(0); kf > 0 {
+				kfBytes := c.keyframeBytes.Swap(0)
+				kfMax := c.keyframeMaxBytes.Swap(0)
+				stats["keyframe_count"] = kf
+				stats["keyframe_avg_kb"] = math.Round(float64(kfBytes)/float64(kf)/1024.0*10) / 10
+				stats["keyframe_max_kb"] = math.Round(float64(kfMax)/1024.0*10) / 10
+			} else {
+				c.keyframeBytes.Store(0)
+				c.keyframeMaxBytes.Store(0)
+			}
 			if c.av1Overloaded(ps, now) {
 				stats["av1_overloaded"] = true
 			}

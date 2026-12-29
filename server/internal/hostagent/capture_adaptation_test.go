@@ -175,3 +175,30 @@ func TestRTCCodecMatchesHostCapture(t *testing.T) {
 		}
 	}
 }
+
+func TestScenePacing(t *testing.T) {
+	now := time.Unix(1, 0)
+	base := time.Second / 60
+	var s scenePacing
+	var plan resizePlan
+	plan.update(now, 2560, 2560, 3000, false)
+	for i := range 3 {
+		s.observe(now.Add(time.Duration(i)*500*time.Millisecond), true)
+		period, hold := s.cadence(base, 2560, &plan)
+		if hold != (i == 2) || (hold && period != time.Second/20) {
+			t.Fatalf("window %d: period=%v hold=%v", i, period, hold)
+		}
+	}
+	if period, hold := s.cadence(base, 1280, &plan); hold || period != base {
+		t.Fatal("must not defer an equal or larger target")
+	}
+	for range 5 {
+		s.observe(now.Add(1100*time.Millisecond), true)
+	}
+	if period, hold := s.cadence(base, 2560, &plan); hold || period != base {
+		t.Fatal("motion must release the pending resize")
+	}
+	if plan.take(now.Add(4*time.Second)) != 3000 {
+		t.Fatal("lost pending target")
+	}
+}

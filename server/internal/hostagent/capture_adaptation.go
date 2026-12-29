@@ -125,3 +125,40 @@ func ffmpegRateArgs(args []string, kbps int) []string {
 	}
 	return out
 }
+
+// scenePacing samples actual DDA desktop changes, excluding cursor-only
+// notifications. A busy window restores motion immediately. Two quiet
+// windows are needed before deferring a bandwidth-driven downscale.
+type scenePacing struct {
+	since          time.Time
+	changes, quiet int
+}
+
+func (s *scenePacing) observe(now time.Time, changed bool) {
+	const window = 500 * time.Millisecond
+	if s.since.IsZero() || now.Sub(s.since) >= 2*window {
+		*s = scenePacing{since: now}
+	} else if now.Sub(s.since) >= window {
+		if s.changes <= 5 {
+			s.quiet = min(s.quiet+1, 2)
+		}
+		s.since, s.changes = now, 0
+	}
+	if changed {
+		s.changes++
+		if s.changes > 5 {
+			s.quiet = 0
+		}
+	}
+}
+
+func (s *scenePacing) cadence(base time.Duration, encodedLong int, plan *resizePlan) (time.Duration, bool) {
+	if s.quiet < 2 || plan.long <= 0 || plan.long >= encodedLong || plan.due.IsZero() {
+		return base, false
+	}
+	fps := 30
+	if plan.kbps <= 3500 {
+		fps = 20
+	}
+	return max(base, time.Second/time.Duration(fps)), true
+}

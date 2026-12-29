@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"syscall"
@@ -219,7 +220,7 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec guid) error
 	enc.api, _ = enc.query(m, &iidICodecAPI)
 	enc.set(&mfLowLatency, 11, 0xffff)
 	enc.set(&codecApiAVEncMPVDefaultBP, 19, 0)
-	enc.set(&codecApiAVEncMPVGOPSize, 19, uint32(max(15, fps)))
+	enc.set(&codecApiAVEncMPVGOPSize, 19, nativeGOPFrames(fps, 1))
 	if kbps > 0 {
 		enc.set(&codecApiAVEncCommonMeanBitRate, 19, uint32(kbps*1000))
 		enc.set(&codecApiAVEncCommonMaxBitRate, 19, uint32(kbps*1500))
@@ -408,8 +409,21 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 	start := time.Now()
 	progress := start
 	period := time.Second / time.Duration(fps)
+	cadence := period
+	adaptivePacing := os.Getenv("XDESK_SCENE_PACING") == "1" && os.Getenv("XDESK_RECOVERY_BASELINE") != "1"
+	var activity scenePacing
+	type mftEncodedFrame struct {
+		data     []byte
+		queuedAt time.Time
+		duration time.Duration
+	}
 	isHEVC := subtype == mfVideoFormatHEVC
-	output := newEncoderOutputQueue[[]byte](meter)
+	output := newEncoderOutputQueue[mftEncodedFrame](meter)
+	type submission struct {
+		at       time.Time
+		duration time.Duration
+	}
+	submissions := make([]submission, 0, 8)
 	sendErrCh := make(chan error, 1)
 	sendCtx, sendCancel := context.WithCancel(ctx)
 	sendDone := make(chan struct{})
@@ -420,23 +434,27 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 			select {
 			case <-sendCtx.Done():
 				return
-			case data := <-output.frames:
+			case frame := <-output.frames:
 				if sendCtx.Err() != nil {
 					return
 				}
-				if err := writer.WriteSample(media.Sample{Data: data, Duration: period}); err != nil {
+				meter.recordQueue(time.Since(frame.queuedAt))
+				sendStart := time.Now()
+				if err := writer.WriteSample(media.Sample{Data: frame.data, Duration: frame.duration}); err != nil {
 					select {
 					case sendErrCh <- err:
 					default:
 					}
 					return
 				}
+				meter.recordSend(time.Since(sendStart))
 				announced.Store(true)
 			}
 		}
 	}()
 
 	var sent time.Time
+	var settle desktopSettleTracker
 	var ready, pending int
 	first := true
 	for ctx.Err() == nil {
@@ -471,7 +489,16 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 				log.Printf("[capture] %s first frame %d bytes in %v", name, len(data), time.Since(start))
 				first = false
 			}
-			output.push(data, isKey)
+			duration := period
+			if len(submissions) > 0 {
+				meter.recordEncode(time.Since(submissions[0].at))
+				duration = submissions[0].duration
+				submissions = submissions[1:]
+			}
+			if isKey {
+				meter.recordKeyframe(len(data))
+			}
+			output.push(mftEncodedFrame{data: data, queuedAt: time.Now(), duration: duration}, isKey)
 			pending = max(0, pending-1)
 			progress = time.Now()
 			continue
@@ -480,7 +507,7 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 		if (first || ready == 0 || pending > 0) && now.Sub(progress) > 3*time.Second {
 			return fmt.Errorf("hardware MFT stalled (input credits=%d, outstanding=%d)", ready, pending)
 		}
-		untilFrame := period - now.Sub(sent)
+		untilFrame := cadence - now.Sub(sent)
 		if ready == 0 || untilFrame > 0 {
 			if kind == 0 {
 				delay := 4 * time.Millisecond // Poll briefly for credits or outstanding output.
@@ -552,20 +579,32 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 				}
 			default:
 			}
-			if next := g.resize.take(now); next > 0 {
-				*kbps = next
-				return errResizeMFT
+			hold := false
+			if adaptivePacing {
+				activity.observe(now, changed)
+				cadence, hold = activity.cadence(period, int(max(g.encW, g.encH)), g.resize)
+			}
+			if !hold {
+				if next := g.resize.take(now); next > 0 {
+					*kbps = next
+					return errResizeMFT
+				}
 			}
 		}
-		if !desktopDue(sent, now, changed, force) {
+		if !settle.due(sent, now, changed, force) {
 			if !waitHostContext(ctx, min(period, 4*time.Millisecond)) {
 				return ctx.Err()
 			}
 			continue
 		}
-		if err = enc.submit(g, now.Sub(start).Nanoseconds()/100, period.Nanoseconds()/100, force); err != nil {
+		submitAt := time.Now()
+		if err = enc.submit(g, submitAt.Sub(start).Nanoseconds()/100, cadence.Nanoseconds()/100, force); err != nil {
 			return err
 		}
+		if len(submissions) >= 16 {
+			submissions = submissions[1:]
+		}
+		submissions = append(submissions, submission{submitAt, cadence})
 		sent = now
 		pending++
 		ready--

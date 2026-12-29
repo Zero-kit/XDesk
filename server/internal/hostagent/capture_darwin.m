@@ -8,9 +8,10 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
-#import <AudioToolbox/AudioToolbox.h>
+#import "audio_resample_darwin.h"
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #include <limits.h>
+#include <time.h>
 #include <unistd.h>
 #include "capture_darwin.h"
 
@@ -23,6 +24,7 @@
 @property (atomic, assign) BOOL captureReady;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
 @property (nonatomic, strong) dispatch_source_t idleTimer;
+@property (nonatomic, assign) BOOL needsSettleRefresh;
 @property (nonatomic, strong) id lastImage;
 @property (nonatomic, assign) CMTime lastPTS;
 @property (nonatomic, strong) dispatch_queue_t audioQueue;
@@ -63,11 +65,17 @@ static void vtOutputCallback(
     CMSampleBufferRef sampleBuffer
 ) {
     @autoreleasepool {
-    (void)sourceFrameRefCon;
     (void)infoFlags;
     XDeskMacCapturer *capturer = (__bridge XDeskMacCapturer *)outputCallbackRefCon;
     if (!capturer) {
         return;
+    }
+    if (sourceFrameRefCon != NULL) {
+        uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        uint64_t submitNs = (uint64_t)(uintptr_t)sourceFrameRefCon;
+        if (nowNs >= submitNs) {
+            xdeskRecordEncodeLatency(capturer.handle, (int64_t)((nowNs - submitNs) / 1000));
+        }
     }
     if (status != noErr || sampleBuffer == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
         if (status != noErr && capturer.encodeErrCount++ < 5) {
@@ -221,9 +229,15 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
     return noErr;
 }
 
-@implementation XDeskMacCapturer
+@implementation XDeskMacCapturer {
+    StereoResampler _resampler;
+}
 
-- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC maxLong:(int)maxLong sourceLong:(int *)sourceLong {
+- (void)dealloc {
+    resetResampler(&_resampler);
+}
+
+- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC maxLong:(int)maxLong gopSeconds:(int)gopSeconds sourceLong:(int *)sourceLong {
     if (@available(macOS 12.3, *)) {
         __block SCShareableContent *content = nil;
         __block NSError *contentErr = nil;
@@ -358,6 +372,9 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
         self.vtSession = session;
         VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+        if (@available(macOS 11.0, *)) {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
+        }
         int zeroDelay = 0;
         CFNumberRef zeroDelayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &zeroDelay);
         if (zeroDelayNum != NULL) {
@@ -377,11 +394,12 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
                 VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
             }
         }
-        int maxKeyframeInterval = MAX(15, fps * 2);
+        int clampedGopSec = gopSeconds < 1 ? 10 : gopSeconds;
+        int maxKeyframeInterval = MAX(15, fps * clampedGopSec);
         CFNumberRef kfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyframeInterval);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, kfNum);
         CFRelease(kfNum);
-        double maxKfDur = 15.0; // Frame count still limits motion to two seconds.
+        double maxKfDur = (double)MAX(15, clampedGopSec + 5);
         CFNumberRef kfDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &maxKfDur);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, kfDurNum);
         CFRelease(kfDurNum);
@@ -438,7 +456,10 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
         __weak XDeskMacCapturer *weakSelf = self;
         dispatch_source_set_event_handler(self.idleTimer, ^{
             XDeskMacCapturer *capturer = weakSelf;
-            if (capturer.lastImage && capturer.vtSession) [capturer encodeLatestImage];
+            if (capturer.lastImage && capturer.vtSession) {
+                capturer.needsSettleRefresh = NO;
+                [capturer encodeLatestImage];
+            }
         });
         dispatch_source_set_timer(self.idleTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
         dispatch_resume(self.idleTimer);
@@ -597,28 +618,11 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
         CFRelease(blockBuf);
     }
 
-    // Linearly resample to 48 kHz stereo if macOS delivers another rate (e.g. 44.1 kHz Bluetooth audio).
-    if (pcm16.length >= 4 && asbd != NULL && asbd->mSampleRate > 0 && fabs(asbd->mSampleRate - 48000.0) > 1.0) {
-        UInt32 inFrames = (UInt32)(pcm16.length / (2 * sizeof(int16_t)));
-        UInt32 outFrames = (UInt32)llround((double)inFrames * 48000.0 / asbd->mSampleRate);
-        if (outFrames > 0) {
-            NSMutableData *resampled = [NSMutableData dataWithLength:outFrames * 2 * sizeof(int16_t)];
-            const int16_t *src = (const int16_t *)pcm16.bytes;
-            int16_t *dst = (int16_t *)resampled.mutableBytes;
-            double step = (double)inFrames / (double)outFrames;
-            for (UInt32 i = 0; i < outFrames; i++) {
-                double pos = (double)i * step;
-                UInt32 idx = (UInt32)pos;
-                if (idx >= inFrames - 1) {
-                    dst[i * 2] = src[(inFrames - 1) * 2];
-                    dst[i * 2 + 1] = src[(inFrames - 1) * 2 + 1];
-                } else {
-                    double frac = pos - (double)idx;
-                    dst[i * 2] = (int16_t)llround(src[idx * 2] * (1.0 - frac) + src[(idx + 1) * 2] * frac);
-                    dst[i * 2 + 1] = (int16_t)llround(src[idx * 2 + 1] * (1.0 - frac) + src[(idx + 1) * 2 + 1] * frac);
-                }
-            }
-            pcm16 = resampled;
+    if (pcm16.length && asbd && asbd->mSampleRate > 0) {
+        pcm16 = stereo48k(&_resampler, pcm16, asbd->mSampleRate);
+        if (!pcm16) {
+            if (self.audioErrCount++ == 0) xdeskAudioFailed(self.handle);
+            return;
         }
     }
 
@@ -659,6 +663,9 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
     if (status && status.integerValue != SCFrameStatusComplete) return;
     NSArray *dirty = info[SCStreamFrameInfoDirtyRects];
     if (self.lastImage && dirty && dirty.count == 0 && !self.forceKeyframe) return;
+    if (!self.lastImage || !dirty || dirty.count > 0) {
+        self.needsSettleRefresh = YES;
+    }
     xdeskFreshFrame(self.handle);
     self.lastImage = (__bridge id)pixelBuffer;
     [self encodeLatestImage];
@@ -666,7 +673,8 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
 }
 
 - (void)scheduleIdleRefresh {
-    dispatch_source_set_timer(self.idleTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+    int64_t delay = self.needsSettleRefresh ? (int64_t)(350 * NSEC_PER_MSEC) : (int64_t)NSEC_PER_SEC;
+    dispatch_source_set_timer(self.idleTimer, dispatch_time(DISPATCH_TIME_NOW, delay),
                               DISPATCH_TIME_FOREVER, 5 * NSEC_PER_MSEC);
 }
 
@@ -683,7 +691,8 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
             (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES
         };
     }
-    OSStatus encSt = VTCompressionSessionEncodeFrame(self.vtSession, pixelBuffer, pts, kCMTimeInvalid, frameProps, NULL, NULL);
+    uint64_t submitNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    OSStatus encSt = VTCompressionSessionEncodeFrame(self.vtSession, pixelBuffer, pts, kCMTimeInvalid, frameProps, (void *)(uintptr_t)submitNs, NULL);
     if (encSt != noErr && self.encodeErrCount++ < 5) {
         NSLog(@"[xdesk-mac] VTCompressionSessionEncodeFrame failed: %d", (int)encSt);
     }
@@ -750,7 +759,7 @@ const char *xdesk_mac_cursor_shape(void) {
     }
 }
 
-int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc, int max_long, int *source_long) {
+int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc, int max_long, int gop_seconds, int *source_long) {
     @autoreleasepool {
     initCapturerRegistry();
     XDeskMacCapturer *capturer = [XDeskMacCapturer new];
@@ -761,7 +770,7 @@ int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int b
     gCapturers[@(handle)] = capturer;
     [gCapturersLock unlock];
 
-    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps chroma444:(chroma_444 != 0) useHEVC:(use_hevc != 0) maxLong:max_long sourceLong:source_long];
+    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps chroma444:(chroma_444 != 0) useHEVC:(use_hevc != 0) maxLong:max_long gopSeconds:gop_seconds sourceLong:source_long];
     if (rc != 0) {
         [gCapturersLock lock];
         [gCapturers removeObjectForKey:@(handle)];

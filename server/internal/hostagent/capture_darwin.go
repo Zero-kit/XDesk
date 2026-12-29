@@ -25,8 +25,10 @@ import (
 )
 
 type macEncodedFrame struct {
-	data   []byte
-	isHEVC bool
+	data     []byte
+	isHEVC   bool
+	isKey    bool
+	queuedAt time.Time
 }
 
 type macCaptureTarget struct {
@@ -73,6 +75,13 @@ func xdeskFreshFrame(h C.uint64_t) {
 	}
 }
 
+//export xdeskRecordEncodeLatency
+func xdeskRecordEncodeLatency(h C.uint64_t, encodeUs C.int64_t) {
+	if v, ok := macCaptureTargets.Load(uint64(h)); ok {
+		v.(*macCaptureTarget).output.meter.recordEncodeMicros(int64(encodeUs))
+	}
+}
+
 //export xdeskOnEncodedH264
 func xdeskOnEncodedH264(handle C.uint64_t, data unsafe.Pointer, length C.int, isKeyframe C.int, isHEVC C.int) {
 	v, ok := macCaptureTargets.Load(uint64(handle))
@@ -87,8 +96,12 @@ func xdeskOnEncodedH264(handle C.uint64_t, data unsafe.Pointer, length C.int, is
 	// that cannot be decoded while waiting for a new random access frame.
 	target.outputMu.Lock()
 	if isKeyframe != 0 || !target.output.waitKey {
-		frame := macEncodedFrame{data: C.GoBytes(data, length), isHEVC: isHEVC != 0}
-		target.output.push(frame, isKeyframe != 0 && decoderReady(frame.data, frame.isHEVC))
+		key := isKeyframe != 0
+		frame := macEncodedFrame{data: C.GoBytes(data, length), isHEVC: isHEVC != 0, isKey: key, queuedAt: time.Now()}
+		if key {
+			target.output.meter.recordKeyframe(len(frame.data))
+		}
+		target.output.push(frame, key && decoderReady(frame.data, frame.isHEVC))
 	}
 	refresh := target.output.requestKeyframe(time.Now())
 	target.outputMu.Unlock()
@@ -247,6 +260,8 @@ func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayI
 					target.codecSet(f.isHEVC)
 				}
 				activeHEVC = f.isHEVC
+				meter.recordQueue(time.Since(f.queuedAt))
+				sendStart := time.Now()
 				if err := writer.WriteSample(media.Sample{
 					Data:     f.data,
 					Duration: target.duration,
@@ -254,6 +269,7 @@ func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayI
 					cancelSender()
 					return
 				}
+				meter.recordSend(time.Since(sendStart))
 			}
 		}
 	}()
@@ -268,7 +284,7 @@ func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayI
 	}
 	var sourceLong C.int
 	limit := encodeLongLimit(bitrateKbps, true)
-	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag, hevcFlag, C.int(limit), &sourceLong)
+	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag, hevcFlag, C.int(limit), C.int(nativeGOPSeconds(2)), &sourceLong)
 	encodedLong := min(int(sourceLong), limit) &^ 1
 	if rc != 0 {
 		if ctx.Err() != nil {

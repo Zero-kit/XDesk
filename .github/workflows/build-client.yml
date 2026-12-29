@@ -120,7 +120,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    # A retry can use the other Apple Silicon image if the first runner queue stalls.
+    runs-on: ${{ matrix.target == 'macos' && github.run_attempt > 1 && 'macos-15' || matrix.os }}
     env:
       XDESK_UPDATE_PUBLIC_KEY: ${{ vars.XDESK_UPDATE_PUBLIC_KEY }}
       XDESK_UPDATE_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}

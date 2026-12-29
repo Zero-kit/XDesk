@@ -241,7 +241,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Use the second Apple Silicon image for CI. Release builds start on macOS 26.
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash

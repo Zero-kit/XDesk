@@ -22,9 +22,24 @@ pub fn baked_server_url() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopRole {
+    Pending,
+    Controller,
+    Host,
+    Both,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
+    // Missing on earlier installations. A role alone cannot authorize hosting.
+    #[serde(default)]
+    pub desktop_role: Option<DesktopRole>,
     pub allow_remote_control: bool,
+    // Local approval is bound to the [server URL, user ID] used for device identity.
+    #[serde(default)]
+    pub account_access_scope: Option<String>,
     pub show_host_sessions: bool,
     pub auto_start: bool,
     pub allow_terminal: bool,
@@ -52,7 +67,9 @@ pub struct HostConfig {
 impl Default for HostConfig {
     fn default() -> Self {
         Self {
+            desktop_role: Some(DesktopRole::Pending),
             allow_remote_control: product::ALLOW_REMOTE_CONTROL,
+            account_access_scope: None,
             show_host_sessions: true,
             auto_start: product::AUTO_START,
             allow_terminal: product::ALLOW_TERMINAL,
@@ -73,6 +90,43 @@ impl Default for HostConfig {
             server_tls_pins: Default::default(),
         }
     }
+}
+
+impl HostConfig {
+    pub(crate) fn hosting_role(&self) -> bool {
+        matches!(
+            self.desktop_role,
+            Some(DesktopRole::Host | DesktopRole::Both)
+        )
+    }
+
+    // Only the account-specific permission can survive an upgrade. Older
+    // installations must make a local choice before any host can start.
+    fn restore_role(&mut self) {
+        if self.desktop_role == Some(DesktopRole::Controller) && !self.allow_remote_control {
+            self.account_access_scope = None;
+            return;
+        }
+        if self.hosting_role()
+            && self
+                .account_access_scope
+                .as_deref()
+                .is_some_and(|scope| account_owner(scope, &effective_server_url(self)).is_some())
+        {
+            return;
+        }
+        self.desktop_role = Some(DesktopRole::Pending);
+        self.allow_remote_control = false;
+    }
+}
+
+pub(crate) fn account_owner(scope: &str, server: &str) -> Option<String> {
+    let [origin, user]: [String; 2] = serde_json::from_str(scope).ok()?;
+    (origin == server
+        && !user.trim().is_empty()
+        && !user.contains(char::is_control)
+        && serde_json::to_string(&[&origin, &user]).ok()? == scope)
+        .then_some(user)
 }
 
 pub fn server_pin(cfg: &HostConfig, server_url: &str) -> Option<String> {
@@ -97,6 +151,7 @@ pub fn save_server(
     }
     cfg.insecure_tls_url = None;
     cfg.custom_server_url = custom;
+    cfg.restore_role();
     Ok(())
 }
 
@@ -125,7 +180,8 @@ pub fn load_host_config() -> HostConfig {
 fn load_host_config_at(path: &std::path::Path) -> HostConfig {
     match fs::read_to_string(path) {
         Ok(raw) => {
-            if let Ok(cfg) = serde_json::from_str::<HostConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<HostConfig>(&raw) {
+                cfg.restore_role();
                 return cfg;
             }
         }
@@ -450,27 +506,114 @@ mod host_config_tests {
     }
 
     #[test]
-    fn new_desktop_hosts_allow_remote_control_with_optional_permissions_off() {
+    fn new_desktops_wait_for_an_explicit_role() {
         let dir = tempfile::tempdir().unwrap();
         let defaults = super::load_host_config_at(&dir.path().join("host_config.json"));
-        assert!(defaults.allow_remote_control && defaults.show_host_sessions);
+        assert_eq!(defaults.desktop_role, Some(super::DesktopRole::Pending));
+        assert!(!defaults.allow_remote_control && defaults.show_host_sessions);
+        assert!(defaults.account_access_scope.is_none());
         assert!(!defaults.allow_terminal);
         assert!(defaults.disable_files && !defaults.port_forward.enabled);
         assert!(!defaults.auto_start && !defaults.virtual_display);
     }
 
     #[test]
-    fn saved_remote_control_choice_survives_reload() {
+    fn saved_account_and_controller_choices_survive_reload() {
+        use super::DesktopRole::*;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("host_config.json");
-        for allow_remote_control in [false, true] {
+        for (role, allowed) in [
+            (Host, true),
+            (Both, true),
+            (Host, false),
+            (Controller, false),
+        ] {
             let saved = HostConfig {
-                allow_remote_control,
+                account_access_scope: (role != Controller)
+                    .then(|| r#"["https://desktop.test","one"]"#.into()),
+                custom_server_url: Some("https://desktop.test".into()),
+                desktop_role: Some(role),
+                allow_remote_control: allowed,
                 ..HostConfig::default()
             };
             std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
             assert_eq!(super::load_host_config_at(&path), saved);
         }
+    }
+
+    #[test]
+    fn upgrading_an_unbound_host_requires_a_new_choice() {
+        use super::DesktopRole::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host_config.json");
+        let mut saved = serde_json::to_value(HostConfig {
+            custom_server_url: Some("https://desktop.test".into()),
+            ..HostConfig::default()
+        })
+        .unwrap();
+        saved.as_object_mut().unwrap().remove("desktop_role");
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("account_access_scope");
+        for role in [
+            None,
+            Some(Host),
+            Some(Both),
+            Some(Pending),
+            Some(Controller),
+        ] {
+            if let Some(r) = &role {
+                saved["desktop_role"] = serde_json::to_value(r).unwrap();
+            }
+            for allowed in [true, false] {
+                if !allowed && role == Some(Controller) {
+                    continue;
+                }
+                saved["allow_remote_control"] = allowed.into();
+                std::fs::write(&path, saved.to_string()).unwrap();
+                let loaded = super::load_host_config_at(&path);
+                assert_eq!(loaded.desktop_role, Some(Pending));
+                assert!(!loaded.allow_remote_control);
+                assert!(loaded.account_access_scope.is_none());
+                assert_eq!(super::effective_server_url(&loaded), "https://desktop.test");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_or_changed_account_binding_pauses_hosting() {
+        use super::DesktopRole::*;
+        let mut config = HostConfig {
+            custom_server_url: Some("https://desktop.test".into()),
+            account_access_scope: Some(r#"["https://desktop.test","alice"]"#.into()),
+            desktop_role: Some(Both),
+            allow_remote_control: true,
+            ..Default::default()
+        };
+        config.restore_role();
+        assert_eq!(config.desktop_role, Some(Both));
+        assert!(config.allow_remote_control);
+        let mut no_role = config.clone();
+        no_role.desktop_role = None;
+        no_role.restore_role();
+        assert_eq!(no_role.desktop_role, Some(Pending));
+        assert!(!no_role.allow_remote_control);
+        for scope in [
+            "",
+            "null",
+            r#"["https://desktop.test",""]"#,
+            r#"["https://other.test","alice"]"#,
+        ] {
+            let mut candidate = config.clone();
+            candidate.account_access_scope = Some(scope.into());
+            candidate.restore_role();
+            assert!(!candidate.allow_remote_control);
+            assert_eq!(candidate.desktop_role, Some(Pending));
+        }
+        super::save_server(&mut config, Some("https://other.test".into()), None).unwrap();
+        assert!(!config.allow_remote_control);
+        assert_eq!(config.desktop_role, Some(Pending));
     }
 
     #[test]
@@ -482,7 +625,11 @@ mod host_config_tests {
         std::fs::write(&path, saved.to_string()).unwrap();
         assert!(!super::load_host_config_at(&path).allow_remote_control);
         saved.as_object_mut().unwrap().remove("obsolete");
-        for key in ["allow_remote_control", "allow_terminal", "virtual_display_hz"] {
+        for key in [
+            "allow_remote_control",
+            "allow_terminal",
+            "virtual_display_hz",
+        ] {
             let mut partial = saved.clone();
             partial.as_object_mut().unwrap().remove(key);
             std::fs::write(&path, partial.to_string()).unwrap();

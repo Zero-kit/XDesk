@@ -1,4 +1,4 @@
-use crate::config::{config_path, edit_host_config, load_host_config, HostConfig};
+use crate::config::{config_path, load_host_config, try_edit_host_config, HostConfig};
 use crate::system_ops::resolve_sidecar_binary;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -417,10 +417,18 @@ pub(crate) async fn apply_port_forward_settings(
 ) -> Result<PolicyUpdate, String> {
     require_main(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let before = load_host_config();
         validate_policy(&settings, || resolve_sidecar_binary(&app, "xdesk-host"))?;
-        let config = edit_host_config(|config| {
+        let config = try_edit_host_config(|config| {
+            // A login change during validation must not revive an old policy.
+            if config.account_access_scope != before.account_access_scope
+                || config.custom_server_url != before.custom_server_url
+            {
+                return Err("settings_changed".into());
+            }
             config.port_forward = settings;
             config.port_forward_revision = config.port_forward_revision.wrapping_add(1);
+            Ok(())
         })?;
         // Return the persisted configuration on every post-write outcome.
         // The UI can distinguish the configured switch from an acknowledged policy.

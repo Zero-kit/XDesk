@@ -8,7 +8,7 @@ import (
 	"xdesk/server/internal/hostcredential"
 )
 
-// EnrollHost obtains a scoped grant at startup and during legacy service migration.
+// EnrollHost obtains a scoped grant after standalone command-line login.
 func EnrollHost(ctx context.Context, server, device, login string) (string, error) {
 	var token string
 	err := retry.Startup(ctx, "enroll host", func(ctx context.Context) error {

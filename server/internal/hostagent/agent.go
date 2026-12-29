@@ -36,6 +36,7 @@ const Version = product.Version
 
 type Config struct {
 	EndpointKey          string
+	AccountAccess        bool
 	ConfirmConnections   bool
 	PortForward          *portforward.Host
 	SessionSettings      string
@@ -130,6 +131,13 @@ func sanitizeID(s string) string {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
+	a.token = strings.TrimSpace(a.cfg.Token)
+	if !a.accountAccessAllowed() {
+		return errors.New("local account access approval required")
+	}
+	if a.cfg.Token != "" && !hostcredential.ForDevice(a.token, a.cfg.DeviceID) {
+		return errors.New("matching device credential required")
+	}
 	stopLocal := a.startSessionMonitor()
 	defer stopLocal()
 	gamepad.SetRumbleHandler(a.gamepads.Rumble)
@@ -148,15 +156,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	stopDisplays := a.watchDisplays(ctx)
 	defer stopDisplays()
-	if a.cfg.Token != "" {
-		a.token = strings.TrimSpace(a.cfg.Token)
-		if !hostcredential.ForDevice(a.token, a.cfg.DeviceID) {
-			return errors.New("matching device credential required")
-		}
-	} else if err := retry.Startup(ctx, "login", a.login); err != nil {
-		return fmt.Errorf("login: %w", err)
-	}
 	bootstrap := a.cfg.Token == ""
+	if bootstrap {
+		if err := retry.Startup(ctx, "login", a.login); err != nil {
+			return fmt.Errorf("login: %w", err)
+		}
+	}
 	a.cfg.Token, a.cfg.Username, a.cfg.Password, a.cfg.FactorCode = "", "", "", ""
 	if err := retry.Startup(ctx, "register device", a.registerDevice); err != nil {
 		return fmt.Errorf("register device: %w", err)

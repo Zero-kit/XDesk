@@ -3,7 +3,6 @@
 package winservice
 
 import (
-	"context"
 	"io"
 	"log"
 	"os"
@@ -16,7 +15,6 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
-	"golang.org/x/sys/windows/svc/mgr"
 )
 
 var (
@@ -46,9 +44,10 @@ func InitLog() {
 }
 
 type xdeskWindowsService struct {
-	workerArgs []string
-	deviceID   string
-	prepare    func(context.Context) (string, error)
+	workerArgs              []string
+	deviceID                string
+	credential              string
+	settings, server, owner string
 }
 
 func quoteWinArg(s string) string {
@@ -125,23 +124,16 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 	var childSession uint32 = 0xFFFFFFFF
 	defer child.shutdown()
 
-	// SCM must receive Running before we can wait for network connectivity.
-	// A failed legacy enrollment stays idle until desktop sync or repair.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ready := make(chan string, 1)
-	go func(prepare func(context.Context) (string, error), done chan<- string) {
-		ref, err := prepare(ctx)
-		if err != nil {
-			log.Printf("[service] worker unavailable; sign in and repair the service: %v", err)
-			return
-		}
-		done <- ref
-	}(ws.prepare, ready)
-	ws.prepare = nil
-
-	var credential string
+	// A legacy installation deliberately stays running and idle. Desktop
+	// sync replaces its command and restarts it after explicit approval.
 	var watch <-chan time.Time
+	if ws.credential != "" {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		watch = ticker.C
+	} else {
+		log.Print("[service] waiting for local account approval and service sync")
+	}
 
 	for {
 		select {
@@ -156,12 +148,11 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 				status <- svc.Status{State: svc.StopPending, WaitHint: 6000}
 				return false, 0
 			}
-		case credential = <-ready:
-			ready = nil
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			watch = ticker.C
 		case <-watch:
+			if !ApprovedAccount(ws.settings, ws.server, ws.owner) {
+				child.shutdown()
+				continue
+			}
 			sidRaw, _, _ := procWTSGetActiveConsole.Call()
 			sid := uint32(sidRaw)
 			if sid == 0xFFFFFFFF {
@@ -177,7 +168,7 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 			if needSpawn {
 				child.shutdown()
 				args := serviceWorkerDeviceArgs(ws.workerArgs, ws.deviceID)
-				h, err := spawnWorkerInSession(sid, exePath, append(args, "-service-credential", credential))
+				h, err := spawnWorkerInSession(sid, exePath, append(args, "-service-credential", ws.credential))
 				if err != nil {
 					log.Printf("[service] spawn worker in session %d failed: %v", sid, err)
 					continue
@@ -189,78 +180,12 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 	}
 }
 
-func Run(workerArgs []string, binding Binding, credential string, enroll Enroll) error {
-	ws := &xdeskWindowsService{workerArgs: workerArgs, deviceID: binding.DeviceID}
-	ws.prepare = func(ctx context.Context) (string, error) {
-		return binding.workerCredential(ctx, credential, enroll, func(value string) (string, error) {
-			return migrateWindowsServiceCredential(ctx, binding, credential, value)
-		})
+func Run(workerArgs []string, binding Binding, credential string) error {
+	ws := &xdeskWindowsService{
+		workerArgs: workerArgs, deviceID: binding.DeviceID,
+		credential: binding.workerCredential(credential),
+		settings:   binding.SettingsPath, server: binding.Server,
+		owner: hostcredential.DeviceOwner(binding.Token, binding.DeviceID),
 	}
 	return svc.Run(Name, ws)
-}
-
-// Replace the legacy SCM login only if it still names the installation that
-// initiated enrollment. No worker is started until the new reference is durable.
-func migrateWindowsServiceCredential(ctx context.Context, binding Binding, oldRef, value string) (string, error) {
-	server, device, settings, oldToken := binding.Server, binding.DeviceID, binding.SettingsPath, binding.Token
-	scoped, _ := SplitCredential(value)
-	if !hostcredential.ForDevice(scoped, device) {
-		return "", errServiceBinding
-	}
-	unlock, err := lockServiceConfiguration()
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	if err = ctx.Err(); err != nil {
-		return "", err
-	}
-	m, err := mgr.Connect()
-	if err != nil {
-		return "", err
-	}
-	defer m.Disconnect()
-	s, err := m.OpenService(Name)
-	if err != nil {
-		return "", err
-	}
-	defer s.Close()
-	config, err := s.Config()
-	if err != nil {
-		return "", err
-	}
-	argv, err := windows.DecomposeCommandLine(config.BinaryPathName)
-	if err != nil || len(argv) < 2 {
-		return "", errServiceBinding
-	}
-	args := argv[1:]
-	fields, err := serviceCommandFields(args)
-	if err != nil || fields["-server"] == 0 || args[fields["-server"]] != server || fields["-id"] == 0 || args[fields["-id"]] != device {
-		return "", errServiceBinding
-	}
-	if settings != "" && (fields["-port-forward-settings"] == 0 || args[fields["-port-forward-settings"]] != settings || serviceAccountIdentityPath(server, oldToken, settings) != serviceAccountIdentityPath(server, scoped, settings)) {
-		return "", errServiceBinding
-	}
-	i := fields["-service-credential"]
-	if oldRef != "" {
-		if i == 0 || args[i] != oldRef || fields["-token"] != 0 {
-			return "", errServiceBinding
-		}
-	} else {
-		if i != 0 || fields["-token"] == 0 || args[fields["-token"]] != oldToken {
-			return "", errServiceBinding
-		}
-		i = fields["-token"]
-	}
-	ref, err := createServiceCredential(value)
-	if err != nil {
-		return "", err
-	}
-	args[i-1], args[i] = "-service-credential", ref
-	if err = setServiceCommand(s, windows.ComposeCommandLine(argv)); err != nil {
-		removeServiceCredential(ref)
-		return "", err
-	}
-	removeServiceCredential(oldRef)
-	return ref, nil
 }

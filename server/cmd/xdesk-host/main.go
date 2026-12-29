@@ -3,12 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ func main() {
 	testLauncher := flag.Bool("test-launcher", false, "Test one locally configured launch entry")
 	launchers := flag.String("launchers", envOr("XDESK_LAUNCHERS", "[]"), "Local application and Steam allowlist (JSON)")
 	confirm := flag.Bool("confirm-connections", envBool("XDESK_CONFIRM_CONNECTIONS"), "Require local approval for incoming connections")
+	accountAccess := flag.Bool("account-access", false, "Allow devices signed in to this account to control this host")
 	allowTerminal := flag.Bool("allow-terminal", false, "Allow a separate remote terminal session")
 	disableFiles := flag.Bool("disable-files", false, "Disable remote file operations")
 	lockOnDisconnect := flag.Bool("lock-on-disconnect", false, "Lock Windows workstation when last viewer disconnects")
@@ -76,12 +78,7 @@ func main() {
 	forwardSettings := flag.String("port-forward-settings", "", "Desktop host settings file for port forwarding")
 	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
 	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
-	generateKey := flag.Bool("generate-endpoint-key", false, "Print a new endpoint pairing key and exit; keep it private")
 	flag.Parse()
-	if *generateKey {
-		fmt.Println(endpointkey.Generate())
-		return
-	}
 	endpointKey := os.Getenv("XDESK_ENDPOINT_KEY")
 	_ = os.Unsetenv("XDESK_ENDPOINT_KEY")
 	if *token == "" {
@@ -95,7 +92,7 @@ func main() {
 	for _, key := range []string{"XDESK_USERNAME", "XDESK_PASSWORD", "XDESK_OTP", "XDESK_TOKEN", "XDESK_HOST_CREDENTIAL"} {
 		_ = os.Unsetenv(key)
 	}
-	if *serviceCredential != "" && (*serviceRun || *serviceWorker) {
+	if *accountAccess && *serviceCredential != "" && (*serviceRun || *serviceWorker) {
 		value, err := winservice.ReadCredential(*serviceCredential)
 		if err != nil {
 			log.Fatalf("[service] credential: %v", err)
@@ -146,17 +143,25 @@ func main() {
 		return
 	}
 
-	// A previous SCM installation can exchange its legacy login once. Never
-	// give account credentials to desktop children, installers or workers.
-	if !*serviceRun && !endpointkey.Valid(endpointKey) {
-		log.Fatal("missing or invalid XDESK_ENDPOINT_KEY")
-	}
-	if !*serviceRun && (*serviceWorker || *serviceInstall || *serviceSync != "" || *ppid > 0 || os.Getenv("XDESK_PARENT_PIPE") == "1" || *token != "") && !hostcredential.ForDevice(*token, *deviceID) {
-		log.Fatal("[host] matching device credential and -id required")
+	// Old SCM commands must still report Running while waiting for local
+	// approval and a new credential. Only the service manager gets this exception.
+	if !*serviceRun {
+		managed := *serviceWorker || *serviceInstall || *serviceSync != "" || *ppid > 0 || os.Getenv("XDESK_PARENT_PIPE") == "1"
+		if managed && !filepath.IsAbs(*forwardSettings) {
+			log.Fatal("[host] desktop settings path required")
+		}
+		if (managed || *token != "") && !hostcredential.ForDevice(*token, *deviceID) {
+			log.Fatal("[host] matching device credential and -id required")
+		}
+		var err error
+		endpointKey, err = hostAccessKey(*accountAccess, managed, endpointKey)
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	serviceBinding := winservice.Binding{
 		Server: *serverURL, Token: *token, EndpointKey: endpointKey, DeviceID: *deviceID, SettingsPath: *forwardSettings,
-		ServerPin: *serverPin, FreshLogin: *serviceSync == "login",
+		ServerPin: *serverPin, AccountAccess: *accountAccess, FreshLogin: *serviceSync == "login",
 	}
 	if *serviceSync != "" {
 		if *serviceSync != "login" && *serviceSync != "restore" {
@@ -194,6 +199,9 @@ func main() {
 		if *forwardSettings != "" {
 			args = append(args, "-port-forward-settings", *forwardSettings)
 		}
+		if *accountAccess {
+			args = append(args, "-account-access")
+		}
 		if *allowTerminal {
 			args = append(args, "-allow-terminal")
 		}
@@ -228,7 +236,7 @@ func main() {
 	}
 	if *serviceRun {
 		winservice.InitLog()
-		if err := winservice.Run(buildWorkerArgs(), serviceBinding, *serviceCredential, hostagent.EnrollHost); err != nil {
+		if err := winservice.Run(buildWorkerArgs(), serviceBinding, *serviceCredential); err != nil {
 			log.Fatalf("[service] run failed: %v", err)
 		}
 		return
@@ -239,7 +247,7 @@ func main() {
 	}
 
 	if *token == "" && (*username == "" || *password == "") {
-		log.Fatal("usage: xdesk-host -server http://your-server:8080 (-id <device> with XDESK_HOST_CREDENTIAL | -username <user> -password <pass>)")
+		log.Fatal("usage: xdesk-host --account-access -server https://your-server:8080 (-id <device> with XDESK_HOST_CREDENTIAL | -username <user> -password <pass>)")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -277,6 +285,7 @@ func main() {
 	}
 	agent := hostagent.NewAgent(hostagent.Config{
 		EndpointKey:          endpointKey,
+		AccountAccess:        *accountAccess,
 		PortForward:          forwardHost,
 		SessionSettings:      *forwardSettings,
 		ServerURL:            *serverURL,
@@ -316,6 +325,22 @@ func main() {
 			log.Fatalf("host agent exited with error: %v", err)
 		}
 	})
+}
+
+// A standalone host uses a fresh, process-local key even if a previous
+// installation left a manually shared key in its environment. Desktop hosts
+// need their locally provisioned key for scoped assistance and service sync.
+func hostAccessKey(approved, managed bool, provided string) (string, error) {
+	if !approved {
+		return "", errors.New("[host] remote control requires explicit --account-access approval")
+	}
+	if !managed {
+		return endpointkey.Generate(), nil
+	}
+	if !endpointkey.Valid(provided) {
+		return "", errors.New("[host] missing or invalid desktop access credential")
+	}
+	return provided, nil
 }
 
 func virtualDimensions(value string) (int, int) {

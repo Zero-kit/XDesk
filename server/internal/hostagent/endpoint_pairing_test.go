@@ -32,6 +32,9 @@ func TestDesktopPairingAcrossDirectTransports(t *testing.T) {
 				_, _ = w.Write([]byte(`{"ice_servers":[]}`))
 			})
 			mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("role") == "host" && r.URL.Query().Get("account_access") != "1" {
+					t.Error("missing account access capability")
+				}
 				socket, err := up.Upgrade(w, r, nil)
 				if err != nil {
 					return
@@ -62,13 +65,14 @@ func TestDesktopPairingAcrossDirectTransports(t *testing.T) {
 				}
 			}
 			key := endpointkey.Generate()
-			a := NewAgent(Config{EndpointKey: key, ServerURL: srv.URL, DeviceID: "host"})
+			a := NewAgent(Config{EndpointKey: key, ServerURL: srv.URL, DeviceID: "host", AccountAccess: true})
 			a.captures.Drain(time.Second)
 			hostDone := make(chan struct{})
 			go func() { defer close(hostDone); _ = a.runWebSocketLoop(ctx) }()
 			defer func() { cancel(); <-hostDone }()
 			host := peer("host")
-			s := viewer.NewSession(viewer.Config{EndpointKey: key, ServerURL: srv.URL, DeviceID: "host", TransportMode: tc.mode, Codec: "h264"}, viewer.Callbacks{})
+			controllerKey := receiveAccountPairing(t, host, key)
+			s := viewer.NewSession(viewer.Config{EndpointKey: controllerKey, ServerURL: srv.URL, DeviceID: "host", TransportMode: tc.mode, Codec: "h264"}, viewer.Callbacks{})
 			s.StartAsync(ctx)
 			defer s.Close()
 			ctrl := peer("controller")

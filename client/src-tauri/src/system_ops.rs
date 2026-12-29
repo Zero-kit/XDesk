@@ -148,8 +148,26 @@ pub fn probe_windows_encoders(app: &tauri::AppHandle) -> Option<Vec<&'static str
 
 fn external_target(raw: &str) -> Option<tauri::Url> {
     let url = tauri::Url::parse(raw).ok()?;
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
         return None;
+    }
+    if let Some(fragment) = url.fragment() {
+        let (owner, project) = crate::product::GITHUB_REPO.split_once('/')?;
+        let host = format!("{}.github.io", owner.to_ascii_lowercase());
+        let (platform, version_ok) = match fragment.split_once("/v") {
+            Some((platform, version)) => (platform, semver::Version::parse(version).is_ok()),
+            None => (fragment, true),
+        };
+        return (url.scheme() == "https"
+            && url.host_str() == Some(host.as_str())
+            && url.port().is_none()
+            && url.path() == format!("/{project}/")
+            && version_ok
+            && matches!(
+                platform,
+                "download/Windows" | "download/macOS" | "download/Linux"
+            ))
+        .then_some(url);
     }
     let repo = format!("/{}", crate::product::GITHUB_REPO);
     let release = url.scheme() == "https" && url.host_str() == Some("github.com") && url.port().is_none()
@@ -163,6 +181,11 @@ fn external_target(raw: &str) -> Option<tauri::Url> {
 fn external_links_are_limited_to_releases_and_local_forwards() {
     let repo = format!("https://github.com/{}", crate::product::GITHUB_REPO);
     assert!(external_target(&repo).is_some());
+    assert!(external_target("https://zero-kit.github.io/XDesk/#download/macOS").is_some());
+    assert!(external_target("https://zero-kit.github.io/XDesk/#download/Windows/v1.2.3-dev.4").is_some());
+    assert!(external_target("https://zero-kit.github.io/XDesk/#download/Linux/v1.2.3/path").is_none());
+    assert!(external_target("https://zero-kit.github.io/XDesk/#docs").is_none());
+    assert!(external_target("https://zero-kit.github.io/other/#download/Linux").is_none());
     assert!(external_target(&format!("{repo}/releases/latest")).is_some());
     assert!(external_target("http://127.0.0.1:8000").is_some());
     assert!(external_target("http://127.0.0.1:8000/other").is_none());

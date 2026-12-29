@@ -88,14 +88,26 @@ async fn set_custom_server_url(
             *current = next;
             Ok(())
         })?;
+        if effective_server_url(&before) != effective_server_url(&cfg) {
+            app.state::<HostProcessManager>().stop();
+        }
         Ok(app.state::<server_tls::PinnedServerBridge>().state_for(&cfg))
     }).await.map_err(|e| e.to_string())?
 }
 
 // The login window and port forwarding manager own separate parts of this file.
 fn merge_host_settings(current: &mut HostConfig, mut incoming: HostConfig) {
-    std::mem::swap(&mut current.port_forward, &mut incoming.port_forward);
     incoming.port_forward_revision = current.port_forward_revision;
+    // The forwarding allowlist belongs to the previously approved host. A
+    // different login must opt in again, even if its draft copied old rules.
+    if current.account_access_scope.is_some()
+        && incoming.account_access_scope != current.account_access_scope
+    {
+        incoming.port_forward = Default::default();
+        incoming.port_forward_revision = current.port_forward_revision.wrapping_add(1);
+    } else {
+        std::mem::swap(&mut current.port_forward, &mut incoming.port_forward);
+    }
     incoming.custom_server_url = current.custom_server_url.take();
     incoming.insecure_tls_url = None;
     incoming.server_tls_pins = std::mem::take(&mut current.server_tls_pins);
@@ -106,16 +118,28 @@ fn merge_host_settings(current: &mut HostConfig, mut incoming: HostConfig) {
 async fn update_host_config(app: tauri::AppHandle, config: HostConfig) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let before = load_host_config();
-        desktop_access::approve_changes(&app, &before, &config)?;
-        config::save_with_startup(config.auto_start, || {
+        let mut next = before.clone();
+        merge_host_settings(&mut next, config);
+        // Confirm the effective saved permissions, including forwarding rules
+        // that are managed separately from the WebView's settings draft.
+        desktop_access::approve_changes(&app, &before, &next)?;
+        let stop_previous = before.allow_remote_control
+            && (!next.allow_remote_control
+                || before.account_access_scope != next.account_access_scope);
+        config::save_with_startup(next.auto_start, || {
             config::try_edit_host_config(|current| {
                 if *current != before {
                     return Err("settings_changed".into());
                 }
-                merge_host_settings(current, config);
+                *current = next;
                 Ok(())
             }).map(|_| ())
-        })
+        })?;
+        // Do not depend on a follow-up network request to retire an old key.
+        if stop_previous {
+            app.state::<HostProcessManager>().stop();
+        }
+        Ok(())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -140,6 +164,38 @@ fn host_settings_preserve_server_and_forwarding() {
     expected.auto_start = incoming.auto_start;
     merge_host_settings(&mut current, incoming);
     assert_eq!(current, expected);
+}
+
+#[test]
+fn switching_accounts_forgets_the_previous_forwarding_allowlist() {
+    let mut old = HostConfig {
+        account_access_scope: Some(r#"["https://desk.test","first"]"#.into()),
+        allow_remote_control: true,
+        port_forward_revision: 7,
+        ..Default::default()
+    };
+    old.port_forward.enabled = true;
+    old.port_forward.ports = "22".into();
+    let mut controller = old.clone();
+    let mut next = old.clone();
+    next.account_access_scope = None;
+    next.allow_remote_control = false;
+    merge_host_settings(&mut controller, next);
+    assert_eq!(controller.port_forward, Default::default());
+    let mut legacy = old.clone();
+    legacy.account_access_scope = None;
+    let mut next = old.clone();
+    next.port_forward = Default::default();
+    merge_host_settings(&mut legacy, next.clone());
+    assert_eq!(legacy, old);
+    merge_host_settings(&mut old, next);
+    assert!(old.port_forward.enabled);
+    assert_eq!(old.port_forward_revision, 7);
+    let mut next = old.clone();
+    next.account_access_scope = Some(r#"["https://desk.test","second"]"#.into());
+    merge_host_settings(&mut old, next);
+    assert_eq!(old.port_forward, Default::default());
+    assert_eq!(old.port_forward_revision, 8);
 }
 
 #[tauri::command]
@@ -172,28 +228,35 @@ async fn start_host_agent(
         if server != effective_server_url(&cfg) || !token.starts_with("xdh1.") {
             return Err("host_credential_required".into());
         }
+        let scope = device_identity::approved_account_scope(&cfg, &server, &device_id, &token)?;
         let server_pin = config::server_pin(&cfg, &server);
         let resource_dir = app.path().resource_dir().ok();
-        manager.start(HostLaunchParams {
-            endpoint_key: pairing::host_key(&server, &device_id)?,
-            language: crate::i18n::locale(),
-            launchers: cfg.launcher_args(),
-            server_url: server,
-            server_pin,
-            token,
-            device_id,
-            device_name,
-            allow_terminal: cfg.allow_terminal,
-            disable_files: cfg.disable_files,
-            lock_on_disconnect: cfg.lock_on_disconnect,
-            virtual_display: cfg.virtual_display,
-            virtual_display_res: cfg.virtual_display_res,
-            virtual_display_hz: cfg.virtual_display_hz,
-            privacy_screen: cfg.privacy_screen,
-            encoder: cfg.encoder,
-            resource_dir,
-        }, service_sync.as_deref())
-    }).await.map_err(|e| e.to_string())?
+        manager.start(
+            HostLaunchParams {
+                endpoint_key: pairing::host_key(&server, &device_id, scope)?,
+                account_access_scope: scope.to_owned(),
+                language: crate::i18n::locale(),
+                launchers: cfg.launcher_args(),
+                server_url: server,
+                server_pin,
+                token,
+                device_id,
+                device_name,
+                allow_terminal: cfg.allow_terminal,
+                disable_files: cfg.disable_files,
+                lock_on_disconnect: cfg.lock_on_disconnect,
+                virtual_display: cfg.virtual_display,
+                virtual_display_res: cfg.virtual_display_res,
+                virtual_display_hz: cfg.virtual_display_hz,
+                privacy_screen: cfg.privacy_screen,
+                encoder: cfg.encoder,
+                resource_dir,
+            },
+            service_sync.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -1,7 +1,6 @@
 package winservice
 
 import (
-	"context"
 	"encoding/base64"
 	"errors"
 	"flag"
@@ -91,10 +90,11 @@ func TestServiceBindingSyncPreservesInstalledOptions(t *testing.T) {
 		{"fresh login and new ID", newToken, newID, true, strings.Repeat("ab", 32)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := Binding{Server: server, Token: tc.token, DeviceID: tc.id, SettingsPath: settings, ServerPin: tc.pin, FreshLogin: tc.login}
+			b := Binding{AccountAccess: true, Server: server, Token: tc.token, DeviceID: tc.id, SettingsPath: settings, ServerPin: tc.pin, FreshLogin: tc.login}
 			args := command(oldToken, oldID, tc.pin)
 			got, err := b.syncArgs(args, read, store)
-			want := command(tc.token, tc.id, tc.pin)
+			want := append(command(tc.token, tc.id, tc.pin), "-account-access")
+			want[2] = server
 			index := slices.Index(want, "-token")
 			wantRef, _ := store(tc.token)
 			want[index], want[index+1] = "-service-credential", wantRef
@@ -117,7 +117,8 @@ func TestServiceBindingSyncPreservesInstalledOptions(t *testing.T) {
 func TestServiceBindingSyncRequiresMatchingScopeAndCommand(t *testing.T) {
 	settings := filepath.Join(t.TempDir(), "host_config.json")
 	current := Binding{
-		Server: "https://xdesk.test/base", Token: testServiceToken("user", "new"),
+		AccountAccess: true,
+		Server:        "https://xdesk.test/base", Token: testServiceToken("user", "new"),
 		DeviceID: "dev_00000000000000000000000000000002", SettingsPath: settings, FreshLogin: true,
 	}
 	installed := []string{
@@ -134,13 +135,14 @@ func TestServiceBindingSyncRequiresMatchingScopeAndCommand(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*Binding){
+		"no local approval":                           func(b *Binding) { b.AccountAccess = false },
 		"cached login cannot replace another session": func(b *Binding) { b.FreshLogin = false },
-		"another account":                           func(b *Binding) { b.Token = testServiceToken("other", "new") },
-		"malformed token":                           func(b *Binding) { b.Token = "invalid" },
-		"another server path":                       func(b *Binding) { b.Server += "/other" },
-		"different configuration in same directory": func(b *Binding) { b.SettingsPath += ".old" },
-		"missing device ID":                         func(b *Binding) { b.DeviceID = "" },
-		"change server pin":                         func(b *Binding) { b.ServerPin = "changed" },
+		"another account":                             func(b *Binding) { b.Token = testServiceToken("other", "new") },
+		"malformed token":                             func(b *Binding) { b.Token = "invalid" },
+		"another server path":                         func(b *Binding) { b.Server += "/other" },
+		"different configuration in same directory":   func(b *Binding) { b.SettingsPath += ".old" },
+		"missing device ID":                           func(b *Binding) { b.DeviceID = "" },
+		"change server pin":                           func(b *Binding) { b.ServerPin = "changed" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := current
@@ -169,7 +171,7 @@ func TestServiceBindingSyncRequiresMatchingScopeAndCommand(t *testing.T) {
 func TestServiceBindingSyncAcceptsEquivalentHostCase(t *testing.T) {
 	settings := filepath.Join(t.TempDir(), "host_config.json")
 	token := testServiceToken("user", "session")
-	binding := Binding{Server: "https://desk.example.com/Path", Token: token, SettingsPath: settings, DeviceID: "dev_new"}
+	binding := Binding{AccountAccess: true, Server: "https://desk.example.com/Path", Token: token, SettingsPath: settings, DeviceID: "dev_new"}
 	installed := []string{
 		"-service-run", "-server", "HTTPS://Desk.Example.com/Path/", "-service-credential", "existing",
 		"-id", "dev_old", "-port-forward-settings", settings,
@@ -178,7 +180,8 @@ func TestServiceBindingSyncAcceptsEquivalentHostCase(t *testing.T) {
 		t.Fatal("unchanged credential was rewritten")
 		return "", nil
 	})
-	want := slices.Clone(installed)
+	want := slices.Concat(installed, []string{"-account-access"})
+	want[2] = binding.Server
 	want[6] = binding.DeviceID
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("equivalent URL did not keep its installed options: %v", err)
@@ -235,7 +238,7 @@ func TestServiceEncoderSetting(t *testing.T) {
 func TestServiceBindingUpgradesPlaintextCredentialFile(t *testing.T) {
 	settings := filepath.Join(t.TempDir(), "host_config.json")
 	token := testServiceToken("user", "session")
-	binding := Binding{Server: "https://desk.example.com", Token: token, DeviceID: "dev_same", SettingsPath: settings}
+	binding := Binding{AccountAccess: true, Server: "https://desk.example.com", Token: token, DeviceID: "dev_same", SettingsPath: settings}
 	args := []string{"-service-run", "-server", binding.Server, "-service-credential", "old",
 		"-id", binding.DeviceID, "-port-forward-settings", settings}
 	next, err := binding.syncArgs(args, func(ref string) (string, bool, error) {
@@ -249,7 +252,7 @@ func TestServiceBindingUpgradesPlaintextCredentialFile(t *testing.T) {
 		}
 		return "sealed", nil
 	})
-	if err != nil || len(next) != len(args) || next[4] != "sealed" || args[4] != "old" {
+	if err != nil || len(next) != len(args)+1 || next[4] != "sealed" || args[4] != "old" {
 		t.Fatalf("unchanged legacy binding was not migrated: %v", err)
 	}
 	changed := binding
@@ -267,7 +270,7 @@ func TestServiceRestoreOnlyReplacesLoginForSameScopedDevice(t *testing.T) {
 	settings := filepath.Join(t.TempDir(), "host_config.json")
 	old := testServiceToken("owner", "old")
 	scoped := "xdh1." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"owner","device":"dev_same","grant":"hostgrant_new"}`)) + ".fixture"
-	binding := Binding{Server: "https://desk.example.com", Token: scoped, DeviceID: "dev_same", SettingsPath: settings}
+	binding := Binding{AccountAccess: true, Server: "https://desk.example.com", Token: scoped, DeviceID: "dev_same", SettingsPath: settings}
 	args := []string{"-service-run", "-server", binding.Server, "-service-credential", "old", "-id", binding.DeviceID, "-port-forward-settings", settings}
 	read := func(string) (string, bool, error) { return old, false, nil }
 	store := func(value string) (string, error) {
@@ -293,14 +296,14 @@ func TestServiceRestoreOnlyReplacesLoginForSameScopedDevice(t *testing.T) {
 
 func TestServiceKeyRotationUsesProtectedReference(t *testing.T) {
 	const key = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
-	b := Binding{Server: "https://desk.example.com", Token: testServiceToken("owner", "s"), DeviceID: "dev_same", SettingsPath: filepath.Join(t.TempDir(), "host_config.json"), EndpointKey: key}
+	b := Binding{AccountAccess: true, Server: "https://desk.example.com", Token: testServiceToken("owner", "s"), DeviceID: "dev_same", SettingsPath: filepath.Join(t.TempDir(), "host_config.json"), EndpointKey: key}
 	args := []string{"-service-run", "-server", b.Server, "-service-credential", "ref", "-id", b.DeviceID, "-port-forward-settings", b.SettingsPath}
 	stored := b.Token
 	read := func(string) (string, bool, error) { return stored, false, nil }
 	store := func(value string) (string, error) { stored = value; return "protected", nil }
 	next, err := b.syncArgs(args, read, store)
 	token, got := SplitCredential(stored)
-	if err != nil || token != b.Token || got != key || len(next) != len(args) || next[4] != "protected" {
+	if err != nil || token != b.Token || got != key || len(next) != len(args)+1 || next[4] != "protected" {
 		t.Fatal("pairing upgrade failed")
 	}
 	for _, v := range next {
@@ -313,45 +316,58 @@ func TestServiceKeyRotationUsesProtectedReference(t *testing.T) {
 	}
 }
 
-func TestWorkerRequiresProtectedDeviceGrantAndPairing(t *testing.T) {
+func TestServiceWaitsForAccountApproval(t *testing.T) {
 	grant := "xdh1." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"owner","device":"dev_same","grant":"hostgrant_new"}`)) + ".fixture"
-	login, key := testServiceToken("owner", "legacy"), endpointkey.Generate()
-	unavailable := errors.New("credential storage unavailable")
-	for _, tc := range []struct {
-		name, token, key, ref string
-		exchange, write       bool
-		saveError, wantError  error
-		wantRef               string
-	}{
-		{name: "existing", token: grant, key: key, ref: "current", wantRef: "current"},
-		{name: "waiting for sync", token: grant, ref: "current", wantError: endpointkey.ErrPairing},
-		{name: "invalid key", token: grant, key: "invalid", ref: "current", wantError: endpointkey.ErrPairing},
-		{name: "old account login", token: login, exchange: true, write: true, wantError: endpointkey.ErrPairing},
-		{name: "preserve pairing", token: login, ref: "old", key: key, exchange: true, write: true, wantRef: "fresh"},
-		{name: "protected storage failed", token: grant, key: key, write: true, saveError: unavailable, wantError: unavailable},
+	b := Binding{
+		Server: "https://desk.test", Token: grant, DeviceID: "dev_same", SettingsPath: filepath.Join(t.TempDir(), "host_config.json"),
+		EndpointKey: endpointkey.Generate(), AccountAccess: true,
+	}
+	if b.workerCredential("protected") != "protected" {
+		t.Fatal("approved service did not start")
+	}
+	if b.workerCredential("") != "" {
+		t.Fatal("unprotected credential accepted")
+	}
+	for name, change := range map[string]func(*Binding){
+		"manual key without approval": func(b *Binding) { b.AccountAccess = false },
+		"old login":                   func(b *Binding) { b.Token = testServiceToken("owner", "legacy") },
+		"missing host settings":       func(b *Binding) { b.SettingsPath = "" },
+		"missing device key":          func(b *Binding) { b.EndpointKey = "" },
+		"invalid device key":          func(b *Binding) { b.EndpointKey = "invalid" },
+		"another device":              func(b *Binding) { b.DeviceID = "other" },
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b := Binding{Server: "https://desk.example.com", DeviceID: "dev_same", Token: tc.token, EndpointKey: tc.key}
-			exchanged, written := false, false
-			enroll := func(_ context.Context, server, device, token string) (string, error) {
-				if exchanged || server != b.Server || device != b.DeviceID || token != login {
-					t.Fatal("invalid enrollment request")
-				}
-				exchanged = true
-				return grant, nil
-			}
-			save := func(value string) (string, error) {
-				deviceGrant, pairing := SplitCredential(value)
-				if written || deviceGrant != grant || pairing != tc.key {
-					t.Fatal("incorrect protected credential")
-				}
-				written = true
-				return "fresh", tc.saveError
-			}
-			ref, err := b.workerCredential(t.Context(), tc.ref, enroll, save)
-			if !errors.Is(err, tc.wantError) || ref != tc.wantRef || exchanged != tc.exchange || written != tc.write {
-				t.Fatalf("unexpected worker state: error=%v, enrolled=%t, stored=%t", err, exchanged, written)
+		t.Run(name, func(t *testing.T) {
+			changed := b
+			change(&changed)
+			if changed.workerCredential("protected") != "" {
+				t.Fatal("service would spawn worker before desktop sync")
 			}
 		})
+	}
+}
+
+func TestServiceAccountAccessSync(t *testing.T) {
+	grant := "xdh1." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"owner","device":"desktop","grant":"hostgrant_current"}`)) + ".fixture"
+	b := Binding{Server: "https://desk.test", Token: grant, DeviceID: "desktop", SettingsPath: filepath.Join(t.TempDir(), "host_config.json"), EndpointKey: endpointkey.Generate(), AccountAccess: true}
+	stored := packServiceCredential(grant, b.EndpointKey)
+	read := func(string) (string, bool, error) { return stored, false, nil }
+	original := []string{"-service-run", "-server", b.Server, "-service-credential", "ref", "-id", b.DeviceID, "-port-forward-settings", b.SettingsPath, "-name", "-account-access", "-disable-files"}
+	if next, err := b.syncArgs(original, read, nil); !errors.Is(err, errServiceBinding) || next != nil {
+		t.Fatal("manual key migrated to automatic access")
+	}
+	b.EndpointKey = endpointkey.Generate()
+	write := func(value string) (string, error) { stored = value; return "account-ref", nil }
+	enabled, err := b.syncArgs(original, read, write)
+	want := slices.Concat(original, []string{"-account-access"})
+	want[4] = "account-ref"
+	if err != nil || !slices.Equal(enabled, want) || stored != packServiceCredential(grant, b.EndpointKey) {
+		t.Fatal("failed to replace manual credential with approved device credential")
+	}
+	if retry, err := b.syncArgs(enabled, read, nil); err != nil || retry != nil {
+		t.Fatal("unchanged service restarted")
+	}
+	b.AccountAccess = false
+	if next, err := b.syncArgs(enabled, read, nil); !errors.Is(err, errServiceBinding) || next != nil {
+		t.Fatal("service downgraded to manual access")
 	}
 }

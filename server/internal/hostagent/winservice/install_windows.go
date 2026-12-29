@@ -52,7 +52,9 @@ func Install(exePath string, workerArgs []string, token, key string) error {
 	}
 	args := append([]string{"-service-run"}, workerArgs...)
 	fields, err := serviceCommandFields(args)
-	if err != nil || fields["-token"] != 0 || fields["-service-credential"] != 0 || fields["-id"] == 0 || !hostcredential.ForDevice(token, args[fields["-id"]]) {
+	if err != nil || fields["-token"] != 0 || fields["-service-credential"] != 0 || fields["-id"] == 0 ||
+		fields["-account-access"] == 0 || fields["-port-forward-settings"] == 0 || fields["-server"] == 0 ||
+		!ApprovedAccount(args[fields["-port-forward-settings"]], args[fields["-server"]], hostcredential.DeviceOwner(token, args[fields["-id"]])) {
 		return errServiceBinding
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -130,7 +132,8 @@ func applyWindowsServiceCredential(s *mgr.Service, old, next, newRef string, syn
 }
 
 func Sync(exePath string, binding Binding) error {
-	if !endpointkey.Valid(binding.EndpointKey) || !hostcredential.ForDevice(binding.Token, binding.DeviceID) {
+	if !binding.AccountAccess || !endpointkey.Valid(binding.EndpointKey) ||
+		!ApprovedAccount(binding.SettingsPath, binding.Server, hostcredential.DeviceOwner(binding.Token, binding.DeviceID)) {
 		return errServiceBinding
 	}
 	m, err := mgr.Connect()

@@ -1,6 +1,6 @@
 // The signaling service must never see a pairing key. Keep this store
 // separate from both account sync and the update-device credential.
-use crate::{config, desktop_access, host_manager::HostProcessManager, i18n};
+use crate::config;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE64, Engine};
 use ring::{hkdf, hmac};
 use sha2::{Digest, Sha256};
@@ -52,45 +52,46 @@ fn write(path: &Path, key: &str, replace: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn host_path(server: &str, device: &str) -> Result<PathBuf, String> {
-    if server.is_empty() || device.is_empty() {
+fn host_path(server: &str, device: &str, scope: &str) -> Result<PathBuf, String> {
+    if device.is_empty() || server.is_empty() || config::account_owner(scope, server).is_none() {
         return Err(INVALID.into());
     }
     let mut hash = Sha256::new();
-    hash.update(server.trim_end_matches('/'));
+    hash.update(server);
     hash.update([0]);
     hash.update(device);
-    Ok(config::config_path().with_file_name(format!("host-pairing-{:x}", hash.finalize())))
-}
-fn load_or_create(path: &Path, replace: bool) -> Result<String, String> {
-    if !replace {
-        if let Some(k) = read(path)? {
-            return Ok(k);
-        }
-    }
-    write(path, &encode(&random::<32>()?), replace)?;
-    read(path)?.ok_or_else(|| INVALID.to_owned())
-}
-pub fn host_key(server: &str, device: &str) -> Result<String, String> {
-    load_or_create(&host_path(server, device)?, false)
+    hash.update([0]);
+    hash.update(scope);
+    Ok(config::config_path().with_file_name(format!("host-account-{:x}", hash.finalize())))
 }
 
-fn controller_path(scope: &str, device: &str) -> Result<PathBuf, String> {
-    let [server, user]: [String; 2] = serde_json::from_str(scope).map_err(|_| INVALID)?;
-    if user.is_empty()
-        || device.is_empty()
-        || server.trim_end_matches('/')
-            != config::effective_server_url(&config::load_host_config()).trim_end_matches('/')
-    {
+fn load_or_create(path: &Path) -> Result<String, String> {
+    if let Some(k) = read(path)? {
+        return Ok(k);
+    }
+    write(path, &encode(&random::<32>()?), false)?;
+    read(path)?.ok_or_else(|| INVALID.to_owned())
+}
+
+pub fn host_key(server: &str, device: &str, scope: &str) -> Result<String, String> {
+    load_or_create(&host_path(server, device, scope)?)
+}
+
+// Keep account-authorized keys isolated from pre-upgrade controller records.
+fn controller_path(server: &str, device: &str, scope: &str) -> Result<PathBuf, String> {
+    let user = config::account_owner(scope, server).ok_or(INVALID)?;
+    if server.is_empty() || device.is_empty() {
         return Err(INVALID.into());
     }
-    let account = crate::port_forward::forward_account(&server, &user);
+    let account = crate::port_forward::forward_account(server, &user);
     Ok(config::config_path()
-        .with_file_name(format!("port-forward-{account}.json.pairs"))
+        .with_file_name(format!("controller-account-{account}"))
         .join(format!("{:x}", Sha256::digest(device.as_bytes()))))
 }
+
 pub fn controller_key(scope: &str, device: &str) -> Result<Option<String>, String> {
-    read(&controller_path(scope, device)?)
+    let server = config::effective_server_url(&config::load_host_config());
+    read(&controller_path(&server, device, scope)?)
 }
 
 // The helper receives this scoped secret, never the host key. The public
@@ -106,74 +107,61 @@ fn invitation_key(key: &str, id: &str) -> Result<String, String> {
     let mac = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &signing), id.as_bytes());
     Ok(encode(mac.as_ref()))
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EndpointAction {
+    Account,
+    Invite,
+}
+
 #[tauri::command]
 pub async fn endpoint_pairing(
-    app: tauri::AppHandle,
-    action: String,
+    action: EndpointAction,
     account_scope: String,
     device_id: String,
     key: Option<String>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        pairing_action(app, action, account_scope, device_id, key)
+        pairing_action(action, &account_scope, &device_id, key.as_deref())
     })
     .await
     .map_err(|_| INVALID.to_string())?
 }
+
 fn pairing_action(
-    app: tauri::AppHandle,
-    action: String,
-    account_scope: String,
-    device_id: String,
-    key: Option<String>,
+    action: EndpointAction,
+    account_scope: &str,
+    device_id: &str,
+    key: Option<&str>,
 ) -> Result<String, String> {
-    let path = controller_path(&account_scope, &device_id)?;
-    match action.as_str() {
-        "import" => {
-            write(&path, &key.ok_or(INVALID)?, true)?;
+    let cfg = config::load_host_config();
+    let server = config::effective_server_url(&cfg);
+    match (action, key) {
+        (EndpointAction::Account, Some(value)) => {
+            let path = controller_path(&server, device_id, account_scope)?;
+            write(&path, value, true)?;
             Ok(String::new())
         }
-        "forget" => {
-            match fs::remove_file(path) {
-                Ok(()) => (),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                _ => return Err(INVALID.into()),
-            }
-            Ok(String::new())
-        }
-        "show" | "rotate" | "invite" => {
-            let identity = crate::device_identity::local_device_identity(account_scope, false)?;
-            if identity.id != device_id {
+        (EndpointAction::Invite, None) => {
+            if !cfg.allow_remote_control
+                || !cfg.hosting_role()
+                || cfg.account_access_scope.as_deref() != Some(account_scope)
+                || !crate::device_identity::owns_local_device(
+                    &config::config_path(),
+                    account_scope,
+                    device_id,
+                )
+            {
                 return Err(INVALID.into());
             }
-            let server = config::effective_server_url(&config::load_host_config());
-            if action == "invite" {
-                let until = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| INVALID)?
-                    .as_secs()
-                    + 300;
-                let id = format!("assist_{until}-{:032x}", u128::from_be_bytes(random()?));
-                let secret = invitation_key(&host_key(&server, &device_id)?, &id)?;
-                return Ok(format!("{id}.{secret}"));
-            }
-            let rotate = action == "rotate";
-            let question = if rotate {
-                i18n::text(
-                    "更换本机配对密钥？所有控制端都需要重新配对。",
-                    "Replace this host’s pairing key? All controllers will need to pair again.",
-                )
-            } else {
-                i18n::text("显示本机配对密钥？只通过可信渠道交给自己的控制端。","Reveal this host’s pairing key? Share it only with your own controllers over a trusted channel.")
-            };
-            desktop_access::confirm(&app, question.into())?;
-            if rotate
-                && (config::load_host_config().allow_remote_control
-                    || HostProcessManager::query_windows_service_status().installed)
-            {
-                return Err("endpoint_stop_first".into());
-            }
-            load_or_create(&host_path(&server, &device_id)?, rotate)
+            let until = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| INVALID)?
+                .as_secs()
+                + 300;
+            let id = format!("assist_{until}-{:032x}", u128::from_be_bytes(random()?));
+            let secret = invitation_key(&host_key(&server, device_id, account_scope)?, &id)?;
+            Ok(format!("{id}.{secret}"))
         }
         _ => Err(INVALID.into()),
     }
@@ -243,18 +231,61 @@ mod tests {
     fn independent_pairing_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local");
-        let first = load_or_create(&path, false).unwrap();
-        assert_eq!(first, load_or_create(&path, false).unwrap());
-        assert_ne!(first, load_or_create(&path, true).unwrap());
+        let first = load_or_create(&path).unwrap();
+        assert_eq!(first, load_or_create(&path).unwrap());
+
         assert!(write(&path, "xdh1.invalid", true).is_err());
         fs::write(&path, "broken").unwrap();
-        assert!(load_or_create(&path, false).is_err());
+        assert!(load_or_create(&path).is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
         }
     }
+    #[test]
+    fn host_and_controller_keys_require_the_correct_account() {
+        let server = "https://desk.test";
+        let alice = r#"["https://desk.test","alice"]"#;
+        let bob = r#"["https://desk.test","bob"]"#;
+        for path in [host_path, controller_path] {
+            let first = path(server, "dev", alice);
+            let second = path(server, "dev", bob);
+            assert_ne!(first.unwrap(), second.unwrap());
+            assert!(path(server, "dev", "").is_err());
+            assert!(path("https://other.test", "dev", alice).is_err());
+        }
+        let host = host_path(server, "dev", alice).unwrap();
+        assert!(host
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("host-account-"));
+        let controller = controller_path(server, "dev", alice).unwrap();
+        let account = crate::port_forward::forward_account(server, "alice");
+        assert_eq!(
+            controller
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            format!("controller-account-{account}")
+        );
+    }
+
+    #[test]
+    fn only_account_and_invite_are_available() {
+        for action in ["account", "invite"] {
+            assert!(serde_json::from_value::<EndpointAction>(action.into()).is_ok());
+        }
+        for action in ["show", "import", "rotate", "forget"] {
+            assert!(serde_json::from_value::<EndpointAction>(action.into()).is_err());
+        }
+    }
+
     #[test]
     fn scoped_invite() {
         let key = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";

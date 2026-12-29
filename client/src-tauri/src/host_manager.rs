@@ -20,6 +20,7 @@ pub struct WinServiceStatus {
 #[allow(dead_code)]
 pub(crate) struct HostLaunchParams {
     pub(crate) endpoint_key: String,
+    pub(crate) account_access_scope: String,
     pub(crate) language: &'static str,
     pub(crate) server_url: String,
     pub(crate) server_pin: Option<String>,
@@ -39,7 +40,23 @@ pub(crate) struct HostLaunchParams {
 }
 
 impl HostLaunchParams {
+    // Recheck after acquiring the launch lock, including when an uninstalled
+    // service would otherwise restart a sidecar with its cached permissions.
+    fn check_access(&self, saved: &crate::config::HostConfig) -> Result<(), String> {
+        let scope = crate::device_identity::approved_account_scope(
+            saved,
+            &self.server_url,
+            &self.device_id,
+            &self.token,
+        )?;
+        if self.account_access_scope != scope {
+            return Err("settings_changed".into());
+        }
+        Ok(())
+    }
+
     fn apply_host_options(&self, cmd: &mut Command) {
+        cmd.arg("--account-access");
         if self.allow_terminal {
             cmd.arg("-allow-terminal");
         }
@@ -103,8 +120,9 @@ fn service_command(params: &HostLaunchParams) -> Result<Command, String> {
 #[cfg(windows)]
 fn sync_service(params: &HostLaunchParams, mode: &str) -> Result<(), String> {
     use std::time::{Duration, Instant};
-    let mut process = service_command(params)?
-        .args(["-service-sync", mode])
+    let mut cmd = service_command(params)?;
+    let mut process = cmd
+        .args(["--account-access", "-service-sync", mode])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -272,9 +290,9 @@ impl HostProcessManager {
                 .lock()
                 .ok()
                 .and_then(|g| g.clone())
-                .filter(|params| saved.allow_remote_control && _session.matches(params)
-                    && crate::config::effective_server_url(&saved) == crate::config::normalize_server_url(&params.server_url))
+                .filter(|params| _session.matches(params))
                 .ok_or_else(|| crate::i18n::text("请先登录并开启「允许同账号控制本设备」后再安装系统服务", "Sign in and allow remote control from this account before installing the service").to_string())?;
+            params.check_access(&saved)?;
             // Only locally approved, persisted settings may reach the service.
             {
                 let cfg = &saved;
@@ -370,6 +388,7 @@ impl HostProcessManager {
         let service_running = Self::query_windows_service_status().running;
         // Keep the whole check / stop / spawn / publish transaction atomic.
         let mut child = self.child.lock().map_err(|e| e.to_string())?;
+        params.check_access(&crate::config::load_host_config())?;
         #[cfg(windows)]
         if generation != self.stop_generation.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(false);
@@ -384,8 +403,8 @@ impl HostProcessManager {
                 // SCM reconciliation does not own the child or launch-parameter locks.
                 drop(last);
                 drop(child);
-                // Only a completed device registration requests reconciliation.
-                // Normal settings changes and process polling never restart SCM.
+                // Registration and explicit access changes can reconcile SCM.
+                // Process polling never restarts the service.
                 if let Some(mode) = _service_sync {
                     sync_service(&params, mode)?;
                 }
@@ -538,6 +557,7 @@ mod runtime_status_tests {
 
     #[test]
     fn concurrent_host_starts() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use std::os::unix::fs::PermissionsExt;
         use std::{env, fs, thread};
         if env::var_os("XDESK_TEST_HOST_MANAGER").is_none() {
@@ -556,33 +576,104 @@ mod runtime_status_tests {
         }
         let dir = HostProcessManager::state_dir();
         fs::create_dir(&dir).unwrap();
+        let account = r#"["local","alice"]"#.to_owned();
+        let identity =
+            crate::device_identity::local_device_identity(account.clone(), false).unwrap();
+        let grant =
+            serde_json::json!({"sub":"alice","device":identity.id,"grant":"hostgrant_test"});
+        let token = format!(
+            "xdh1.{}.signature",
+            URL_SAFE_NO_PAD.encode(grant.to_string())
+        );
+        crate::config::edit_host_config(|cfg| {
+            cfg.allow_remote_control = true;
+            cfg.custom_server_url = Some("local".into());
+        })
+        .unwrap();
         let host = dir.join("xdesk-host");
-        fs::write(&host, "#!/bin/sh\necho start >> \"$HOME/.xdesk/events\"\nread line\necho stop >> \"$HOME/.xdesk/events\"\n").unwrap();
+        fs::write(
+            &host,
+            r#"#!/bin/sh
+event=start
+for arg do
+    if [ "$arg" = "--account-access" ]; then event=automatic; fi
+done
+echo "$event" >> "$HOME/.xdesk/events"
+read line
+echo stop >> "$HOME/.xdesk/events"
+"#,
+        )
+        .unwrap();
         fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
         let manager = HostProcessManager::default();
-        let start = |hz| manager.start(HostLaunchParams {
-            language: crate::i18n::locale(), server_url: "local".into(), server_pin: None,
-            endpoint_key: "fixture".into(), token: "xdh1.test.fixture".into(), device_id: "id".into(), device_name: "host".into(),
-            launchers: "[]".into(), allow_terminal: false, disable_files: false,
-            lock_on_disconnect: false, virtual_display: true, virtual_display_res: "1920x1080".into(),
-            virtual_display_hz: hz, privacy_screen: false, encoder: "auto".into(), resource_dir: Some(dir.clone()),
-        }, None).unwrap();
+        let params = HostLaunchParams {
+            account_access_scope: account.clone(),
+            language: crate::i18n::locale(),
+            server_url: "local".into(),
+            server_pin: None,
+            endpoint_key: "fixture".into(),
+            token: token.clone(),
+            device_id: identity.id.clone(),
+            device_name: "host".into(),
+            launchers: "[]".into(),
+            allow_terminal: false,
+            disable_files: false,
+            lock_on_disconnect: false,
+            virtual_display: true,
+            virtual_display_res: "1920x1080".into(),
+            virtual_display_hz: 60,
+            privacy_screen: false,
+            encoder: "auto".into(),
+            resource_dir: Some(dir.clone()),
+        };
+
+        // A saved pre-upgrade permission cannot launch a sidecar.
+        assert!(manager.start(params.clone(), None).is_err());
+        assert!(!dir.join("events").exists());
+        crate::config::edit_host_config(|cfg| {
+            cfg.allow_remote_control = true;
+            cfg.desktop_role = Some(crate::config::DesktopRole::Both);
+            cfg.account_access_scope = Some(account);
+        })
+        .unwrap();
+        let start = |hz| {
+            manager
+                .start(
+                    HostLaunchParams {
+                        virtual_display_hz: hz,
+                        ..params.clone()
+                    },
+                    None,
+                )
+                .unwrap()
+        };
         thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| assert!(start(60)));
             }
         });
         assert!(start(120));
-        let session = ServiceSession { server_url: "local".into(), token: "xdh1.test.fixture".into(), device_id: "id".into() };
-        {
-            let cached = manager.last_params.lock().unwrap();
-            let current = cached.as_ref().unwrap();
-            assert!(session.matches(current));
-            assert!(!ServiceSession { token: "old".into(), ..session }.matches(current));
+        let session = ServiceSession {
+            server_url: "local".into(),
+            token,
+            device_id: identity.id,
+        };
+        let saved = manager.last_params.lock().unwrap().clone().unwrap();
+        assert!(session.matches(&saved));
+        assert!(!ServiceSession {
+            token: "old".into(),
+            ..session
         }
+        .matches(&saved));
+
+        crate::config::edit_host_config(|cfg| cfg.account_access_scope = None).unwrap();
+        assert!(manager.start(saved, None).is_err());
         manager.stop();
         assert!(manager.last_params.lock().unwrap().is_none());
-        assert_eq!(fs::read_to_string(dir.join("events")).unwrap(), "start\nstop\nstart\nstop\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("events")).unwrap(),
+            "automatic\nstop\nautomatic\nstop\n"
+        );
         assert!(!HostProcessManager::pid_file_path().exists());
     }
 

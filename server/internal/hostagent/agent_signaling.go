@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/hostcredential"
 
 	"xdesk/server/internal/hostagent/hostnet"
 	"xdesk/server/internal/hostagent/sysmetrics"
+	"xdesk/server/internal/hostagent/winservice"
 
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/stream"
@@ -42,13 +45,34 @@ type signalingEnvelope struct {
 	Payload       json.RawMessage `json:"payload,omitempty"`
 }
 
-func (a *Agent) runWebSocketLoop(ctx context.Context) error {
-	a.ice.RefreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
-	wsURL := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
-	if supportsAssistance() {
-		wsURL += "&assistance=1"
+// A service can outlive the desktop app. Recheck its local grant before each
+// automatic pairing, even if an older service worker is still connected.
+func (a *Agent) accountAccessAllowed() bool {
+	if !a.cfg.AccountAccess || a.cfg.SessionSettings == "" {
+		return a.cfg.AccountAccess // standalone CLI has an explicit flag
 	}
-	conn, err := stream.DialSignaling(ctx, wsURL, a.token)
+	return winservice.ApprovedAccount(a.cfg.SessionSettings, a.cfg.ServerURL, hostcredential.DeviceOwner(a.token, a.cfg.DeviceID))
+}
+
+// The hints describe this host process only. Every request is still checked
+// against toolDenied and the active session's permissions.
+func (a *Agent) signalingURL() string {
+	endpoint := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
+	if supportsAssistance() {
+		endpoint += "&assistance=1"
+	}
+	return endpoint + "&files=" + strconv.FormatBool(a.toolDenied("files") == "") +
+		"&terminal=" + strconv.FormatBool(a.toolDenied("terminal") == "")
+}
+
+func (a *Agent) runWebSocketLoop(ctx context.Context) error {
+	// A service may still have the old command line after a failed restart.
+	// Stay offline until it is rebound, even if a controller cached the key.
+	if !a.accountAccessAllowed() {
+		return nil
+	}
+	a.ice.RefreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
+	conn, err := stream.DialSignaling(ctx, a.signalingURL(), a.token)
 	if err != nil {
 		return err
 	}
@@ -83,6 +107,10 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			case <-hbCtx.Done():
 				return
 			case <-t.C:
+				if !a.accountAccessAllowed() {
+					_ = conn.Close()
+					return
+				}
 				cpuPct, memPct := sysmetrics.Collect()
 				codecs := a.confirmedCodecs()
 				a.sendWS(signalingEnvelope{
@@ -107,6 +135,20 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		}
 		var env signalingEnvelope
 		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+		switch env.Type {
+		case "account.pair.request", "rtc.offer", "quic.offer", "relay.request", "device.preview.req", "device.command", "device.wake":
+			if !a.accountAccessAllowed() {
+				return nil
+			}
+		}
+		if env.Type == "account.pair.request" {
+			if env.From == "" && env.To == "" && env.Purpose == "" && endpointkey.AccountRequestID(env.SessionID) {
+				if sealed, err := endpointkey.SealAccountPairing(a.cfg.EndpointKey, a.cfg.DeviceID, env.Payload); err == nil {
+					a.sendWS(signalingEnvelope{Type: "account.pair.response", SessionID: env.SessionID, Payload: sealed})
+				}
+			}
 			continue
 		}
 		if assistanceID(env.SessionID) {

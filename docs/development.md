@@ -96,7 +96,7 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](../.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。准备正式版时必须查到标签提交在 `main` 上的 CI 运行记录。CI 运行期间可以构建草稿，只有 CI 成功后才能公开。若推送标签时 CI 记录尚未出现，可在记录出现后重跑发布工作流。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](engineering-standards.md#4-运维升级与构建产物红线)。
+日常开发在 `feature` 按功能提交并运行 CI。预览验收时，在 `dev` 用 `git merge --no-ff --no-commit feature` 归集已验证的改动，提交后立即在 `feature` 执行 `git merge --ff-only dev`。详见[三分支流转](engineering-standards.md)。推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](../.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。准备正式版时必须查到标签提交在 `main` 上的 CI 运行记录。CI 运行期间可以构建草稿，只有 CI 成功后才能公开。若推送标签时 CI 记录尚未出现，可在记录出现后重跑发布工作流。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](engineering-standards.md#4-运维升级与构建产物红线)。
 
 发布资产逐件上传，单件失败后按 5、10、20 秒退避，最多尝试四次。每次上传前再次确认 Release 仍为草稿，避免对公开版本执行覆盖上传。上传重试可用 `python3 scripts/test-upload-release-assets.py` 本地验证。
 

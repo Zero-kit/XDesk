@@ -96,8 +96,8 @@ func TestAV1ActiveOverloadAndLowerFPSRetry(t *testing.T) {
 			}
 			awaitRelaySignal(t, conn.started)
 			close(conn.resume)
-			s.relayWS.stop()
-			awaitRelaySignal(t, s.relayWS.done)
+			s.relayWS.Stop()
+			awaitRelaySignal(t, s.relayWS.Done())
 			if len(conn.packets) != 1 {
 				t.Fatalf("expected one change: %q", conn.packets)
 			}
@@ -210,8 +210,8 @@ func TestAV1PressureUpgradesOriginalOnce(t *testing.T) {
 	}
 	awaitRelaySignal(t, conn.started)
 	close(conn.resume)
-	s.relayWS.stop()
-	awaitRelaySignal(t, s.relayWS.done)
+	s.relayWS.Stop()
+	awaitRelaySignal(t, s.relayWS.Done())
 	if len(conn.packets) != 1 || !s.autoAV1Candidate() {
 		t.Fatalf("upgrade repeated or lost: %q", conn.packets)
 	}

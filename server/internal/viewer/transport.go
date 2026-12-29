@@ -56,7 +56,7 @@ func (t wsRelayMediaTransport) sendFramed(prefix byte, raw []byte) bool {
 	t.s.relayMu.Lock()
 	writer := t.s.relayWS
 	t.s.relayMu.Unlock()
-	return writer != nil && writer.send(prefix, raw)
+	return writer != nil && writer.Send(prefix, raw)
 }
 
 func (t wsRelayMediaTransport) SendInputRaw(raw []byte) bool {

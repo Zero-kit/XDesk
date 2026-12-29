@@ -199,8 +199,8 @@ func TestMouseWheelOrdersPendingPositionAndModifiers(t *testing.T) {
 	root.SendMouseRel(12, -4)
 	root.SendMouseWheel(-120)
 	close(conn.resume)
-	active.relayWS.stop()
-	awaitRelaySignal(t, active.relayWS.done)
+	active.relayWS.Stop()
+	awaitRelaySignal(t, active.relayWS.Done())
 	if len(conn.packets) != 6 {
 		t.Fatalf("unexpected packet count: %d", len(conn.packets))
 	}
@@ -229,8 +229,8 @@ func TestMouseMotionFlushesPendingInputReset(t *testing.T) {
 	defer timer.Stop()
 	s.flushMouseMotion(timer)
 	close(conn.resume)
-	s.relayWS.stop()
-	awaitRelaySignal(t, s.relayWS.done)
+	s.relayWS.Stop()
+	awaitRelaySignal(t, s.relayWS.Done())
 	if len(conn.packets) != 2 || conn.packets[0][0] != stream.RelayControl ||
 		string(conn.packets[0][1:]) != `{"type":"input.reset"}` ||
 		conn.packets[1][0] != stream.RelayInput ||

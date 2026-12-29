@@ -20,6 +20,7 @@ import (
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/audio"
 	"xdesk/server/internal/viewer/recovery"
+	"xdesk/server/internal/viewer/relayqueue"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
@@ -146,7 +147,7 @@ type Session struct {
 	ctrlDC  *webrtc.DataChannel
 
 	relayMu sync.Mutex
-	relayWS *relayWriter
+	relayWS *relayqueue.Writer
 
 	quicMu      sync.Mutex
 	quicClient  *qstream.ClientConn

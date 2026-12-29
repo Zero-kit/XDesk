@@ -41,8 +41,8 @@ func TestDecoderQueuePreservesReferencesAndReportsDrops(t *testing.T) {
 	}
 	route.evaluateABR(-1, drops, time.Now())
 	close(conn.resume)
-	route.relayWS.stop()
-	awaitRelaySignal(t, route.relayWS.done)
+	route.relayWS.Stop()
+	awaitRelaySignal(t, route.relayWS.Done())
 	var telemetry struct {
 		Type  string
 		Drops int64 `json:"dropped_delta"`

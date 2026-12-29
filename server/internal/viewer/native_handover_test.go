@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/quic-go/quic-go"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/viewer/relayqueue"
 )
 
 func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
@@ -473,7 +474,8 @@ func TestNativeHandoverCancelsCandidateWhenPromoteCannotSend(t *testing.T) {
 	root.gotFirstFrame.Store(true)
 	root.mainDisplay.Store(true)
 	root.transportMode = "ws-relay"
-	root.relayWS = &relayWriter{queue: make(chan relayFrame, 2)}
+	conn := stallRelay(t, root)
+	close(conn.resume)
 
 	child := NewSession(Config{}, Callbacks{})
 	child.ctx, child.cancel = context.WithCancel(root.ctx)
@@ -486,18 +488,19 @@ func TestNativeHandoverCancelsCandidateWhenPromoteCannotSend(t *testing.T) {
 	if child.ctx.Err() == nil || root.routed() != root {
 		t.Fatal("failed promotion must cancel the candidate and keep the relay active")
 	}
-	for _, want := range []bool{true, false} {
-		select {
-		case frame := <-root.relayWS.queue:
-			var got struct {
-				Type    string `json:"type"`
-				Standby bool   `json:"standby"`
-			}
-			if err := json.Unmarshal(frame.packet[1:], &got); err != nil || got.Type != "stream.standby" || got.Standby != want {
-				t.Fatalf("expected relay standby=%t, got %s", want, frame.packet[1:])
-			}
-		default:
-			t.Fatal("missing relay standby control")
+	root.relayWS.Stop()
+	awaitRelaySignal(t, root.relayWS.Done())
+	if len(conn.packets) != 2 {
+		t.Fatalf("expected two standby packets, got %d", len(conn.packets))
+	}
+	for i, want := range []bool{true, false} {
+		packet := conn.packets[i]
+		var got struct {
+			Type    string `json:"type"`
+			Standby bool   `json:"standby"`
+		}
+		if err := json.Unmarshal(packet[1:], &got); err != nil || got.Type != "stream.standby" || got.Standby != want {
+			t.Fatalf("expected relay standby=%t, got %s", want, packet[1:])
 		}
 	}
 }
@@ -570,7 +573,7 @@ func TestStreamPrefsWSHEVC(t *testing.T) {
 	defer s.cancel()
 	s.connected.Store(true)
 	s.transportMode = "ws-relay"
-	s.relayWS = newRelayWriter(conn, &s.inputSent)
+	s.relayWS = relayqueue.New(conn, &s.inputSent)
 	defer s.closeRelay()
 
 	readPrefs := func() map[string]any {

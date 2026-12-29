@@ -14,6 +14,7 @@ import (
 
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/relayqueue"
 )
 
 func (s *Session) localCapabilities() stream.StreamCapabilities {
@@ -357,10 +358,10 @@ func (s *Session) startWSRelay(a *attempt) {
 		return
 	}
 
-	writer := newRelayWriter(secure, &s.inputSent)
+	writer := relayqueue.New(secure, &s.inputSent)
 	s.relayWS = writer
 	s.relayMu.Unlock()
-	defer writer.stop()
+	defer writer.Stop()
 	defer conn.Close()
 
 	s.sendCurrentPrefs()

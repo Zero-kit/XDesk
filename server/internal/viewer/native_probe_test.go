@@ -33,7 +33,7 @@ func TestNativeProbeRecoversMissingDisplayOnly(t *testing.T) {
 		t.Fatal("known secondary display must keep its relay")
 	}
 	root.drainRelay()
-	awaitRelaySignal(t, root.relayWS.done)
+	awaitRelaySignal(t, root.relayWS.Done())
 	if len(relay.packets) != 1 || string(relay.packets[0][1:]) != `{"type":"display.list"}` {
 		t.Fatalf("unexpected display refreshes: %q", relay.packets)
 	}

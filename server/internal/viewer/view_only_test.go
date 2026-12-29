@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/viewer/relayqueue"
 )
 
 func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
@@ -38,7 +40,7 @@ func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
 
 	s := NewSession(Config{ClipboardMode: "text_only"}, Callbacks{})
 	s.transportMode = "ws-relay"
-	s.relayWS = newRelayWriter(conn, &s.inputSent)
+	s.relayWS = relayqueue.New(conn, &s.inputSent)
 	defer s.closeRelay()
 	s.connected.Store(true)
 	next := func(want string) map[string]any {
@@ -183,8 +185,8 @@ func TestDelayedFocusReleasePrecedesNewInputAfterRestore(t *testing.T) {
 				t.Fatal("stale or lost post-focus motion")
 			}
 			close(conn.resume)
-			active.relayWS.stop()
-			awaitRelaySignal(t, active.relayWS.done)
+			active.relayWS.Stop()
+			awaitRelaySignal(t, active.relayWS.Done())
 			want := []string{"key", "mb", "key", "mb"}
 			if tc.reason&releaseFocus != 0 {
 				want = append(want, "input.reset")
@@ -220,8 +222,8 @@ func TestHiddenStreamSkipsRecoveryAndAdaptiveFeedback(t *testing.T) {
 	s.VideoPresented()
 	s.RequestKeyframe()
 	close(conn.resume)
-	s.relayWS.stop()
-	awaitRelaySignal(t, s.relayWS.done)
+	s.relayWS.Stop()
+	awaitRelaySignal(t, s.relayWS.Done())
 	if !s.attempt.Load().watch.presented || len(conn.packets) != 1 || string(conn.packets[0][1:]) != `{"type":"keyframe.req"}` {
 		t.Fatalf("unexpected restore packets %q", conn.packets)
 	}

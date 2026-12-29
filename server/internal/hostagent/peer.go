@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"time"
+	"xdesk/server/internal/hostagent/consent"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -110,6 +111,16 @@ func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peer
 }
 
 func (a *Agent) connectPeer(slot *peerSlot, env signalingEnvelope) {
+	if a.cfg.ConfirmConnections {
+		// Keep the approved transport rather than opening an unattended upgrade.
+		if slot.previous != nil || !a.consentGate.Allow(slot.ctx, consent.Prompt) {
+			if slot.ctx.Err() == nil {
+				a.sendWS(signalingEnvelope{Type: "rtc.hangup", To: env.From, SessionID: slot.session})
+			}
+			a.retirePeer(slot)
+			return
+		}
+	}
 	if slot.ctx.Err() == nil {
 		switch env.Type {
 		case "rtc.offer":

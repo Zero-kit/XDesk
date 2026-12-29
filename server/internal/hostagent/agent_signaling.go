@@ -62,7 +62,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()
 	var forward *portforward.HostSignaling
-	if a.cfg.PortForward != nil {
+	if a.cfg.PortForward != nil && !a.cfg.ConfirmConnections {
 		forward = portforward.NewHostSignaling(a.cfg.PortForward, a.cfg.ServerURL, a.token, func(msg portforward.Signal) {
 			a.sendWS(signalingEnvelope{Type: msg.Type, Purpose: msg.Purpose, To: msg.To, SessionID: msg.SessionID,
 				Payload: msg.Payload, Error: msg.Error})
@@ -116,6 +116,9 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		}
 		switch env.Type {
 		case "device.preview.req":
+			if a.cfg.ConfirmConnections {
+				continue
+			}
 			if env.SessionID != "" {
 				go a.capturePreviewRequest(hbCtx, env.SessionID, CapturePreviewJPEG)
 			}
@@ -124,7 +127,15 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 				continue
 			}
 			if slot := a.reservePeer(ctx, env); slot != nil {
-				go a.connectPeer(slot, env)
+				if a.cfg.ConfirmConnections {
+					go func() {
+						stop := context.AfterFunc(hbCtx, slot.cancel)
+						defer stop()
+						a.connectPeer(slot, env)
+					}()
+				} else {
+					go a.connectPeer(slot, env)
+				}
 			}
 		case "rtc.ice":
 			a.handleRemoteICE(env)
@@ -142,6 +153,10 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 				}(env)
 			}
 		case "device.command":
+			if a.cfg.ConfirmConnections {
+				a.sendWS(signalingEnvelope{Type: "device.command.ack", SessionID: env.SessionID, Error: "local_approval_required"})
+				continue
+			}
 			if strings.TrimSpace(env.SessionID) == "" || (env.DeviceID != "" && env.DeviceID != a.cfg.DeviceID) {
 				continue
 			}

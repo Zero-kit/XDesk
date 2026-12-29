@@ -51,6 +51,7 @@ func main() {
 	bitrate := flag.Int("bitrate", product.CaptureBitrateKbps, "Target H.264 bitrate in kbps")
 	testLauncher := flag.Bool("test-launcher", false, "Test one locally configured launch entry")
 	launchers := flag.String("launchers", envOr("XDESK_LAUNCHERS", "[]"), "Local application and Steam allowlist (JSON)")
+	confirm := flag.Bool("confirm-connections", envBool("XDESK_CONFIRM_CONNECTIONS"), "Require local approval for incoming connections")
 	allowTerminal := flag.Bool("allow-terminal", false, "Allow a separate remote terminal session")
 	disableFiles := flag.Bool("disable-files", false, "Disable remote file operations")
 	lockOnDisconnect := flag.Bool("lock-on-disconnect", false, "Lock Windows workstation when last viewer disconnects")
@@ -257,6 +258,7 @@ func main() {
 		BitrateKbps:          *bitrate,
 		Launchers:            *launchers,
 		AllowTerminal:        *allowTerminal,
+		ConfirmConnections:   *confirm,
 		DisableFiles:         *disableFiles,
 		LockOnDisconnect:     *lockOnDisconnect,
 		VirtualDisplay:       *virtualDisplay,

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/consent"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
@@ -27,6 +28,7 @@ import (
 const Version = product.Version
 
 type Config struct {
+	ConfirmConnections   bool
 	PortForward          *portforward.Host
 	SessionSettings      string
 	Launchers            string
@@ -51,6 +53,7 @@ type Config struct {
 }
 
 type Agent struct {
+	consentGate   consent.Gate
 	extension     extensionManager
 	captures      captureLifetime
 	displayRoute  sync.RWMutex

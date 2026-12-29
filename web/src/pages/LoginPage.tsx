@@ -67,7 +67,10 @@ export function LoginPage({
   onServerUrlChange,
   onSuccess,
 }: LoginPageProps) {
-  const isFirstSetup = health?.initialized === false;
+  const [setupRequested, setSetupRequested] = useState(false);
+  const [setupToken, setSetupToken] = useState("");
+  const legacySetup = health?.initialized === false;
+  const isFirstSetup = legacySetup || (setupRequested && health?.registration_open === false);
   const [isRegister, setIsRegister] = useState(false);
   const [setupStep, setSetupStep] = useState<1 | 2>(1);
   const [pendingAuth, setPendingAuth] = useState<{ user: User; sessionId: string } | null>(null);
@@ -111,6 +114,10 @@ export function LoginPage({
 
   useEffect(() => {
     if (!health?.registration_open) setIsRegister(false);
+    if (health?.registration_open) {
+      setSetupRequested(false);
+      setSetupToken("");
+    }
   }, [health]);
 
   const handleCheckUpdate = async () => {
@@ -182,7 +189,7 @@ export function LoginPage({
       }
       const registering = isFirstSetup || isRegister;
       const res = registering
-        ? await register(username, password, deviceName, clientInfo)
+        ? await register(username, password, deviceName, clientInfo, isFirstSetup && !legacySetup ? setupToken.trim() : undefined)
         : await login(username, password, deviceName, clientInfo, factor?.trim());
       if (!res?.token || !res.session_id || !res.user?.id) {
         setError(tr("serverUnexpectedResponse"));
@@ -191,6 +198,8 @@ export function LoginPage({
       setStoredToken(res.token);
 
       if (registering && res.user.is_admin) {
+        setSetupToken("");
+        setPassword("");
         try {
           const adm = await fetchAdminSettings();
           setSetupAdminCfg(adm);
@@ -207,7 +216,8 @@ export function LoginPage({
       onSuccess(res.user, res.session_id);
     } catch (err) {
       if (err instanceof ApiError && (err.code === "factor_required" || err.code === "invalid_factor")) setFactor("");
-      setError(err instanceof ApiError ? err.message : tr("serverUnreachable"));
+      setError(err instanceof ApiError && err.code === "registration_closed" && isFirstSetup
+        ? tr("setupUnavailable") : err instanceof ApiError ? err.message : tr("serverUnreachable"));
     } finally {
       setLoading(false);
     }
@@ -325,6 +335,8 @@ export function LoginPage({
                   setPassword("");
                   setPasswordVisible(false);
                   setIsRegister(false);
+                  setSetupRequested(false);
+                  setSetupToken("");
                 }
                 onServerUrlChange(result);
               }}
@@ -380,6 +392,11 @@ export function LoginPage({
               </div>
             </div>
 
+            {isFirstSetup && !legacySetup && <label className="grid gap-1.5 text-[13px] font-medium">
+              {tr("setupToken")}
+              <Input required type="password" autoComplete="off" value={setupToken} placeholder={tr("setupTokenTip")}
+                onChange={e => setSetupToken(e.target.value)} className="h-10 text-[14px]" />
+            </label>}
             {factor !== null && !isRegister && !isFirstSetup && <label className="grid gap-1 text-sm">{tr("factorCode")}
               <Input autoFocus required autoComplete="one-time-code" value={factor} onChange={e => setFactor(e.target.value)} />
             </label>}
@@ -419,6 +436,20 @@ export function LoginPage({
             onSkip={() => pendingAuth && onSuccess(pendingAuth.user, pendingAuth.sessionId)}
             onSubmit={handleCompleteSetup}
           />
+        )}
+
+        {setupStep === 1 && !legacySetup && !serverEditorOpen && health?.registration_open === false && (
+          <button type="button" disabled={loading}
+            className="text-center text-[12px] text-muted-foreground hover:text-card-foreground underline underline-offset-4"
+            onClick={() => {
+              setError("");
+              setFactor(null);
+              setPassword("");
+              setSetupToken("");
+              setSetupRequested(!setupRequested);
+            }}>
+            {isFirstSetup ? tr("alreadyRegisteredSignIn") : tr("initialAdmin")}
+          </button>
         )}
 
         {!showWizard && !serverEditorOpen && health?.registration_open && (

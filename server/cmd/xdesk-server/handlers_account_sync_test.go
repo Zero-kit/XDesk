@@ -11,7 +11,7 @@ import (
 )
 
 func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
-	_, ts := setupTestServer(t)
+	srv, ts := setupTestServer(t)
 	request := func(method, path, token string, body any, want int) map[string]any {
 		t.Helper()
 		code, out := doJSON(t, method, ts.URL+path, token, body)
@@ -20,10 +20,14 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 		}
 		return out
 	}
-	register := func(name string) string {
-		return request("POST", "/api/auth/register", "", map[string]any{"username": name, "password": "password123-fixture"}, 200)["token"].(string)
+	register := func(name, setup string) string {
+		return request("POST", "/api/auth/register", "", map[string]any{"setup_token": setup, "username": name, "password": "password123-fixture"}, 200)["token"].(string)
 	}
-	a, b := register("alice"), register("bob")
+	a := register("alice", testSetupToken)
+	if err := srv.store.SetSetting("registration_open", "true"); err != nil {
+		t.Fatal(err)
+	}
+	b := register("bob", "")
 	const snapshot = "/api/account/sync"
 	const account = "/api/account/preferences"
 	const device = "/api/account/device-preferences/host-a"
@@ -152,7 +156,7 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 }
 
 func TestAccountTemplatesOwnershipAndCascade(t *testing.T) {
-	_, ts := setupTestServer(t)
+	srv, ts := setupTestServer(t)
 	send := func(method, path, token string, body any, want int) map[string]any {
 		t.Helper()
 		code, data := doJSON(t, method, ts.URL+path, token, body)
@@ -161,10 +165,14 @@ func TestAccountTemplatesOwnershipAndCascade(t *testing.T) {
 		}
 		return data
 	}
-	signup := func(user string) string {
-		return send("POST", "/api/auth/register", "", map[string]any{"username": user, "password": "password123-fixture"}, 200)["token"].(string)
+	signup := func(user, setup string) string {
+		return send("POST", "/api/auth/register", "", map[string]any{"setup_token": setup, "username": user, "password": "password123-fixture"}, 200)["token"].(string)
 	}
-	owner, other := signup("alice"), signup("bob")
+	owner := signup("alice", testSetupToken)
+	if err := srv.store.SetSetting("registration_open", "true"); err != nil {
+		t.Fatal(err)
+	}
+	other := signup("bob", "")
 	send("POST", "/api/devices/register", owner, map[string]any{"id": "target", "name": "Target"}, 200)
 	const forward = "/api/account/port-forward-rules"
 	const touch = "/api/account/touch-layouts"
@@ -231,7 +239,9 @@ func TestTouchLayoutFreshLoginAndIndependentDirections(t *testing.T) {
 		return result
 	}
 	credentials := map[string]any{"username": "touch-owner", "password": "password123-fixture"}
+	credentials["setup_token"] = testSetupToken
 	desktop := call("POST", "/api/auth/register", "", credentials)["token"].(string)
+	delete(credentials, "setup_token")
 	call("POST", "/api/devices/register", desktop, map[string]any{"id": "desktop", "name": "Desktop"})
 	call("PATCH", "/api/account/preferences", desktop, map[string]any{"theme": "dark"})
 	oldMobile := call("POST", "/api/auth/login", "", credentials)["token"].(string)

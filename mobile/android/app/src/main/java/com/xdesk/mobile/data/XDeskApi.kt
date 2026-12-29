@@ -83,7 +83,7 @@ internal fun verifiedHealth(
     rttMs: Long,
 ): HealthInfo {
     require(status == "ok" && version is String && version.isNotBlank() &&
-        initialized is Boolean && registrationOpen is Boolean) { "Invalid XDesk health response" }
+        (initialized == null || initialized is Boolean) && registrationOpen is Boolean) { "Invalid XDesk health response" }
     return HealthInfo("ok", version, rttMs, registrationOpen)
 }
 
@@ -242,8 +242,8 @@ class XDeskApi(
     suspend fun login(serverUrl: String, username: String, password: String, code: String = ""): Result<AuthSession> =
         authenticate(serverUrl, "/api/auth/login", username, password, code)
 
-    suspend fun register(serverUrl: String, username: String, password: String): Result<AuthSession> =
-        authenticate(serverUrl, "/api/auth/register", username, password)
+    suspend fun register(serverUrl: String, username: String, password: String, setupToken: String = ""): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/register", username, password, setupToken = setupToken)
 
     private suspend fun authenticate(
         serverUrl: String,
@@ -251,6 +251,7 @@ class XDeskApi(
         username: String,
         password: String,
         code: String = "",
+        setupToken: String = "",
     ): Result<AuthSession> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -260,6 +261,7 @@ class XDeskApi(
                     put("username", username.trim())
                     put("password", password)
                     if (code.isNotBlank()) put("code", code.trim())
+                    if (setupToken.isNotBlank()) put("setup_token", setupToken.trim())
                     put("device_name", "Android (${Build.MODEL})")
                     put("client_info", "XDesk Android ${Build.VERSION.RELEASE}")
                 }
@@ -279,7 +281,7 @@ class XDeskApi(
                             when (err) {
                                 "factor_required", "invalid_factor" -> msgText(R.string.factor_required)
                                 "invalid_credentials" -> msgText(R.string.incorrect_username_or_password)
-                                "registration_closed" -> msgText(R.string.registration_closed)
+                                "registration_closed" -> msgText(if (setupToken.isBlank()) R.string.registration_closed else R.string.setup_unavailable)
                                 "username_already_exists" -> msgText(R.string.username_already_taken)
                                 "password_min_15" -> msgText(R.string.password_too_short)
                                 "username_too_short", "invalid_username_or_password_min_6" -> msgText(R.string.invalid_credentials_length)

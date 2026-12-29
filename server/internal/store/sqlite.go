@@ -146,49 +146,27 @@ func createUser(db mutationExecutor, u User) error {
 	return err
 }
 
-// RegisterUser atomically inserts a new user, promoting only the very first user to admin
-// and rejecting subsequent registrations when registration_open is false.
-func (s *Store) RegisterUser(u User) (User, error) {
+// Registration and first-admin initialization are disjoint operations.
+// Recheck inside the transaction after the HTTP handler's password hashing.
+func (s *Store) RegisterUser(u User, initialize bool) (User, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return u, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var count int
-	if err := tx.QueryRow(`SELECT COUNT(1) FROM users`).Scan(&count); err != nil {
+	defer tx.Rollback()
+	var empty, open bool
+	if err = tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM users),
+      EXISTS(SELECT 1 FROM settings WHERE key='registration_open' AND value='true')`).Scan(&empty, &open); err != nil {
 		return u, err
 	}
-	if count > 0 {
-		var regOpen string
-		err := tx.QueryRow(`SELECT value FROM settings WHERE key = 'registration_open'`).Scan(&regOpen)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return u, err
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			regOpen = "true"
-		}
-		if regOpen != "true" {
-			return u, ErrForbidden
-		}
+	if initialize != empty || (!initialize && !open) {
+		return u, ErrForbidden
 	}
-
-	u.IsAdmin = count == 0
-	adminInt := 0
-	if u.IsAdmin {
-		adminInt = 1
-	}
-	_, err = tx.Exec(
-		`INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?)`,
-		u.ID, strings.ToLower(strings.TrimSpace(u.Username)), u.PasswordHash, adminInt, u.CreatedAt,
-	)
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
-			return u, ErrConflict
-		}
+	u.IsAdmin = initialize
+	if err = createUser(tx, u); err != nil {
 		return u, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err = tx.Commit(); err != nil {
 		return u, err
 	}
 	return u, nil

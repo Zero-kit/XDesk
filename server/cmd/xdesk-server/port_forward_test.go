@@ -35,7 +35,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			t.Cleanup(ts.Close)
 			ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
 			defer cancel()
-			code, registered := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]string{
+			code, registered := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken,
 				"username": "forwarder", "password": "password123-fixture",
 			})
 			if code != http.StatusOK {

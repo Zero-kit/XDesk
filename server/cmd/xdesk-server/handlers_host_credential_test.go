@@ -23,7 +23,9 @@ func TestIndependentHostCredential(t *testing.T) {
 		return data
 	}
 	login := map[string]string{"username": "owner", "password": "strong test password"}
+	login["setup_token"] = testSetupToken
 	user := request(200, "POST", "auth/register", "", login)["token"].(string)
+	delete(login, "setup_token")
 	for _, id := range []string{"a", "b"} {
 		request(200, "POST", "devices/register", user, map[string]any{"id": id, "allow_remote_control": id == "a"})
 	}

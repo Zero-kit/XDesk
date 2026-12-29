@@ -22,6 +22,8 @@ services:
       # - XDESK_TLS_KEY=/app/tls/privkey.pem
       # 自签名和外部证书均可关闭明文入口。
       # - XDESK_HTTPS_ONLY=true
+      # Set privately before first startup to avoid printing a setup token.
+      - XDESK_SETUP_TOKEN=${XDESK_SETUP_TOKEN:-}
       - XDESK_JWT_SECRET=${XDESK_JWT_SECRET:-}
       # 默认禁止 TURN 向私网和 CGNAT 目标转发。仅在可信内网确需此功能时设为 false。
       - XDESK_TURN_DENY_PRIVATE=${XDESK_TURN_DENY_PRIVATE:-true}

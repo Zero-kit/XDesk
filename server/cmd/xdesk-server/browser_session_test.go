@@ -11,7 +11,7 @@ import (
 
 func TestHTTPSBrowserSession(t *testing.T) {
 	s := newTestServer(t)
-	r := httptest.NewRequest("POST", "https://desk.example/api/auth/register", strings.NewReader(`{"username":"webtest","password":"valid-long-password"}`))
+	r := httptest.NewRequest("POST", "https://desk.example/api/auth/register", strings.NewReader(`{"setup_token":"`+testSetupToken+`","username":"webtest","password":"valid-long-password"}`))
 	r.Header.Set(auth.BrowserHeader, "start")
 	r.Header.Set("Origin", "https://desk.example")
 	w := httptest.NewRecorder()
@@ -49,7 +49,7 @@ func TestHTTPSBrowserSession(t *testing.T) {
 func TestBrowserStartRejectsMismatchedOrigin(t *testing.T) {
 	s := newTestServer(t)
 	for _, path := range []string{"login", "register"} {
-		r := httptest.NewRequest("POST", "https://desk.example/api/auth/"+path, strings.NewReader(`{"username":"webtest","password":"valid-long-password"}`))
+		r := httptest.NewRequest("POST", "https://desk.example/api/auth/"+path, strings.NewReader(`{"setup_token":"`+testSetupToken+`","username":"webtest","password":"valid-long-password"}`))
 		r.Header.Set(auth.BrowserHeader, "start")
 		r.Header.Set("Origin", "https://elsewhere.example")
 		w := httptest.NewRecorder()

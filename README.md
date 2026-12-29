@@ -47,7 +47,7 @@ For WebRTC timing, queue recovery, and input behavior during route changes, see 
    docker compose up -d --build
    ```
 
-   Open XDesk at the LAN address (for example, `https://192.168.1.20:8080`) and create the first admin account. If you use the generated certificate, compare its SHA-256 fingerprint with `docker compose logs xdesk-server` and [configure trust on each device](docs/deployment.md#同一端口使用-http-和-https). In the setup wizard, copy the LAN address for the other devices.
+   Open XDesk at the LAN address (for example, `https://192.168.1.20:8080`) and select **Set up first administrator**. Use the latest one-time token marked `[setup]` in `docker compose logs xdesk-server`. Keep these logs private. You may supply a random `XDESK_SETUP_TOKEN` before startup to keep the token out of logs. New installations disable subsequent registration by default. If you use the generated certificate, compare its SHA-256 fingerprint with `docker compose logs xdesk-server` and [configure trust on each device](docs/deployment.md#同一端口使用-http-和-https). In the setup wizard, copy the LAN address for the other devices.
 
 2. **On the computer you want to control**, install XDesk for Windows, macOS or Linux from the [Download Center](https://zero-kit.github.io/XDesk/#download). Paste the server address, select **Test and save**, sign in and enable **Allow remote control from this account** under **Host settings**. Grant the system permissions shown for that computer.
 

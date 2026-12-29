@@ -75,7 +75,7 @@ func TestWebListenerSamePort(t *testing.T) {
 	}
 	// Both WebSocket protocols use one authenticated server and token store.
 	base := "http://" + addr
-	code, login := doJSON(t, "POST", base+"/api/auth/register", "", map[string]string{"username": "sameport", "password": "test-password-fixture"})
+	code, login := doJSON(t, "POST", base+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken, "username": "sameport", "password": "test-password-fixture"})
 	if code != 200 {
 		t.Fatal(code)
 	}

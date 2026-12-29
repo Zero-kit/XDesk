@@ -1,7 +1,7 @@
 // Run from web/ after npm run build. Only the isolated loopback fixture is used.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -23,6 +23,8 @@ function authenticator(secret) {
   return String((digest.readUInt32BE(digest[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
 }
 
+const setupToken = randomUUID();
+
 async function exercise(page, url) {
   page.setDefaultTimeout(15000);
   const violations = [];
@@ -35,7 +37,7 @@ async function exercise(page, url) {
   const response = await page.goto(url);
   assert.match(response.headers()["content-security-policy"], /script-src 'self';/);
   const username = page.locator("input[autocomplete=username]");
-  const password = page.locator("input[type=password]");
+  const password = page.locator("input[autocomplete=new-password], input[autocomplete=current-password]");
   const value = "😀".repeat(15);
   const otp = page.locator("[autocomplete=one-time-code]");
   const click = name => page.getByRole("button", { name }).first().click();
@@ -46,6 +48,8 @@ async function exercise(page, url) {
     await click(/管理双因素认证|Manage two-factor/);
     await page.locator("input[autocomplete=current-password]").fill(value);
   }
+  await click(/初始化管理员|Set up first administrator/);
+  await page.getByLabel(/初始化令牌|Setup token/).fill(setupToken);
   await page.locator("input[autocomplete=new-password]").waitFor();
   await username.fill("localfixture");
   await page.evaluate(async () => {
@@ -91,7 +95,7 @@ try {
   await new Promise(resolve => probe.close(resolve));
   server = spawn(binary, [], {
     cwd: dir, stdio: "ignore",
-    env: { PATH: process.env.PATH, HOME: dir, XDESK_ADDR: addr, XDESK_DISABLE_TURN: "true", XDESK_DB_PATH: join(dir, "test.db") },
+    env: { PATH: process.env.PATH, HOME: dir, XDESK_ADDR: addr, XDESK_DISABLE_TURN: "true", XDESK_SETUP_TOKEN: setupToken, XDESK_DB_PATH: join(dir, "test.db") },
   });
   browser = await chromium.launch();
   const page = await browser.newPage({ ignoreHTTPSErrors: true, locale: "en-US" });

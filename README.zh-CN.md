@@ -47,7 +47,7 @@ WebRTC 媒体时钟、积压恢复和切线期间的输入行为见[串流恢复
    docker compose up -d --build
    ```
 
-   用局域网地址打开 XDesk（例如 `https://192.168.1.20:8080`），创建首个管理员账号。如果使用自动证书，先和 `docker compose logs xdesk-server` 中的 SHA-256 指纹核对，再在[每台接入设备上配置信任](docs/deployment.md#同一端口使用-http-和-https)。在初始化向导中复制「其他设备接入地址」。
+   用局域网地址打开 XDesk（例如 `https://192.168.1.20:8080`），点击「初始化管理员」。从 `docker compose logs xdesk-server` 中读取最近一次启动时带 `[setup]` 的一次性令牌，请勿公开日志。也可以在启动前私下设置随机的 `XDESK_SETUP_TOKEN`，服务端将不再打印令牌。新安装默认关闭后续注册。如果使用自动证书，先和 `docker compose logs xdesk-server` 中的 SHA-256 指纹核对，再在[每台接入设备上配置信任](docs/deployment.md#同一端口使用-http-和-https)。在初始化向导中复制「其他设备接入地址」。
 
 2. **在要被控的电脑上**，从[下载中心](https://zero-kit.github.io/XDesk/#download)安装 Windows、macOS 或 Linux 桌面端。粘贴服务端地址，点「测试并保存」后登录，在「本机被控」打开「允许同账号控制本设备」，按提示授权。
 

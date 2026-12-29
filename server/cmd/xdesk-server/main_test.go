@@ -42,10 +42,11 @@ func newTestServer(t *testing.T) *Server {
 	t.Cleanup(func() { _ = st.Close() })
 
 	return NewServer(Config{
-		JWTSecret: "test-secret-123",
-		TURNPort:  "3478",
-		TURNUser:  "xdesk",
-		TURNPass:  "xdesk_turn_pass",
+		SetupDigest: testSetupDigest(),
+		JWTSecret:   "test-secret-123",
+		TURNPort:    "3478",
+		TURNUser:    "xdesk",
+		TURNPass:    "xdesk_turn_pass",
 	}, st)
 }
 
@@ -88,7 +89,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	}
 
 	// 2. Register first user (becomes admin)
-	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username":    "admin",
 		"password":    "password123-fixture",
 		"device_name": "Control-Mac",
@@ -448,13 +449,14 @@ func TestSharedPortAndPublicPortOverride(t *testing.T) {
 	defer st.Close()
 
 	srv := NewServer(Config{
-		Addr:      ":8080",
-		JWTSecret: "test-secret-shared",
+		SetupDigest: testSetupDigest(),
+		Addr:        ":8080",
+		JWTSecret:   "test-secret-shared",
 	}, st)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username": "admin",
 		"password": "password123-fixture",
 	})
@@ -531,7 +533,7 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	srv, ts := setupTestServer(t)
 
 	// User A registers and creates a device
-	code, regA := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+	code, regA := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username": "alice",
 		"password": "password123-fixture",
 	})
@@ -571,6 +573,9 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	}
 
 	// User B attempts to hijack Alice's device ID -> must be rejected with 403
+	if err := srv.store.SetSetting("registration_open", "true"); err != nil {
+		t.Fatal(err)
+	}
 	code, regB := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
 		"username": "bob",
 		"password": "password123-fixture",
@@ -636,13 +641,14 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	defer st1.Close()
 
 	srv1 := NewServer(Config{
-		Addr:      ":8080",
-		JWTSecret: "test-secret-auto",
+		SetupDigest: testSetupDigest(),
+		Addr:        ":8080",
+		JWTSecret:   "test-secret-auto",
 	}, st1)
 	ts1 := httptest.NewServer(srv1)
 	defer ts1.Close()
 
-	body, _ := json.Marshal(map[string]any{"username": "admin", "password": "password123-fixture"})
+	body, _ := json.Marshal(map[string]any{"setup_token": testSetupToken, "username": "admin", "password": "password123-fixture"})
 	reqReg, _ := http.NewRequest("POST", ts1.URL+"/api/auth/register", bytes.NewReader(body))
 	reqReg.Header.Set("Content-Type", "application/json")
 	reqReg.Header.Set("X-Forwarded-Host", "203.0.113.20:18080")
@@ -668,6 +674,7 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	defer st2.Close()
 
 	srv2 := NewServer(Config{
+		SetupDigest:    testSetupDigest(),
 		Addr:           ":8080",
 		JWTSecret:      "test-secret-env",
 		PublicHost:     "desk.example.com",
@@ -676,7 +683,7 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	ts2 := httptest.NewServer(srv2)
 	defer ts2.Close()
 
-	_, reg2 := doJSON(t, "POST", ts2.URL+"/api/auth/register", "", map[string]any{
+	_, reg2 := doJSON(t, "POST", ts2.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username": "admin",
 		"password": "password123-fixture",
 	})
@@ -743,7 +750,7 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 		t.Fatal(address)
 	}
 	app, api := setupTestServer(t)
-	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "turn-fixture", "password": "test-password-fixture"})
+	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken, "username": "turn-fixture", "password": "test-password-fixture"})
 	if code != http.StatusOK {
 		t.Fatalf("register TURN fixture: %d", code)
 	}

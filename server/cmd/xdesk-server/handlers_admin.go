@@ -26,7 +26,7 @@ func (s *Server) handleGetAdminSettings(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusForbidden, "admin_required")
 		return
 	}
-	regOpen, _ := s.store.GetSetting("registration_open", "true")
+	regOpen, _ := s.store.GetSetting("registration_open", "false")
 	cfg := s.effectiveICEConfig()
 	effSTUN, effTURN, _, _ := s.resolveEffectiveICE(r, cfg)
 	users, _ := s.store.CountUsers()

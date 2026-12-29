@@ -227,7 +227,7 @@ export async function fetchHealth(
     signal, credentials: "omit", cache: "no-store",
   }, { server, token: "", direct });
   if (res?.status !== "ok" || typeof res.version !== "string" || !res.version.trim() ||
-      typeof res.initialized !== "boolean" || typeof res.registration_open !== "boolean") {
+      (res.initialized !== undefined && typeof res.initialized !== "boolean") || typeof res.registration_open !== "boolean") {
     throw new ApiError("invalid_health_response", 200);
   }
   return { ...res, rttMs: Math.round(performance.now() - t0) };
@@ -260,10 +260,11 @@ export function register(
   password: string,
   deviceName: string,
   clientInfo?: string,
+  setupToken?: string,
 ): Promise<AuthResponse> {
   return timedRequest<AuthResponse>("/api/auth/register", {
     method: "POST",
-    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
+    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo, setup_token: setupToken }),
   });
 }
 

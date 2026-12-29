@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 var Version = product.Version
 
 type Config struct {
+	SetupDigest         *[32]byte
 	Addr                string
 	DBPath              string
 	JWTSecret           string
@@ -46,50 +48,6 @@ type Config struct {
 	TURNPass            string
 }
 
-type authRateLimiter struct {
-	mu        sync.Mutex
-	windows   map[string][]time.Time
-	nextSweep time.Time
-}
-
-const maxAuthWindows = 4096
-const authWindow = time.Minute
-
-func newAuthRateLimiter() *authRateLimiter {
-	return &authRateLimiter{windows: make(map[string][]time.Time)}
-}
-
-func (l *authRateLimiter) allow(key string, limit int) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	cutoff := now.Add(-authWindow)
-	if !now.Before(l.nextSweep) {
-		for k, ts := range l.windows {
-			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
-				delete(l.windows, k)
-			}
-		}
-		l.nextSweep = now.Add(time.Second)
-	}
-	entries, existing := l.windows[key]
-	if !existing && len(l.windows) >= maxAuthWindows {
-		return false
-	}
-	keep := entries[:0]
-	for _, t := range entries {
-		if t.After(cutoff) {
-			keep = append(keep, t)
-		}
-	}
-	if len(keep) >= limit {
-		l.windows[key] = keep
-		return false
-	}
-	l.windows[key] = append(keep, now)
-	return true
-}
-
 type Server struct {
 	releases       releaseCache
 	cfg            Config
@@ -100,6 +58,8 @@ type Server struct {
 	relayHostMu    sync.Mutex
 	wsRelay        *relay.WSRelay
 	authLimiter    *authRateLimiter
+	loginAccounts  *authRateLimiter
+	setupDigest    atomic.Pointer[[32]byte]
 	sharedTURNPort bool
 	turnTLSURL     string
 	handler        http.Handler
@@ -129,8 +89,11 @@ func NewServer(cfg Config, st *store.Store) *Server {
 		hub:            hub,
 		wsRelay:        wsRelay,
 		authLimiter:    newAuthRateLimiter(),
+		loginAccounts:  newAuthRateLimiter(),
 		sharedTURNPort: cfg.TURNPort == addrPort,
 	}
+	s.setupDigest.Store(cfg.SetupDigest)
+	s.cfg.SetupDigest = nil
 	s.handler = s.routes()
 	return s
 }
@@ -228,12 +191,10 @@ func (s *Server) routes() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	regOpen, _ := s.store.GetSetting("registration_open", "true")
-	users, _ := s.store.CountUsers()
+	regOpen, _ := s.store.GetSetting("registration_open", "false")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
 		"version":           Version,
-		"initialized":       users > 0,
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})
@@ -355,7 +316,13 @@ func main() {
 		cfg.JWTSecret = persisted
 	}
 
+	cfg.SetupDigest, err = prepareSetupToken(st, os.Getenv("XDESK_SETUP_TOKEN"), log.Printf)
+	_ = os.Unsetenv("XDESK_SETUP_TOKEN")
+	if err != nil {
+		log.Fatalf("configure initial administrator: %v", err)
+	}
 	srv := NewServer(cfg, st)
+	cfg.SetupDigest = nil
 	raw, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", cfg.Addr, err)

@@ -27,6 +27,7 @@ class LoginServerTest {
 
     @Test fun requiresExactHealthFieldsIncludingBothBooleans() {
         assertEquals(changed, verifiedHealth("ok", "2", false, false, 18))
+        assertEquals(changed, verifiedHealth("ok", "2", null, false, 18))
         assertEquals(current.health, verifiedHealth("ok", "1", true, true, 9))
         for (invalid in listOf(null, "", "   ", 1, true)) {
             assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", invalid, true, false, 0) }
@@ -35,7 +36,7 @@ class LoginServerTest {
             assertThrows(IllegalArgumentException::class.java) { verifiedHealth(invalid, "1", true, true, 0) }
         }
         for (invalid in listOf(null, 0, "true", "false")) {
-            assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", "1", invalid, true, 0) }
+            if (invalid != null) assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", "1", invalid, true, 0) }
             assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", "1", true, invalid, 0) }
         }
     }

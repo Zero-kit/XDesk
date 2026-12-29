@@ -15,7 +15,7 @@ func TestUpdatePolicyHTTP(t *testing.T) {
 		}
 		return response
 	}
-	token := call("POST", "/api/auth/register", "", map[string]any{
+	token := call("POST", "/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username": "policy-owner", "password": "password123-fixture",
 	}, http.StatusOK)["token"].(string)
 	device := map[string]any{"id": "mobile", "name": "Mobile", "os": "Android", "allow_remote_control": false}

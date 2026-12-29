@@ -14,6 +14,7 @@ import (
 )
 
 type authRequest struct {
+	SetupToken string `json:"setup_token"`
 	Code       string `json:"code"`
 	Username   string `json:"username"`
 	Password   string `json:"password"`
@@ -48,6 +49,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.canRegister(req.SetupToken) {
+		writeErr(w, http.StatusForbidden, "registration_closed")
+		return
+	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "hash_error")
@@ -59,7 +64,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Username:     req.Username,
 		PasswordHash: hash,
 		CreatedAt:    time.Now().Unix(),
-	})
+	}, req.SetupToken != "")
 	if err != nil {
 		if errors.Is(err, store.ErrForbidden) {
 			writeErr(w, http.StatusForbidden, "registration_closed")
@@ -74,6 +79,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user.IsAdmin {
+		s.setupDigest.Store(nil)
 		s.autoDetectNetworkOnFirstAdmin(r)
 	}
 	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo, store.SecondFactor{}, store.SecondFactor{}, false)
@@ -91,6 +97,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req authRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	if !s.loginAccounts.allow(loginAccountKey(req.Username), accountLoginLimit) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
 	}
 	if len(req.Password) > auth.MaxPasswordBytes {

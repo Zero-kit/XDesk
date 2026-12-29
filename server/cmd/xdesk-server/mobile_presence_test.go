@@ -11,7 +11,7 @@ import (
 )
 
 func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
-	_, server := setupTestServer(t)
+	srv, server := setupTestServer(t)
 	call := func(method, path, token string, payload any, want int) map[string]any {
 		t.Helper()
 		code, response := doJSON(t, method, server.URL+path, token, payload)
@@ -20,13 +20,13 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 		}
 		return response
 	}
-	registerUser := func(username string) string {
+	registerUser := func(username, setup string) string {
 		t.Helper()
-		return call("POST", "/api/auth/register", "", map[string]string{
+		return call("POST", "/api/auth/register", "", map[string]string{"setup_token": setup,
 			"username": username, "password": "password123-fixture",
 		}, http.StatusOK)["token"].(string)
 	}
-	token := registerUser("mobile-presence")
+	token := registerUser("mobile-presence", testSetupToken)
 	device := map[string]any{"id": "phone", "os": "Android 15", "allow_remote_control": false}
 	call("POST", "/api/devices/register", token, device, http.StatusOK)
 
@@ -61,7 +61,10 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 		return conn
 	}
 	controllerURL := stream.ControllerSignalURL(server.URL) + "&mobile_device_id=phone"
-	other := registerUser("other-mobile-presence")
+	if err := srv.store.SetSetting("registration_open", "true"); err != nil {
+		t.Fatal(err)
+	}
+	other := registerUser("other-mobile-presence", "")
 	otherTicket := call("POST", "/api/auth/ws-ticket", other, nil, http.StatusOK)["ticket"].(string)
 	rejected, response, err := websocket.DefaultDialer.Dial(controllerURL+"&ticket="+otherTicket, nil)
 	if rejected != nil {

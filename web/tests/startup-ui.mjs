@@ -197,16 +197,21 @@ try {
     });
     await setup.route("**/*", route => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/health") return route.fulfill({ json: { ...api[pathname], initialized: false } });
-      if (pathname === "/api/auth/register") return route.fulfill({ json: {
-        user: { id: "1", username: "demo", is_admin: true }, token: "fixture", session_id: "setup",
-      } });
+      if (pathname === "/api/health") return route.fulfill({ json: { status: "ok", version: APP_VERSION, registration_open: false } });
+      if (pathname === "/api/auth/register") {
+        assert.equal(route.request().postDataJSON().setup_token, "private-setup-fixture");
+        return route.fulfill({ json: {
+          user: { id: "1", username: "demo", is_admin: true }, token: "fixture", session_id: "setup",
+        } });
+      }
       if (pathname.startsWith("/api/")) return route.fulfill({ json: {} });
       return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
     });
     await setup.goto(origin);
+    await setup.getByRole("button", { name: "Set up first administrator" }).click();
+    await setup.getByLabel("Setup token").fill("private-setup-fixture");
     await setup.locator('input[autocomplete="username"]').fill("demo");
-    await setup.locator('input[type="password"]').fill("test-only-password");
+    await setup.locator('input[autocomplete="new-password"]').fill("test-only-password");
     await setup.getByRole("button", { name: "Create admin and continue" }).click();
     const address = setup.getByRole("textbox", { name: "Server address for other devices" });
     const copy = setup.getByRole("button", { name: "Copy server address" });

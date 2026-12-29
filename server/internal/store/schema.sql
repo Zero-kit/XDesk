@@ -65,7 +65,7 @@ CREATE TABLE audit_logs (
 );
 CREATE INDEX idx_audit_logs_user_time ON audit_logs(user_id, created_at DESC);
 
-INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'false');
 
 CREATE TABLE device_update_tasks (
 	id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),

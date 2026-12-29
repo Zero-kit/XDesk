@@ -155,6 +155,8 @@ fun LoginScreen(
     val checkingHealth = !editingServer && target != null
 
     var isRegister by remember(serverUrl) { mutableStateOf(false) }
+    val isSetup = isRegister && health?.registrationOpen == false
+    var setupToken by remember(serverUrl, isSetup) { mutableStateOf("") }
     var factor by remember(serverUrl, isRegister) { mutableStateOf("") }
     var showFactor by remember(serverUrl, isRegister) { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
@@ -492,6 +494,15 @@ fun LoginScreen(
                             )
                         }
 
+                        if (isSetup) {
+                            ZincInput(
+                                value = setupToken,
+                                onValueChange = { setupToken = it },
+                                label = msgText(R.string.setup_token),
+                                placeholder = msgText(R.string.setup_token_hint),
+                                isPassword = true,
+                            )
+                        }
                         if (showFactor) {
                             ZincInput(
                                 value = factor,
@@ -527,7 +538,7 @@ fun LoginScreen(
                                 errorMsg = ""
                                 scope.launch {
                                     val res = if (isRegister) {
-                                        api.register(serverUrl, username, password)
+                                        api.register(serverUrl, username, password, if (isSetup) setupToken else "")
                                     } else {
                                         api.login(serverUrl, username, password, factor)
                                     }
@@ -542,7 +553,7 @@ fun LoginScreen(
                                         }
                                 }
                             },
-                            enabled = !loading && !editingServer && !needsLan && health != null,
+                            enabled = !loading && !editingServer && !needsLan && health != null && (!isSetup || setupToken.isNotBlank()),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 2.dp)
@@ -556,6 +567,7 @@ fun LoginScreen(
                             Text(
                                 when {
                                     loading -> msgText(R.string.processing)
+                                    isSetup -> msgText(R.string.setup_admin)
                                     isRegister -> msgText(R.string.register_and_sign_in)
                                     else -> msgText(R.string.sign_in_label)
                                 },
@@ -566,13 +578,17 @@ fun LoginScreen(
                     }
 
                     // Register / Login toggle
-                    if (health?.registrationOpen == true) {
+                    if (health != null) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                if (isRegister) msgText(R.string.already_registered_sign_in) else msgText(R.string.need_an_account_register),
+                                when {
+                                    isRegister -> msgText(R.string.already_registered_sign_in)
+                                    health.registrationOpen -> msgText(R.string.need_an_account_register)
+                                    else -> msgText(R.string.setup_admin)
+                                },
                                 color = colors.muted,
                                 fontSize = 12.sp,
                                 textDecoration = TextDecoration.Underline,

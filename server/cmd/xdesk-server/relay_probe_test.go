@@ -70,17 +70,17 @@ func TestRelayProbeDeadlineAndAddress(t *testing.T) {
 
 func TestInvalidRelaySettingsCannotPartiallyApply(t *testing.T) {
 	_, api := setupTestServer(t)
-	_, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "settings-fixture", "password": "test-password-fixture"})
+	_, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken, "username": "settings-fixture", "password": "test-password-fixture"})
 	token := login["token"].(string)
 	for field, bad := range map[string]string{"turn_public_port": "70000", "turn_url": "stun:wrong.example", "stun_url": "turn:wrong.example"} {
 		code, _ := doJSON(t, "PATCH", api.URL+"/api/admin/settings", token, map[string]any{
-			"public_host": "changed.example.com", field: bad, "registration_open": false,
+			"public_host": "changed.example.com", field: bad, "registration_open": true,
 		})
 		if code != 400 {
 			t.Fatalf("expected invalid %s to fail, got %d", field, code)
 		}
 		code, cfg := doJSON(t, "GET", api.URL+"/api/admin/settings", token, nil)
-		if code != 200 || cfg["public_host"] == "changed.example.com" || cfg["registration_open"] != true {
+		if code != 200 || cfg["public_host"] == "changed.example.com" || cfg["registration_open"] != false {
 			t.Fatalf("partial write after invalid %s", field)
 		}
 	}

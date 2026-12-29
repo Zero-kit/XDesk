@@ -19,7 +19,7 @@ func TestFactorLifecycle(t *testing.T) {
 		}
 		return out
 	}
-	token := post("register", "", map[string]string{}, 200)["token"].(string)
+	token := post("register", "", map[string]string{"setup_token": testSetupToken}, 200)["token"].(string)
 	old := post("login", "", map[string]string{}, 200)["token"].(string)
 	enrollment := post("totp", token, map[string]string{"action": "begin"}, 200)
 	secret := enrollment["secret"].(string)

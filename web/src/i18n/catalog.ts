@@ -1,5 +1,9 @@
 // Each entry contains Simplified Chinese and English, in that order.
 export const catalog = {
+  setupToken: ["初始化令牌", "Setup token"],
+  setupTokenTip: ["从服务端启动日志或部署者处获取", "From the server administrator or startup logs"],
+  setupUnavailable: ["初始化令牌无效或已完成初始化", "Setup token is invalid or setup is complete"],
+  initialAdmin: ["初始化管理员", "Set up first administrator"],
   factorManage: ["管理双因素认证", "Manage two-factor authentication"],
   factorCode: ["动态验证码或恢复码", "Authenticator or recovery code"],
   factorConfirm: ["6 位动态验证码", "6-digit authenticator code"],

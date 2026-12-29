@@ -14,7 +14,7 @@ import (
 
 func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 	_, server := setupTestServer(t)
-	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{
+	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken,
 		"username": "preview-host", "password": "test-password-fixture",
 	})
 	if code != http.StatusOK {

@@ -10,6 +10,12 @@ function encodeLocalBlock(data: Uint8Array): string {
   return btoa(binary);
 }
 
+export class ArchiveError extends Error {
+  constructor(readonly key: "archiveTooLarge" | "archiveInvalid" | "archiveChanged" | "archiveStorage") {
+    super(key);
+  }
+}
+
 export interface LocalItem {
   name: string;
   size: number;
@@ -23,7 +29,7 @@ export interface LocalFolder {
   drives?: boolean;
   action?(action: "mkdir" | "delete" | "rename" | "reveal", name: string, newName?: string): Promise<void>;
   pin?(): Promise<{ folder: LocalFolder; release: () => void }>;
-  list(): Promise<LocalItem[]>;
+  list(signal?: AbortSignal): Promise<LocalItem[]>;
   child(name: string): Promise<LocalFolder>;
   file(item: LocalItem): Promise<UploadFile>;
   save(name: string, chunks: readonly Uint8Array[], signal: AbortSignal): Promise<void>;
@@ -166,11 +172,12 @@ export async function chooseFolder(): Promise<LocalFolder | undefined> {
 function browserFolder(dir: FileSystemDirectoryHandle, path: string): LocalFolder {
   return {
     path,
-    async list() {
+    async list(signal) {
       const items: LocalItem[] = [];
       for await (const handle of (
         dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> }
       ).values()) {
+        signal?.throwIfAborted();
         const is_dir = handle.kind === "directory";
         const size = is_dir ? 0 : (await (handle as FileSystemFileHandle).getFile()).size;
         items.push({ name: handle.name, size, is_dir });

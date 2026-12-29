@@ -172,6 +172,9 @@ func (a *Agent) connectPeerWithApproval(slot *peerSlot, env signalingEnvelope, a
 }
 
 func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
+	if a.permits(ps, "file.start") {
+		ps.files = a.fileSession(ps)
+	}
 	if ps.headless && ps.toolMode == "terminal" {
 		ps.terminal = terminal.New(ps.rootCtx, windowsServiceWorker(),
 			func(payload []byte) { a.sendCtrlJSON(ps, payload) },

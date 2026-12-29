@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/filetransfer"
 	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/hostagent/terminal"
 	"xdesk/server/internal/qstream"
@@ -88,9 +89,7 @@ type peerSession struct {
 	fileClipboardMu     sync.Mutex
 	headless            bool
 	toolMode            string
-	fileRecv            fileReceiver
-	fsCancelMu          sync.Mutex
-	fsDownloads         map[string]*fsDownload
+	files               *filetransfer.Session
 	terminal            *terminal.Manager
 	pointer             pointerOrder
 	wheelX, wheelY      int
@@ -138,7 +137,9 @@ func (a *Agent) shutdownPeer(ps *peerSession) {
 	if ps.terminal != nil {
 		ps.terminal.CloseAll()
 	}
-	ps.fileRecv.close()
+	if ps.files != nil {
+		ps.files.Close()
+	}
 	ps.capLock.Lock()
 	prevCancel := ps.capCancel
 	prevDone := ps.capDone

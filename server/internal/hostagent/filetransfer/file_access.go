@@ -1,4 +1,4 @@
-package hostagent
+package filetransfer
 
 import (
 	"context"
@@ -31,7 +31,7 @@ var errNoFileUser = errors.New("no_console_user")
 func (a *fileAccess) enter(path string) (fileScope, error) {
 	acquire := a.acquire
 	if acquire == nil {
-		acquire = acquireFileScope
+		acquire = func() (fileScope, error) { return acquireFileScope(false) }
 	}
 	scope, err := acquire()
 	if err != nil {
@@ -91,11 +91,11 @@ func (s fileScope) watch(ctx context.Context) (context.Context, context.CancelFu
 	return ctx, cancel
 }
 
-func (a *Agent) beginFS(ps *peerSession, path, reply string) (fileScope, bool) {
+func (ps *Session) beginFS(path, reply string) (fileScope, bool) {
 	scope, err := ps.fileRecv.access.enter(path)
 	if err != nil {
 		data, _ := messages.Marshal(map[string]any{"type": reply, "ok": false, "error": err.Error()})
-		a.sendCtrlJSON(ps, data)
+		ps.channel.Reply(data)
 	}
 	return scope, err == nil
 }

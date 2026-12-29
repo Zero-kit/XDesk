@@ -54,14 +54,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if ps.standby.Load() || ps.probing.Load() || !a.permits(ps, "file.chunk") {
 			return
 		}
-		if id, idx, data, ok := stream.DecodeFileChunk(raw); ok {
-			if done, savedPath, err := ps.fileRecv.addChunk(id, idx, data); done {
-				if err != nil {
-					a.sendFileAck(ps, id, false, "", err.Error())
-				} else {
-					a.sendFileAck(ps, id, true, savedPath, "")
-				}
-			}
+		if ps.files != nil {
+			ps.files.Chunk(raw)
 		}
 		return
 	}
@@ -248,7 +242,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case *controlwire.Clipboard:
 		a.handleClipboardControl(ps, msg.Type, msg.ID, pkt)
 	case *controlwire.Files:
-		a.handleFilesControl(ps, msg.Type, msg.ID, pkt)
+		if ps.files != nil {
+			if run := ps.files.Command(msg.Type, msg.ID, pkt); run != nil {
+				go run()
+			}
+		}
 	case *controlwire.Microphone:
 		a.handleMicrophoneControl(ps, msg.Type, pkt)
 	case *controlwire.Power:
@@ -344,47 +342,6 @@ func (a *Agent) handleClipboardControl(ps *peerSession, kind, id string, pkt *co
 		if done || pkt.PasteID != "" {
 			ps.applyClipboardImage(pkt.PasteID, pngBytes, hash, WriteClipboardImagePNG)
 		}
-	}
-}
-
-func (a *Agent) handleFilesControl(ps *peerSession, kind, id string, pkt *controlwire.Files) {
-	switch kind {
-	case "file.probe":
-		off := ps.fileRecv.probe(pkt.Name, pkt.Dir, pkt.Size, pkt.SHA256)
-		resp, _ := json.Marshal(map[string]any{
-			"type":   "file.probe.res",
-			"id":     id,
-			"offset": off,
-		})
-		a.sendCtrlJSON(ps, resp)
-	case "file.start":
-		if err := ps.fileRecv.start(id, pkt.Name, pkt.Dir, pkt.Size, pkt.Chunks, pkt.Offset, pkt.SHA256); err != nil {
-			a.sendFileAck(ps, id, false, "", err.Error())
-		}
-	case "file.cancel":
-		ps.fileRecv.cancel(id)
-	case "fs.list":
-		go a.handleFSList(ps, pkt.Path)
-	case "fs.get":
-		ctx, cleanup := ps.registerFSGet(id, pkt.Rate)
-		go func() {
-			defer cleanup()
-			a.handleFSGet(ctx, ps, id, pkt.Path, pkt.Offset)
-		}()
-	case "fs.get.rate":
-		ps.fsCancelMu.Lock()
-		if download := ps.fsDownloads[id]; download != nil {
-			download.rate = pkt.Rate
-		}
-		ps.fsCancelMu.Unlock()
-	case "fs.get.cancel":
-		ps.cancelFSGet(id)
-	case "fs.mkdir":
-		go a.handleFSMkdir(ps, pkt.Dir, pkt.Name)
-	case "fs.delete":
-		go a.handleFSDelete(ps, pkt.Path)
-	case "fs.rename":
-		go a.handleFSRename(ps, pkt.Path, pkt.NewName)
 	}
 }
 

@@ -1,4 +1,4 @@
-package hostagent
+package filetransfer
 
 import "golang.org/x/sys/unix"
 

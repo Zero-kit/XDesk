@@ -1,4 +1,4 @@
-package hostagent
+package filetransfer
 
 import (
 	"context"
@@ -341,8 +341,8 @@ func (fr *fileReceiver) addChunk(id string, index int, raw []byte) (done bool, s
 	return true, dest, nil
 }
 
-func (a *Agent) sendFileAck(ps *peerSession, id string, ok bool, path, errMsg string) {
-	a.auditFileResult(ps, "upload", ok)
+func (ps *Session) sendFileAck(id string, ok bool, path, errMsg string) {
+	ps.auditFileResult("upload", ok)
 	payload, _ := messages.Marshal(map[string]any{
 		"type":  "file.ack",
 		"id":    id,
@@ -350,5 +350,5 @@ func (a *Agent) sendFileAck(ps *peerSession, id string, ok bool, path, errMsg st
 		"path":  path,
 		"error": errMsg,
 	})
-	a.sendCtrlJSON(ps, payload)
+	ps.channel.Reply(payload)
 }

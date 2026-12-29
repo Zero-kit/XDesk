@@ -1,4 +1,4 @@
-package hostagent
+package filetransfer
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/controlwire"
 )
 
 func TestFileCommandsDenyMissingConsole(t *testing.T) {
@@ -17,8 +19,12 @@ func TestFileCommandsDenyMissingConsole(t *testing.T) {
 	if err := os.WriteFile(keep, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a := new(Agent)
-	ps := &peerSession{rootCtx: t.Context(), headless: true, toolMode: "files", relayCtrlCh: make(chan []byte, 8)}
+	replies := make(chan []byte, 8)
+	ps := New(t.Context(), true, Channel{
+		Reply: func(raw []byte) { replies <- raw },
+		Send:  func(ctx context.Context, raw []byte, binary bool) bool { replies <- raw; return true },
+		Audit: func(string) {},
+	})
 	ps.fileRecv.access.acquire = func() (fileScope, error) { return fileScope{}, errNoFileUser }
 	for command, reply := range map[string]string{
 		"fs.list": "fs.list.res", "fs.mkdir": "fs.mkdir.res", "fs.rename": "fs.op.res",
@@ -28,15 +34,21 @@ func TestFileCommandsDenyMissingConsole(t *testing.T) {
 			"type": command, "id": "upload", "dir": dir, "path": keep,
 			"name": "forbidden", "new_name": "renamed", "size": 1, "chunks": 1, "sha256": strings.Repeat("a", 64),
 		})
-		a.handleControlPacket(ps, raw)
+		var packet controlwire.Files
+		if err := json.Unmarshal(raw, &packet); err != nil {
+			t.Fatal(err)
+		}
+		if run := ps.Command(command, "upload", &packet); run != nil {
+			go run()
+		}
 		select {
-		case pkt := <-ps.relayCtrlCh:
+		case pkt := <-replies:
 			var result struct {
 				Type string
 				Code string `json:"error_code"`
 				OK   bool
 			}
-			if json.Unmarshal(pkt[1:], &result) != nil || result.Type != reply || result.OK || result.Code != "no_console_user" {
+			if json.Unmarshal(pkt, &result) != nil || result.Type != reply || result.OK || result.Code != "no_console_user" {
 				t.Fatalf("%s: unexpected denial %q", command, pkt)
 			}
 		case <-time.After(2 * time.Second):

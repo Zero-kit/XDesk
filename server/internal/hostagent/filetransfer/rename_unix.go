@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package hostagent
+package filetransfer
 
 import (
 	"errors"

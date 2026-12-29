@@ -1,4 +1,4 @@
-package hostagent
+package filetransfer
 
 import (
 	"archive/zip"
@@ -45,8 +45,8 @@ func listWindowsDrives() []remoteFSEntry {
 	return out
 }
 
-func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
-	scope, ok := a.beginFS(ps, reqPath, "fs.list.res")
+func (ps *Session) handleFSList(reqPath string) {
+	scope, ok := ps.beginFS(reqPath, "fs.list.res")
 	if !ok {
 		return
 	}
@@ -69,7 +69,7 @@ func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
 			"parent":  "",
 			"entries": listWindowsDrives(),
 		})
-		a.sendCtrlJSON(ps, payload)
+		ps.channel.Reply(payload)
 		return
 	}
 
@@ -81,7 +81,7 @@ func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
 			"path":  cleanPath,
 			"error": err.Error(),
 		})
-		a.sendCtrlJSON(ps, payload)
+		ps.channel.Reply(payload)
 		return
 	}
 
@@ -121,7 +121,7 @@ func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
 		"parent":  parent,
 		"entries": items,
 	})
-	a.sendCtrlJSON(ps, payload)
+	ps.channel.Reply(payload)
 }
 
 type transferReader struct {
@@ -216,7 +216,7 @@ type fsDownload struct {
 	rate   int
 }
 
-func (ps *peerSession) registerFSGet(id string, rate int) (context.Context, func()) {
+func (ps *Session) registerFSGet(id string, rate int) (context.Context, func()) {
 	parent := ps.rootCtx
 	if parent == nil {
 		parent = context.Background()
@@ -242,7 +242,7 @@ func (ps *peerSession) registerFSGet(id string, rate int) (context.Context, func
 	}
 }
 
-func (ps *peerSession) cancelFSGet(id string) {
+func (ps *Session) cancelFSGet(id string) {
 	ps.fsCancelMu.Lock()
 	if download := ps.fsDownloads[id]; download != nil {
 		download.cancel()
@@ -262,7 +262,7 @@ func waitForDownload(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath string, reqOffset int64) {
+func (ps *Session) handleFSGet(dlCtx context.Context, id, filePath string, reqOffset int64) {
 	select {
 	case fsGetSem <- struct{}{}:
 		defer func() { <-fsGetSem }()
@@ -273,10 +273,10 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 	completed := false
 	defer func() {
 		if !completed && dlCtx.Err() != nil {
-			a.auditTool(ps, "files.download.interrupted")
+			ps.channel.Audit("files.download.interrupted")
 			return
 		}
-		a.auditFileResult(ps, "download", completed)
+		ps.auditFileResult("download", completed)
 	}()
 	sendErr := func(msg string, args ...string) {
 		payload, _ := messages.Marshal(map[string]any{
@@ -285,7 +285,7 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 			"ok":    false,
 			"error": msg, "error_args": args,
 		})
-		ps.sendControl(dlCtx, payload, false, true)
+		ps.channel.Send(dlCtx, payload, false)
 	}
 	if !stream.ValidTransferID(id) {
 		sendErr("file_invalid_size")
@@ -383,7 +383,7 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 		"offset": offset,
 		"sha256": shaDigest,
 	})
-	if !ps.sendControl(dlCtx, startMsg, false, true) {
+	if !ps.channel.Send(dlCtx, startMsg, false) {
 		return
 	}
 
@@ -391,10 +391,7 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 	for idx := 0; idx < chunks; idx++ {
 		// Reserve space on the reliable channel for interactive controls.
 		for {
-			ps.ctrlLock.Lock()
-			ch := ps.ctrlCh
-			ps.ctrlLock.Unlock()
-			if len(ps.relayCtrlCh) < 8 && (ch == nil || ch.BufferedAmount() < 128*1024) {
+			if ps.channel.Ready() {
 				break
 			}
 			select {
@@ -412,7 +409,7 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 			return
 		}
 		frame := stream.EncodeFileChunk(stream.FileChunkDownload, id, idx, buf[:n])
-		if !ps.sendControl(dlCtx, frame, true, true) {
+		if !ps.channel.Send(dlCtx, frame, true) {
 			return
 		}
 		remaining -= int64(n)
@@ -439,12 +436,12 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 	completed = remaining == 0
 }
 
-func (a *Agent) auditFileResult(ps *peerSession, operation string, succeeded bool) {
+func (ps *Session) auditFileResult(operation string, succeeded bool) {
 	outcome := ".failed"
 	if succeeded {
 		outcome = ".ok"
 	}
-	a.auditTool(ps, "files."+operation+outcome)
+	ps.channel.Audit("files." + operation + outcome)
 }
 
 func isRootPath(p string) bool {
@@ -455,8 +452,8 @@ func isRootPath(p string) bool {
 	return filepath.Dir(clean) == clean
 }
 
-func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
-	scope, ok := a.beginFS(ps, dir, "fs.mkdir.res")
+func (ps *Session) handleFSMkdir(dir, name string) {
+	scope, ok := ps.beginFS(dir, "fs.mkdir.res")
 	if !ok {
 		return
 	}
@@ -469,7 +466,7 @@ func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
 			"ok":    false,
 			"error": "folder_invalid",
 		})
-		a.sendCtrlJSON(ps, payload)
+		ps.channel.Reply(payload)
 		return
 	}
 	target := filepath.Join(filepath.Clean(dir), cleanName)
@@ -483,38 +480,38 @@ func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
 		res["error"] = err.Error()
 	}
 	payload, _ := json.Marshal(res)
-	a.sendCtrlJSON(ps, payload)
+	ps.channel.Reply(payload)
 }
 
-func (a *Agent) handleFSDelete(ps *peerSession, reqPath string) {
-	scope, ok := a.beginFS(ps, reqPath, "fs.op.res")
+func (ps *Session) handleFSDelete(reqPath string) {
+	scope, ok := ps.beginFS(reqPath, "fs.op.res")
 	if !ok {
 		return
 	}
 	defer scope.close()
 	clean := filepath.Clean(strings.TrimSpace(reqPath))
 	if isRootPath(clean) {
-		a.auditFileResult(ps, "delete", false)
+		ps.auditFileResult("delete", false)
 		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.op.res",
 			"ok":    false,
 			"error": "delete_root",
 		})
-		a.sendCtrlJSON(ps, payload)
+		ps.channel.Reply(payload)
 		return
 	}
 	err := os.RemoveAll(clean)
-	a.auditFileResult(ps, "delete", err == nil)
+	ps.auditFileResult("delete", err == nil)
 	res := map[string]any{"type": "fs.op.res", "ok": err == nil}
 	if err != nil {
 		res["error"] = err.Error()
 	}
 	payload, _ := json.Marshal(res)
-	a.sendCtrlJSON(ps, payload)
+	ps.channel.Reply(payload)
 }
 
-func (a *Agent) handleFSRename(ps *peerSession, reqPath, newName string) {
-	scope, ok := a.beginFS(ps, reqPath, "fs.op.res")
+func (ps *Session) handleFSRename(reqPath, newName string) {
+	scope, ok := ps.beginFS(reqPath, "fs.op.res")
 	if !ok {
 		return
 	}
@@ -522,18 +519,18 @@ func (a *Agent) handleFSRename(ps *peerSession, reqPath, newName string) {
 	clean := filepath.Clean(strings.TrimSpace(reqPath))
 	safeName := sanitizeTransferFilename(newName)
 	if isRootPath(clean) || safeName == "" || safeName == "." || safeName == ".." {
-		a.auditFileResult(ps, "rename", false)
+		ps.auditFileResult("rename", false)
 		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.op.res",
 			"ok":    false,
 			"error": "rename_invalid",
 		})
-		a.sendCtrlJSON(ps, payload)
+		ps.channel.Reply(payload)
 		return
 	}
 	dst := filepath.Join(filepath.Dir(clean), safeName)
 	err := renameNoReplace(clean, dst)
-	a.auditFileResult(ps, "rename", err == nil)
+	ps.auditFileResult("rename", err == nil)
 	res := map[string]any{"type": "fs.op.res", "ok": err == nil, "path": dst}
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
@@ -543,5 +540,5 @@ func (a *Agent) handleFSRename(ps *peerSession, reqPath, newName string) {
 		}
 	}
 	payload, _ := messages.Marshal(res)
-	a.sendCtrlJSON(ps, payload)
+	ps.channel.Reply(payload)
 }

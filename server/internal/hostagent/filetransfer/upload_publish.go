@@ -1,4 +1,4 @@
-package hostagent
+package filetransfer
 
 import (
 	"crypto/sha256"

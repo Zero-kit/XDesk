@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -94,3 +95,14 @@ func restrictShellToken(token windows.Token) (windows.Token, error) {
 	}
 	return limited, nil
 }
+
+// Also fail closed if a privileged identity starts the executable without
+// -service-worker. Such a process must not silently fall back to its own ACL.
+var PrivilegedProcess = sync.OnceValue(func() bool {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return true
+	}
+	sid := user.User.Sid
+	return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinLocalServiceSid) || sid.IsWellKnown(windows.WinNetworkServiceSid)
+})

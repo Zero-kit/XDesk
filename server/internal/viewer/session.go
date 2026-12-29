@@ -1,6 +1,8 @@
 package viewer
 
 import (
+	cursorimg "xdesk/server/internal/viewer/cursor"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -235,9 +237,7 @@ type Session struct {
 	mouseWake   chan struct{}
 	reconnectCh chan struct{}
 
-	cursorCacheMu sync.Mutex
-	cursorCache   map[string]cachedCursorImg
-	cursorOrder   []string
+	cursorCache cursorimg.Cache
 
 	uploadGate chan struct{}
 
@@ -438,10 +438,7 @@ func (s *Session) resetAttempt() {
 	s.resetRouteMetrics()
 	s.configureMouse()
 
-	s.cursorCacheMu.Lock()
-	s.cursorCache = nil
-	s.cursorOrder = nil
-	s.cursorCacheMu.Unlock()
+	s.cursorCache.Reset()
 
 	s.prefsMu.Lock()
 	s.quality = s.ceilingQuality

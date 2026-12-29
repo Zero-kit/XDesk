@@ -11,6 +11,8 @@ package viewer
 import "C"
 
 import (
+	cursorimg "xdesk/server/internal/viewer/cursor"
+
 	"bytes"
 	"context"
 	_ "embed"
@@ -497,7 +499,7 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 	if pngBase64 == "" {
 		return
 	}
-	rgba := decodeCursorBitmap(pngBase64)
+	rgba := cursorimg.DecodeBitmap(pngBase64)
 	if rgba == nil {
 		return
 	}

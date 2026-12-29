@@ -1,6 +1,8 @@
 package viewer
 
 import (
+	cursorimg "xdesk/server/internal/viewer/cursor"
+
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -118,7 +120,7 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "cursor.image" {
 		if pkt.PNG != "" {
 			if pkt.Hash != "" {
-				s.putCursorCache(pkt.Hash, cachedCursorImg{PNG: pkt.PNG, HotX: pkt.HotX, HotY: pkt.HotY})
+				s.cursorCache.Put(pkt.Hash, cursorimg.Image{PNG: pkt.PNG, HotX: pkt.HotX, HotY: pkt.HotY})
 			}
 			if s.cb.OnCursorImage != nil {
 				s.cb.OnCursorImage(pkt.PNG, pkt.HotX, pkt.HotY)
@@ -126,7 +128,7 @@ func (s *Session) handleControlText(raw []byte) {
 			return
 		}
 		if pkt.Cached && pkt.Hash != "" {
-			if entry, ok := s.getCursorCache(pkt.Hash); ok && s.cb.OnCursorImage != nil {
+			if entry, ok := s.cursorCache.Get(pkt.Hash); ok && s.cb.OnCursorImage != nil {
 				s.cb.OnCursorImage(entry.PNG, entry.HotX, entry.HotY)
 			}
 			return

@@ -1,6 +1,4 @@
-//go:build windows || (linux && !android && cgo)
-
-package viewer
+package cursor
 
 import (
 	"bytes"
@@ -10,7 +8,7 @@ import (
 	"image/png"
 )
 
-func decodeCursorBitmap(encoded string) *image.NRGBA {
+func DecodeBitmap(encoded string) *image.NRGBA {
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(raw) == 0 {
 		return nil

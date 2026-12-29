@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	"xdesk/server/internal/viewer/decoder"
 )
 
 const (
@@ -268,7 +270,7 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	// Buffer an intact prefix while QUIC binding or the SCTP channels catch up.
 	// The candidate reader keeps draining media while the relay stays live.
 	ready := make(chan struct{})
-	pending := decoderQueue{frames: make(chan encodedFrame, 4)}
+	pending := decoder.New[*attempt](4)
 	var pendingMu sync.Mutex
 	var forwardDirect atomic.Bool
 	callbacks := gatedCallbacks(func() bool { return m.active.Load() == child }, m.original)
@@ -314,7 +316,7 @@ func (s *Session) probeNativeDirect(now time.Time) {
 		if !forwardDirect.Load() {
 			pendingMu.Lock()
 			if !forwardDirect.Load() {
-				pending.push(child, data, codec, child.hdr10Active.Load())
+				child.enqueueVideo(&pending, data, codec, child.hdr10Active.Load())
 				pendingMu.Unlock()
 				return
 			}
@@ -341,11 +343,11 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	m.trial, m.done, m.profile = child, make(chan struct{}), profile
 	log.Printf("[transport] session=%s probing direct route from relay, candidate=%s codec=%s", originalAttempt.id, child.attempt.Load().id, transportCodec)
 	go func() {
-		var frame encodedFrame
+		var frame decoder.Frame[*attempt]
 		select {
 		case <-child.ctx.Done():
 			return
-		case frame = <-pending.frames:
+		case frame = <-pending.Frames():
 		}
 		m.mu.Lock()
 		if m.trial != child || child.ctx.Err() != nil {
@@ -366,23 +368,23 @@ func (s *Session) probeNativeDirect(now time.Time) {
 			return
 		}
 		for child.ctx.Err() == nil {
-			forwardFrame(frame.data, frame.codec, frame.hdr10)
+			forwardFrame(frame.Data, frame.Codec, frame.HDR10)
 			pendingMu.Lock()
 			// Hand delivery back to the reader once the bounded queue is
 			// drained. A delta dropped during the probe still needs an IDR.
-			if m.active.Load() == child && len(pending.frames) == 0 && !pending.waitKey {
+			if m.active.Load() == child && len(pending.Frames()) == 0 && !pending.WaitingForKey() {
 				forwardDirect.Store(true)
 				pendingMu.Unlock()
 				return
 			}
-			if m.active.Load() == child && pending.waitKey {
+			if m.active.Load() == child && pending.WaitingForKey() {
 				child.requestDecoderKeyframe()
 			}
 			pendingMu.Unlock()
 			select {
 			case <-child.ctx.Done():
 				return
-			case frame = <-pending.frames:
+			case frame = <-pending.Frames():
 			}
 		}
 	}()

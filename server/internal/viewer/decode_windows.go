@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/winvideo"
 )
 
@@ -38,7 +39,7 @@ type winRenderer struct {
 	hwnd uintptr
 	sess *Session
 
-	queue    decoderQueue
+	queue    decoder.Queue[*attempt]
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 	stopOnce sync.Once
@@ -129,7 +130,7 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 	r := &winRenderer{
 		hwnd:        hwnd,
 		sess:        sess,
-		queue:       decoderQueue{frames: make(chan encodedFrame, 3)},
+		queue:       decoder.New[*attempt](3),
 		stopCh:      make(chan struct{}),
 		resizeWake:  make(chan struct{}, 1),
 		screenshots: make(chan chan winScreenshot, 1),
@@ -150,7 +151,7 @@ func (r *winRenderer) enqueue(data []byte, codec string, hdr10 bool) {
 	case <-r.stopCh:
 		return
 	default:
-		r.queue.push(r.sess, data, codec, hdr10)
+		r.sess.enqueueVideo(&r.queue, data, codec, hdr10)
 	}
 }
 
@@ -254,8 +255,8 @@ func (r *winRenderer) run() {
 			if r.mftOutputFailed {
 				r.recoverDecoder(r.mftCodec)
 			}
-		case f := <-r.queue.frames:
-			if r.sess != nil && r.sess.routed().attempt.Load() != f.owner {
+		case f := <-r.queue.Frames():
+			if r.sess != nil && r.sess.routed().attempt.Load() != f.Owner {
 				r.awaitingIDR = true
 				continue
 			}
@@ -271,54 +272,54 @@ func (r *winRenderer) run() {
 	}
 }
 
-func (r *winRenderer) handleFrame(f encodedFrame) {
-	if f.owner != nil && !f.queuedAt.IsZero() && time.Since(f.queuedAt) >= 65*time.Millisecond {
-		f.owner.lateAV1.Add(1)
+func (r *winRenderer) handleFrame(f decoder.Frame[*attempt]) {
+	if f.Owner != nil && !f.QueuedAt.IsZero() && time.Since(f.QueuedAt) >= 65*time.Millisecond {
+		f.Owner.lateAV1.Add(1)
 	}
-	if f.hdr10 && r.sess != nil && r.sess.hdr10Rejected.Load() {
-		r.sess.rejectHDR10(f.owner)
+	if f.HDR10 && r.sess != nil && r.sess.hdr10Rejected.Load() {
+		r.sess.rejectHDR10(f.Owner)
 		return
 	}
-	want444 := !f.hdr10 && r.sess != nil && r.sess.routed().chroma444.Load()
+	want444 := !f.HDR10 && r.sess != nil && r.sess.routed().chroma444.Load()
 	// Even with the same codec the old transform can still have delayed
 	// samples. Main and Main10 use different surfaces even on one route.
-	if r.mft == nil || r.mftOwner != f.owner || r.mftCodec != f.codec || r.mftChroma444 != want444 || r.mftHDR10 != f.hdr10 {
+	if r.mft == nil || r.mftOwner != f.Owner || r.mftCodec != f.Codec || r.mftChroma444 != want444 || r.mftHDR10 != f.HDR10 {
 		r.releaseMFT()
-		r.mftOwner = f.owner
-		r.mftHDR10 = f.hdr10
+		r.mftOwner = f.Owner
+		r.mftHDR10 = f.HDR10
 		r.awaitingIDR = true
 	}
-	if f.hdr10 {
+	if f.HDR10 {
 		// Revalidate the stream's Main10/PQ VUI at each encoder restart.
 		// The transport flag alone cannot justify switching the display.
-		key := stream.DecoderAccessUnitReady(f.data, true)
-		if f.codec != "H.265" || key && !stream.HDR10SPS(f.data) {
+		key := stream.DecoderAccessUnitReady(f.Data, true)
+		if f.Codec != "H.265" || key && !stream.HDR10SPS(f.Data) {
 			log.Printf("[viewer/win] invalid HDR10 stream, requesting SDR")
-			r.recoverDecoder(f.codec)
+			r.recoverDecoder(f.Codec)
 			return
 		}
 		if r.awaitingIDR && !key {
 			r.sess.requestDecoderKeyframe()
 			return
 		}
-	} else if r.awaitingIDR && !nativeKeyframe(f.data, f.codec) {
+	} else if r.awaitingIDR && !decoder.Keyframe(f.Data, f.Codec) {
 		r.sess.requestDecoderKeyframe()
 		return
 	}
 	if r.awaitingIDR {
 		if r.mft == nil {
 			width, height := 1920, 1080
-			if f.codec == "AV1" {
+			if f.Codec == "AV1" {
 				var ok bool
-				width, height, _, ok = stream.AV1Config(f.data)
+				width, height, _, ok = stream.AV1Config(f.Data)
 				if !ok {
-					r.recoverDecoder(f.codec)
+					r.recoverDecoder(f.Codec)
 					return
 				}
 			}
-			if err := r.initMFT(f.codec, want444, f.hdr10, width, height); err != nil {
-				log.Printf("[viewer/win] initMFT(codec=%s, chroma444=%v, hdr10=%v) failed: %v", f.codec, want444, f.hdr10, err)
-				r.recoverDecoder(f.codec)
+			if err := r.initMFT(f.Codec, want444, f.HDR10, width, height); err != nil {
+				log.Printf("[viewer/win] initMFT(codec=%s, chroma444=%v, hdr10=%v) failed: %v", f.Codec, want444, f.HDR10, err)
+				r.recoverDecoder(f.Codec)
 				return
 			}
 		}
@@ -326,12 +327,12 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 	}
 
 	r.mftOutputFailed = false
-	if err := r.feedMFT(f.data); err != nil {
+	if err := r.feedMFT(f.Data); err != nil {
 		if r.decodeErrCount < 8 {
 			r.decodeErrCount++
-			log.Printf("[viewer/win] feedMFT(codec=%s, async=%v, len=%d) failed: %v", f.codec, r.mftIsAsync, len(f.data), err)
+			log.Printf("[viewer/win] feedMFT(codec=%s, async=%v, len=%d) failed: %v", f.Codec, r.mftIsAsync, len(f.Data), err)
 		}
-		r.recoverDecoder(f.codec)
+		r.recoverDecoder(f.Codec)
 		return
 	}
 	if r.mftIsAsync {
@@ -346,14 +347,14 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		return
 	}
 	if r.mftOutputFailed {
-		r.recoverDecoder(f.codec)
+		r.recoverDecoder(f.Codec)
 		return
 	}
 
 	if r.presentedCount == 0 {
 		r.fedWithoutPresent++
 		if r.fedWithoutPresent >= 15 {
-			r.recoverDecoder(f.codec)
+			r.recoverDecoder(f.Codec)
 		}
 	} else {
 		r.fedWithoutPresent = 0
@@ -850,7 +851,7 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 		if uint32(hr) == mfENoEventsAvail {
 			needWaitIn := waitNeedInput && r.asyncNeedInput <= 0
 			// Don't block waiting for output if newer frames are already queued.
-			needWaitOut := waitOutput && !gotOutput && len(r.queue.frames) == 0
+			needWaitOut := waitOutput && !gotOutput && len(r.queue.Frames()) == 0
 			if (!needWaitIn && !needWaitOut) || time.Now().After(deadline) {
 				return
 			}

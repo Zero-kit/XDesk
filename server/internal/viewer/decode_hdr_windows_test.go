@@ -9,13 +9,14 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/winvideo"
 )
 
 // Single red 320x180 Annex-B pictures. Generated with libx265 bframes=0,
 // no-info=1, Main 8-bit BT.709 or Main10 limited-range BT.2020/PQ. No
 // external encoder or video capture permission is needed on the test PC.
-func testWinHEVCFrame(t *testing.T, hdr10 bool) encodedFrame {
+func testWinHEVCFrame(t *testing.T, hdr10 bool) decoder.Frame[*attempt] {
 	t.Helper()
 	raw := "0000000140010c01ffff01600000030090000003000003003c9280900000000142010101600000030090000003000003003ca00a080b9f7964a924caf016a020202080000003008000001e04000000014401c172b422400000012801af0a60fa36823ff5709f4760344f7cee29c295c11c7d4604e8689420000003000003000003000003000003000003000029a0"
 	if hdr10 {
@@ -25,7 +26,7 @@ func testWinHEVCFrame(t *testing.T, hdr10 bool) encodedFrame {
 	if err != nil || !stream.DecoderAccessUnitReady(data, true) || stream.HDR10SPS(data) != hdr10 {
 		t.Fatal("invalid HEVC test access unit")
 	}
-	return encodedFrame{data: data, codec: "H.265", hdr10: hdr10}
+	return decoder.Frame[*attempt]{Data: data, Codec: "H.265", HDR10: hdr10}
 }
 
 func TestWinHDR10RejectsInvalidStreamAndStaleFailure(t *testing.T) {
@@ -36,7 +37,7 @@ func TestWinHDR10RejectsInvalidStreamAndStaleFailure(t *testing.T) {
 		t.Fatal("old decoder disabled HDR on the new route")
 	}
 	bad := testWinHEVCFrame(t, false)
-	bad.owner, bad.hdr10 = s.attempt.Load(), true
+	bad.Owner, bad.HDR10 = s.attempt.Load(), true
 	r.handleFrame(bad)
 	if !s.hdr10Rejected.Load() || s.preferH264.Load() || !r.awaitingIDR {
 		t.Fatal("an SDR access unit labelled HDR10 must request HEVC SDR")

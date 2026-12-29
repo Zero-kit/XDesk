@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/quic-go/quic-go"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/viewer/relayqueue"
 )
 
@@ -450,15 +451,15 @@ func TestNativeHandoverRetainsRelayUntilPresentation(t *testing.T) {
 		t.Fatal("fallback relabeled an in-flight direct frame as relay output")
 	case <-time.After(20 * time.Millisecond):
 	}
-	q := decoderQueue{frames: make(chan encodedFrame, 1)}
-	q.push(root, []byte{0, 0, 1, 0x26, 1}, "H.265", false)
+	q := decoder.New[*attempt](1)
+	root.enqueueVideo(&q, []byte{0, 0, 1, 0x26, 1}, "H.265", false)
 	m.frameMu.Unlock()
 	select {
 	case <-finished:
 	case <-time.After(time.Second):
 		t.Fatal("relay did not resume after the direct callback returned")
 	}
-	if (<-q.frames).owner != child.attempt.Load() {
+	if (<-q.Frames()).Owner != child.attempt.Load() {
 		t.Fatal("the last direct frame crossed into the fallback decoder")
 	}
 	if root.routed() != root || m.warm != nil {

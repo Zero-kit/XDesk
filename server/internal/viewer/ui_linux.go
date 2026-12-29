@@ -29,6 +29,7 @@ import (
 	"unsafe"
 	"xdesk/server/internal/linuxclipboard"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/decoder"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -274,7 +275,7 @@ func EnqueueNativeFrame(data []byte, codec string, _ bool) {
 	default:
 		format = C.XD_CODEC_H264
 	}
-	if codec != "AV1" && nativeKeyframe(data, codec) {
+	if codec != "AV1" && decoder.Keyframe(data, codec) {
 		key = 1
 	}
 	drops := C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), format, key, id)

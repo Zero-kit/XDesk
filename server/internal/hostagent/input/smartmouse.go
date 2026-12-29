@@ -1,4 +1,4 @@
-package hostagent
+package input
 
 import (
 	"encoding/json"
@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	cursorSampleInterval = 8 * time.Millisecond
-	cursorUnlockDelay    = 40 * time.Millisecond
-	cursorIdleDelay      = 1500 * time.Millisecond
+	SampleInterval = 8 * time.Millisecond
+	UnlockDelay    = 40 * time.Millisecond
+	IdleDelay      = 1500 * time.Millisecond
 )
 
 type CursorLockState struct {
@@ -20,7 +20,7 @@ type CursorLockState struct {
 // cursor.state uses the same unsigned 16-bit axes as absolute mouse input.
 // Desktop pixels may be negative, scaled, or on a different monitor. Omit
 // both axes when the viewer cannot align to a point in its capture.
-func (state CursorLockState) packet(bounds image.Rectangle) []byte {
+func (state CursorLockState) Packet(bounds image.Rectangle) []byte {
 	msg := map[string]any{"type": "cursor.state", "locked": state.Locked}
 	if image.Pt(state.X, state.Y).In(bounds) && bounds.Dx() > 1 && bounds.Dy() > 1 {
 		axis := func(pixel, size int) int {
@@ -45,13 +45,13 @@ type CursorSample struct {
 	Y                  int
 }
 
-type cursorObservation struct {
+type Observation struct {
 	CursorSample
-	bounds                       image.Rectangle // capture in the cursor's OS coordinate space
-	warpTarget                   image.Rectangle // foreground window or display
-	shape                        string
-	img                          CursorImage
-	cursorMissing, cursorLost    bool
+	Bounds                       image.Rectangle // capture in the cursor's OS coordinate space
+	WarpTarget                   image.Rectangle // foreground window or display
+	Shape                        string
+	Image                        CursorImage
+	Missing, Lost                bool
 	hiddenMotion, unprovenHidden bool
 }
 
@@ -67,17 +67,17 @@ type SmartMouseDetector struct {
 	bounds            image.Rectangle
 }
 
-func (d *SmartMouseDetector) observe(o cursorObservation, nowMs int64) (CursorLockState, bool) {
-	if o.bounds != d.bounds {
-		*d = SmartMouseDetector{locked: d.locked, bounds: o.bounds, lastX: d.lastX, lastY: d.lastY}
+func (d *SmartMouseDetector) Observe(o Observation, nowMs int64) (CursorLockState, bool) {
+	if o.Bounds != d.bounds {
+		*d = SmartMouseDetector{locked: d.locked, bounds: o.Bounds, lastX: d.lastX, lastY: d.lastY}
 	}
-	if !o.bounds.Empty() && !image.Pt(o.X, o.Y).In(o.bounds) {
+	if !o.Bounds.Empty() && !image.Pt(o.X, o.Y).In(o.Bounds) {
 		// Another monitor's game must not capture this viewer's mouse.
 		d.warp = centerWarpTracker{}
 		return d.Evaluate(CursorSample{CursorShowing: true, X: o.X, Y: o.Y}, nowMs)
 	}
-	o.CenterWarpDetected = d.warp.observe(image.Pt(o.X, o.Y), o.warpTarget, nowMs)
-	o.TransparentCursor = o.img.Empty || o.hiddenMotion
+	o.CenterWarpDetected = d.warp.observe(image.Pt(o.X, o.Y), o.WarpTarget, nowMs)
+	o.TransparentCursor = o.Image.Empty || o.hiddenMotion
 	if o.unprovenHidden {
 		o.CursorShowing = true
 		o.TransparentCursor = false
@@ -95,7 +95,7 @@ func (d *SmartMouseDetector) Evaluate(s CursorSample, nowMs int64) (CursorLockSt
 	// A stationary pointer hidden by a keystroke or an idle video player
 	// isn't evidence of camera control. Movement while hidden always is.
 	hidden := !s.CursorShowing && (d.locked || s.ClippedWindow || moved ||
-		(!s.RecentlyTyped && nowMs-d.lastMotionAt < cursorIdleDelay.Milliseconds()))
+		(!s.RecentlyTyped && nowMs-d.lastMotionAt < IdleDelay.Milliseconds()))
 	strong := s.ClippedTinyRect || s.CenterWarpDetected
 	lock := strong || (!s.PrivacyActive && (hidden || s.TransparentCursor))
 	if d.locked && !lock {
@@ -103,7 +103,7 @@ func (d *SmartMouseDetector) Evaluate(s CursorSample, nowMs int64) (CursorLockSt
 			d.hasUnlockCand = true
 			d.unlockCandidateAt = nowMs
 		}
-		if nowMs-d.unlockCandidateAt < cursorUnlockDelay.Milliseconds() {
+		if nowMs-d.unlockCandidateAt < UnlockDelay.Milliseconds() {
 			return CursorLockState{Locked: true, X: d.lastX, Y: d.lastY}, false
 		}
 	}
@@ -143,3 +143,6 @@ func (w *centerWarpTracker) observe(p image.Point, target image.Rectangle, nowMs
 	w.hasHit, w.lastHit = true, nowMs
 	return warped
 }
+
+// Missing observations interrupt a continuous unlock confirmation.
+func (d *SmartMouseDetector) CancelUnlock() { d.hasUnlockCand = false }

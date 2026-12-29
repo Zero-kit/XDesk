@@ -1,4 +1,4 @@
-package hostagent
+package input
 
 import (
 	"crypto/sha256"
@@ -8,7 +8,7 @@ import (
 
 // A single bitmap can describe several cursors with different click
 // targets. Hash geometry as well as pixels before issuing a cache key.
-func cursorImageHash(bitmap []byte, hotX, hotY, width, height int) string {
+func CursorImageHash(bitmap []byte, hotX, hotY, width, height int) string {
 	var geometry [16]byte
 	binary.LittleEndian.PutUint32(geometry[0:], uint32(hotX))
 	binary.LittleEndian.PutUint32(geometry[4:], uint32(hotY))

@@ -22,6 +22,7 @@ import (
 	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/hostagent/hostlang"
 	"xdesk/server/internal/hostagent/hostnet"
+	hostinput "xdesk/server/internal/hostagent/input"
 	"xdesk/server/internal/hostagent/retry"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
@@ -67,7 +68,7 @@ type Agent struct {
 	gpu           capture.Pool
 	codecs        atomic.Uint32
 	inputs        heldInputs
-	typedText     textInjectionQueue
+	typedText     hostinput.TextQueue
 	gamepads      gamepad.Router
 	cfg           Config
 	token         string

@@ -1,4 +1,4 @@
-package hostagent
+package input
 
 import (
 	"encoding/json"
@@ -61,22 +61,22 @@ func TestSmartMouseIgnoresTypingHide(t *testing.T) {
 
 func TestSmartMouseKeepsLastPositionAcrossCaptureBoundsChange(t *testing.T) {
 	var d SmartMouseDetector
-	d.observe(cursorObservation{
-		bounds:       image.Rect(-1920, 0, 0, 1080),
+	d.Observe(Observation{
+		Bounds:       image.Rect(-1920, 0, 0, 1080),
 		CursorSample: CursorSample{X: -900, Y: 500, ClippedTinyRect: true},
 	}, 0)
-	visible := cursorObservation{
-		bounds:       image.Rect(0, 0, 1920, 1080),
+	visible := Observation{
+		Bounds:       image.Rect(0, 0, 1920, 1080),
 		CursorSample: CursorSample{X: 420, Y: 380, CursorShowing: true},
-		img:          CursorImage{Hash: "visible"},
+		Image:        CursorImage{Hash: "visible"},
 	}
 	for _, now := range []int64{8, 40} {
-		st, changed := d.observe(visible, now)
+		st, changed := d.Observe(visible, now)
 		if changed || !st.Locked || st.X != -900 || st.Y != 500 {
 			t.Fatalf("capture change lost the last lock position at %d ms: %+v", now, st)
 		}
 	}
-	if st, changed := d.observe(visible, 48); !changed || st.Locked || st.X != 420 || st.Y != 380 {
+	if st, changed := d.Observe(visible, 48); !changed || st.Locked || st.X != 420 || st.Y != 380 {
 		t.Fatalf("unlock did not use the current cursor position: %+v", st)
 	}
 }
@@ -113,8 +113,8 @@ func TestSmartMouseLocksOnClippedHiddenWindow(t *testing.T) {
 
 func TestSmartMouseMenuKeysRespectDebounce(t *testing.T) {
 	var d SmartMouseDetector
-	if cursorUnlockDelay < 30*time.Millisecond || cursorUnlockDelay+cursorSampleInterval > 50*time.Millisecond {
-		t.Fatalf("unlock timing out of range: delay=%v interval=%v", cursorUnlockDelay, cursorSampleInterval)
+	if UnlockDelay < 30*time.Millisecond || UnlockDelay+SampleInterval > 50*time.Millisecond {
+		t.Fatalf("unlock timing out of range: delay=%v interval=%v", UnlockDelay, SampleInterval)
 	}
 	d.Evaluate(CursorSample{ClippedTinyRect: true}, 100)
 	for _, now := range []int64{108, 132, 147, 148} {
@@ -151,10 +151,10 @@ func TestSmartMouseImmediateSignals(t *testing.T) {
 func TestSmartMouseWarpExpiresWithDebounce(t *testing.T) {
 	var d SmartMouseDetector
 	b := image.Rect(-1920, -200, 0, 880)
-	o := cursorObservation{bounds: b, warpTarget: b, CursorSample: CursorSample{CursorShowing: true, Y: 340}}
+	o := Observation{Bounds: b, WarpTarget: b, CursorSample: CursorSample{CursorShowing: true, Y: 340}}
 	for i, x := range []int{-850, -960, -880, -960, -960, -960, -960, -960, -960, -960} {
 		o.X = x
-		st, changed := d.observe(o, int64(i)*8)
+		st, changed := d.Observe(o, int64(i)*8)
 		if st.Locked != (i >= 3 && i < 9) || changed != (i == 3 || i == 9) {
 			t.Fatalf("unexpected warp or stale signal at step %d: %+v changed=%v", i, st, changed)
 		}
@@ -172,7 +172,7 @@ func TestSmartMouseCaptureCoordinates(t *testing.T) {
 			Locked bool
 			X, Y   *int
 		}
-		packet := CursorLockState{X: tc.x, Y: tc.y}.packet(b)
+		packet := CursorLockState{X: tc.x, Y: tc.y}.Packet(b)
 		if err := json.Unmarshal(packet, &msg); err != nil || msg.Type != "cursor.state" || msg.Locked {
 			t.Fatalf("invalid state: %s (%v)", packet, err)
 		}
@@ -188,23 +188,23 @@ func TestSmartMouseCaptureCoordinates(t *testing.T) {
 
 func TestSmartMouseIndependentDisplays(t *testing.T) {
 	var d SmartMouseDetector
-	o := cursorObservation{
-		bounds:       image.Rect(0, 0, 1920, 1080),
+	o := Observation{
+		Bounds:       image.Rect(0, 0, 1920, 1080),
 		CursorSample: CursorSample{X: -960, Y: 540, CursorShowing: true},
-		img:          CursorImage{Empty: true},
+		Image:        CursorImage{Empty: true},
 	}
-	if st, _ := d.observe(o, 0); st.Locked {
+	if st, _ := d.Observe(o, 0); st.Locked {
 		t.Fatal("game on non-captured display locked mouse")
 	}
-	o.bounds = image.Rect(-1920, 0, 0, 1080)
-	if st, changed := d.observe(o, 8); !changed || !st.Locked {
+	o.Bounds = image.Rect(-1920, 0, 0, 1080)
+	if st, changed := d.Observe(o, 8); !changed || !st.Locked {
 		t.Fatal("transparent cursor on selected display missed")
 	}
-	o.bounds = image.Rect(0, 0, 1920, 1080)
-	if st, _ := d.observe(o, 16); !st.Locked {
+	o.Bounds = image.Rect(0, 0, 1920, 1080)
+	if st, _ := d.Observe(o, 16); !st.Locked {
 		t.Fatal("switch bypassed unlock debounce")
 	}
-	if st, changed := d.observe(o, 56); !changed || st.Locked {
+	if st, changed := d.Observe(o, 56); !changed || st.Locked {
 		t.Fatal("game on previous display retained lock")
 	}
 }

@@ -105,14 +105,6 @@ func TestUnsupportedGamepadNotifiesOnce(t *testing.T) {
 	}
 }
 
-func TestLinuxKeysymMapping(t *testing.T) {
-	for vk, want := range map[uint16]uint32{0x2c: 0xff61, 0x2d: 0xff63, 0x2e: 0xffff, 0x43: 'c', 0xba: ';', 0xbb: '=', 0xbc: ',', 0xbd: '-', 0xbe: '.', 0xbf: '/', 0xc0: 0x60, 0xdb: '[', 0xdc: 0x5c, 0xdd: ']', 0xde: 0x27, 0x70: 0xffbe, 0xff: 0, 256: 0} {
-		if got := linuxKeysym(vk); got != want {
-			t.Errorf("vk=%x got %x, want %x", vk, got, want)
-		}
-	}
-}
-
 func TestPortalInputIsScopedToPeer(t *testing.T) {
 	type event struct {
 		kind byte

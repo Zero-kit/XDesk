@@ -9,6 +9,7 @@ import (
 	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/filetransfer"
 	"xdesk/server/internal/hostagent/gamepad"
+	hostinput "xdesk/server/internal/hostagent/input"
 	"xdesk/server/internal/hostagent/terminal"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
@@ -92,7 +93,7 @@ type peerSession struct {
 	toolMode            string
 	files               *filetransfer.Session
 	terminal            *terminal.Manager
-	pointer             pointerOrder
+	pointer             hostinput.PointerOrder
 	wheelX, wheelY      int
 	pointerMu           sync.Mutex // serialize a positioned button event with input-rt motion
 	gamepadMu           sync.Mutex

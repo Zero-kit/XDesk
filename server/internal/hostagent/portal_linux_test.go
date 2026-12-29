@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/capture"
+	hostinput "xdesk/server/internal/hostagent/input"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/unix"
@@ -181,17 +182,17 @@ func TestWaylandCursorLockAndRestore(t *testing.T) {
 	}
 	next(false, -1, -1)
 	bounds := image.Rect(0, 0, 1920, 1080)
-	hidden := &portalInput{cursor: func() cursorObservation {
-		return cursorObservation{CursorSample: CursorSample{CursorShowing: false, X: 1919, Y: 0}, bounds: bounds, warpTarget: bounds}
+	hidden := &portalInput{cursor: func() hostinput.Observation {
+		return hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: false, X: 1919, Y: 0}, Bounds: bounds, WarpTarget: bounds}
 	}}
 	ps.portal.Store(hidden)
 	next(true, 65535, 0)
 	start := time.Now()
-	ps.portal.Store(&portalInput{cursor: func() cursorObservation {
-		return cursorObservation{CursorSample: CursorSample{CursorShowing: true, X: 0, Y: 1079}, bounds: bounds, warpTarget: bounds}
+	ps.portal.Store(&portalInput{cursor: func() hostinput.Observation {
+		return hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true, X: 0, Y: 1079}, Bounds: bounds, WarpTarget: bounds}
 	}})
 	next(false, 0, 65535)
-	if time.Since(start) < cursorUnlockDelay-time.Millisecond {
+	if time.Since(start) < hostinput.UnlockDelay-time.Millisecond {
 		t.Fatal("unlock skipped debounce")
 	}
 	ps.portal.Store(hidden)
@@ -202,9 +203,9 @@ func TestWaylandCursorLockAndRestore(t *testing.T) {
 
 type fakePortalCursor struct{ point image.Point }
 
-func (c *fakePortalCursor) read() cursorObservation {
+func (c *fakePortalCursor) read() hostinput.Observation {
 	bounds := image.Rect(0, 0, 1920, 1080)
-	return cursorObservation{CursorSample: CursorSample{CursorShowing: true, X: c.point.X, Y: c.point.Y}, bounds: bounds, warpTarget: bounds}
+	return hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true, X: c.point.X, Y: c.point.Y}, Bounds: bounds, WarpTarget: bounds}
 }
 func (*fakePortalCursor) close() {}
 
@@ -215,19 +216,19 @@ func TestWaylandCursorAuthorizationAndMotion(t *testing.T) {
 	p := &waylandPortal{ctx: ctx, cursorStarted: true, watch: cursor}
 	for _, grant := range []struct{ mode, devices uint32 }{{4, 1}, {2, 3}, {1, 3}, {4, 0}} {
 		p.cursorMode, p.granted = grant.mode, grant.devices
-		if o := p.readCursor(); !o.bounds.Empty() || !o.CursorShowing {
+		if o := p.readCursor(); !o.Bounds.Empty() || !o.CursorShowing {
 			t.Fatalf("unauthorized cursor: %+v", o)
 		}
 	}
 	p.cursorMode, p.granted = 4, 2
-	var d SmartMouseDetector
+	var d hostinput.SmartMouseDetector
 	for i := range 240 {
 		cursor.point = image.Pt(i*8, 540)
 		o := p.readCursor()
-		if o.X != cursor.point.X || o.bounds.Empty() {
+		if o.X != cursor.point.X || o.Bounds.Empty() {
 			t.Fatal("missing portal coordinates")
 		}
-		if st, _ := d.observe(o, int64(i*8)); st.Locked {
+		if st, _ := d.Observe(o, int64(i*8)); st.Locked {
 			t.Fatalf("ordinary desktop motion triggered a lock at %d", i)
 		}
 	}
@@ -248,7 +249,7 @@ func TestWaylandCursorAuthorizationAndMotion(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("revocation did not release input")
 	}
-	if ps.portal.Load() != blockedPortalInput || !p.readCursor().bounds.Empty() {
+	if ps.portal.Load() != blockedPortalInput || !p.readCursor().Bounds.Empty() {
 		t.Fatal("cursor or input survived revocation")
 	}
 	end()

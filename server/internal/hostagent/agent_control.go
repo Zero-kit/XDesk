@@ -7,6 +7,7 @@ import (
 
 	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/controlwire"
+	hostinput "xdesk/server/internal/hostagent/input"
 	"xdesk/server/internal/hostagent/microphone"
 	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/messages"
@@ -295,10 +296,10 @@ func (a *Agent) handleInputControl(ps *peerSession, kind string, pkt *controlwir
 			a.inputs.set(ps, heldControl{vk: pkt.VK}, pkt.Down)
 		}
 	case "input.type":
-		if text := sanitizeTypeText(pkt.Text); text != "" {
+		if text := hostinput.SanitizeText(pkt.Text); text != "" {
 			ps.lastKeyMs.Store(time.Now().UnixMilli())
 			portal := ps.portal.Load()
-			if !a.typedText.submit(func() { ps.injectText(text, portal) }) {
+			if !a.typedText.Submit(func() { ps.injectText(text, portal) }) {
 				payload, _ := messages.Marshal(map[string]any{"type": "input.notice", "message": "input_type_busy"})
 				ps.sendControl(ps.rootCtx, payload, false, false)
 			}
@@ -314,7 +315,7 @@ func (a *Agent) handleInputControl(ps *peerSession, kind string, pkt *controlwir
 		}
 		apply := func() { a.inputs.set(ps, heldControl{button: pkt.Btn}, pkt.Dn) }
 		if pkt.HasXY {
-			ps.pointer.button(pkt.PointerSeq, pkt.X, pkt.Y, ps.mouseAbsolute, apply)
+			ps.pointer.Button(pkt.PointerSeq, pkt.X, pkt.Y, ps.mouseAbsolute, apply)
 		} else {
 			apply()
 		}

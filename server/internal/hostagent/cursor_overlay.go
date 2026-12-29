@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/capture"
+	hostinput "xdesk/server/internal/hostagent/input"
 )
 
 // Called under capLock. Only clients opting in can receive a separate
@@ -75,12 +76,12 @@ type overlayPositionSync struct {
 
 // Movement is replaceable. Preserve visibility edges and always retry the
 // latest position after congestion without queuing intermediate coordinates.
-func (c *overlayPositionSync) send(ctx context.Context, ps *peerSession, sample cursorObservation, locked bool, now time.Time) {
-	bounds := sample.bounds
+func (c *overlayPositionSync) send(ctx context.Context, ps *peerSession, sample hostinput.Observation, locked bool, now time.Time) {
+	bounds := sample.Bounds
 	point := image.Pt(sample.X, sample.Y)
-	visible := !locked && sample.CursorShowing && !sample.img.Empty && point.In(bounds) && bounds.Dx() > 1 && bounds.Dy() > 1
+	visible := !locked && sample.CursorShowing && !sample.Image.Empty && point.In(bounds) && bounds.Dx() > 1 && bounds.Dy() > 1
 	if c.initialized && c.visible == visible {
-		if !visible || (c.point == point && c.bounds == bounds) || now.Sub(c.last) < 2*cursorSampleInterval-time.Millisecond || len(ps.relayCtrlCh) > 4 {
+		if !visible || (c.point == point && c.bounds == bounds) || now.Sub(c.last) < 2*hostinput.SampleInterval-time.Millisecond || len(ps.relayCtrlCh) > 4 {
 			return
 		}
 		ps.ctrlLock.Lock()

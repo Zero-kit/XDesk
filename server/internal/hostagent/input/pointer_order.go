@@ -1,8 +1,8 @@
-package hostagent
+package input
 
 // Each transport keeps its own sequence space across standby. pointerMu
 // covers both the ordering decision and the complete injection sequence.
-type pointerOrder struct {
+type PointerOrder struct {
 	latest     uint32
 	lastButton uint32
 	x, y       float64
@@ -12,7 +12,7 @@ func newerPointer(seq, previous uint32) bool {
 	return seq != 0 && (previous == 0 || int32(seq-previous) > 0)
 }
 
-func (p *pointerOrder) move(seq uint32, x, y float64, position func(float64, float64)) {
+func (p *PointerOrder) Move(seq uint32, x, y float64, position func(float64, float64)) {
 	if !newerPointer(seq, p.latest) {
 		return
 	}
@@ -24,7 +24,7 @@ func (p *pointerOrder) move(seq uint32, x, y float64, position func(float64, flo
 // report can overtake a button, but must not change where that button acts.
 // Returning to the newer position after down recreates the start of a drag;
 // after up it moves the free pointer without changing the drop target.
-func (p *pointerOrder) button(seq uint32, x, y float64, position func(float64, float64), apply func()) {
+func (p *PointerOrder) Button(seq uint32, x, y float64, position func(float64, float64), apply func()) {
 	if !newerPointer(seq, p.lastButton) || seq == p.latest {
 		return
 	}
@@ -38,3 +38,13 @@ func (p *pointerOrder) button(seq uint32, x, y float64, position func(float64, f
 		position(p.x, p.y)
 	}
 }
+
+// X11 button events and the portal discrete axis use whole notches.
+// Keep fractions per peer under pointerMu and cap a single injection burst.
+func DiscreteWheel(remainder *int, delta int) int {
+	sum := *remainder + delta
+	*remainder = sum % 120
+	return max(-12, min(12, sum/120)) * 120
+}
+
+func (p *PointerOrder) Latest() uint32 { return p.latest }

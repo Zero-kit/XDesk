@@ -1,4 +1,4 @@
-package hostagent
+package input
 
 import (
 	"math"
@@ -8,12 +8,12 @@ import (
 
 // Count movement only after the portal has accepted the input message.
 // Absolute button positioning repeats the last sample and is not motion.
-type waylandPointerMotion struct {
+type WaylandMotion struct {
 	absolute atomic.Uint64
 	sequence atomic.Uint32
 }
 
-func (m *waylandPointerMotion) record(kind byte, x, y float64) {
+func (m *WaylandMotion) Record(kind byte, x, y float64) {
 	switch kind {
 	case 'R':
 		if x == 0 && y == 0 {
@@ -33,8 +33,8 @@ func (m *waylandPointerMotion) record(kind byte, x, y float64) {
 // A compositor may send cursor-only buffers, frames with no cursor field,
 // or an explicit off-output pointer. Preserve a short gap without inferring
 // that an unknown sprite means either a lock or an unlocked pointer.
-type waylandCursorFilter struct {
-	last                  cursorObservation
+type WaylandFilter struct {
+	last                  Observation
 	gapSince              time.Time
 	missingSince          time.Time
 	motionWithoutPosition time.Time
@@ -48,18 +48,18 @@ const (
 	cursorMetadataTimeout = 2 * time.Second
 )
 
-func (f *waylandCursorFilter) observe(s cursorObservation, now time.Time, sequence uint32) cursorObservation {
+func (f *WaylandFilter) Observe(s Observation, now time.Time, sequence uint32) Observation {
 	moved := f.sequence != sequence
 	f.sequence = sequence
-	if s.cursorLost {
-		return cursorObservation{CursorSample: CursorSample{CursorShowing: true}, cursorLost: true}
+	if s.Lost {
+		return Observation{CursorSample: CursorSample{CursorShowing: true}, Lost: true}
 	}
-	if !s.cursorMissing {
+	if !s.Missing {
 		f.missingSince = time.Time{}
 	} else if f.missingSince.IsZero() {
 		f.missingSince = now
 	}
-	if s.bounds.Empty() {
+	if s.Bounds.Empty() {
 		if f.gapSince.IsZero() {
 			f.gapSince = now
 		}
@@ -67,21 +67,21 @@ func (f *waylandCursorFilter) observe(s cursorObservation, now time.Time, sequen
 			f.motionWithoutPosition = now
 		}
 		elapsed := now.Sub(f.gapSince)
-		if elapsed < cursorMetadataGrace && !f.last.bounds.Empty() {
+		if elapsed < cursorMetadataGrace && !f.last.Bounds.Empty() {
 			return f.last
 		}
 		f.armed = false
-		f.last = cursorObservation{}
+		f.last = Observation{}
 		// No cursor on the selected output is valid. A stream that has
 		// stopped supplying the negotiated metadata needs local fallback.
 		expired := func(since time.Time) bool { return !since.IsZero() && now.Sub(since) >= cursorMetadataTimeout }
-		return cursorObservation{CursorSample: CursorSample{CursorShowing: true}, cursorLost: expired(f.missingSince) || expired(f.motionWithoutPosition)}
+		return Observation{CursorSample: CursorSample{CursorShowing: true}, Lost: expired(f.missingSince) || expired(f.motionWithoutPosition)}
 	}
 	f.gapSince = time.Time{}
 	f.motionWithoutPosition = time.Time{}
 	f.seenPosition = true
-	hidden := !s.CursorShowing || s.img.Empty
-	if !hidden || moved || (s.bounds == f.last.bounds && (s.X != f.last.X || s.Y != f.last.Y)) {
+	hidden := !s.CursorShowing || s.Image.Empty
+	if !hidden || moved || (s.Bounds == f.last.Bounds && (s.X != f.last.X || s.Y != f.last.Y)) {
 		f.armed = true
 	}
 	// Strong evidence is a hidden pointer plus actual input. Relative input
@@ -91,3 +91,5 @@ func (f *waylandCursorFilter) observe(s cursorObservation, now time.Time, sequen
 	f.last = s
 	return s
 }
+
+func (m *WaylandMotion) Sequence() uint32 { return m.sequence.Load() }

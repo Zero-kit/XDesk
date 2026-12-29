@@ -1,4 +1,4 @@
-package hostagent
+package input
 
 import (
 	"testing"
@@ -6,7 +6,7 @@ import (
 )
 
 func TestTextInjectionQueueSerializesAndBoundsWork(t *testing.T) {
-	var queue textInjectionQueue
+	var queue TextQueue
 	started := make(chan int, maxPendingTextJobs+1)
 	release := make(chan struct{})
 	t.Cleanup(func() {
@@ -16,18 +16,18 @@ func TestTextInjectionQueueSerializesAndBoundsWork(t *testing.T) {
 			close(release)
 		}
 	})
-	queue.submit(func() { started <- 0; <-release })
+	queue.Submit(func() { started <- 0; <-release })
 	select {
 	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("first text job did not start")
 	}
 	for i := 1; i <= maxPendingTextJobs; i++ {
-		if !queue.submit(func() { started <- i }) {
+		if !queue.Submit(func() { started <- i }) {
 			t.Fatalf("job %d was rejected", i)
 		}
 	}
-	if queue.submit(func() {}) || len(started) != 0 {
+	if queue.Submit(func() {}) || len(started) != 0 {
 		t.Fatal("queue overflow or overlapping injection")
 	}
 	close(release)

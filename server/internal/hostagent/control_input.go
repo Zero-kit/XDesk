@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	hostinput "xdesk/server/internal/hostagent/input"
 	"xdesk/server/internal/hostagent/privacy"
 	"xdesk/server/internal/stream"
 )
@@ -24,8 +25,8 @@ type cursorSync struct {
 
 // Mirror the viewer LRU only after a packet enters the ordered control
 // channel. A full queue or a throttled PNG must not create phantom hits.
-func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample cursorObservation, now time.Time) {
-	if shape := sample.shape; shape != "" && shape != c.shape {
+func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample hostinput.Observation, now time.Time) {
+	if shape := sample.Shape; shape != "" && shape != c.shape {
 		payload, _ := json.Marshal(struct {
 			Type  string `json:"type"`
 			Shape string `json:"shape"`
@@ -35,7 +36,7 @@ func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample cursorObs
 		}
 		c.shape = shape
 	}
-	img := sample.img
+	img := sample.Image
 	if img.Empty || img.Hash == "" || img.Hash == c.hash {
 		return
 	}
@@ -72,11 +73,11 @@ func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample cursorObs
 }
 
 func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
-	var detector SmartMouseDetector
+	var detector hostinput.SmartMouseDetector
 	var sampler cursorSampler
 	defer sampler.close()
 	start := time.Now()
-	ticker := time.NewTicker(cursorSampleInterval)
+	ticker := time.NewTicker(hostinput.SampleInterval)
 	defer ticker.Stop()
 	synced := false
 	var cursor cursorSync
@@ -113,7 +114,7 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 				pos = overlayPositionSync{source: p, revision: overlayRevision}
 				cursor.hash = ""
 			}
-			var sample cursorObservation
+			var sample hostinput.Observation
 			ok := true
 			if p != nil {
 				// Wayland input and coordinates belong to the selected source.
@@ -121,7 +122,7 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 				sample.CursorShowing = true
 				if p.cursor != nil && !p.cursorFailed.Load() && pipeline != "" {
 					sample = p.cursor()
-					if sample.cursorLost {
+					if sample.Lost {
 						a.cursorObserverLost(ps, p)
 						overlay = false
 					}
@@ -133,22 +134,22 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 				sample, ok = sampler.read(id, pipeline)
 			}
 			if !ok {
-				detector.hasUnlockCand = false
+				detector.CancelUnlock()
 				continue
 			}
 			lastKey := ps.lastKeyMs.Load()
-			sample.RecentlyTyped = lastKey > 0 && now.UnixMilli()-lastKey < cursorIdleDelay.Milliseconds()
+			sample.RecentlyTyped = lastKey > 0 && now.UnixMilli()-lastKey < hostinput.IdleDelay.Milliseconds()
 			sample.PrivacyActive = privacy.Active()
-			next, changed := detector.observe(sample, now.Sub(start).Milliseconds())
+			next, changed := detector.Observe(sample, now.Sub(start).Milliseconds())
 			if changed || !synced {
-				bounds := sample.bounds
+				bounds := sample.Bounds
 				if !changed {
 					// Synchronizing a new route must not warp a free pointer.
 					bounds = image.Rectangle{}
 				}
-				synced = ps.sendControl(ctx, next.packet(bounds), false, true)
+				synced = ps.sendControl(ctx, next.Packet(bounds), false, true)
 			}
-			if !next.Locked && image.Pt(sample.X, sample.Y).In(sample.bounds) {
+			if !next.Locked && image.Pt(sample.X, sample.Y).In(sample.Bounds) {
 				cursor.send(ctx, ps, sample, now)
 			}
 			if overlay && ps.portal.Load() == p {
@@ -215,11 +216,11 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 				}
 			}
 		case stream.InputBinMouseAbs:
-			ps.pointer.move(m.PointerSeq, m.X, m.Y, ps.mouseAbsolute)
+			ps.pointer.Move(m.PointerSeq, m.X, m.Y, ps.mouseAbsolute)
 		case stream.InputBinMouseWheel:
 			if runtime.GOOS == "linux" {
-				m.DX = discreteWheel(&ps.wheelX, m.DX)
-				m.DY = discreteWheel(&ps.wheelY, m.DY)
+				m.DX = hostinput.DiscreteWheel(&ps.wheelX, m.DX)
+				m.DY = hostinput.DiscreteWheel(&ps.wheelY, m.DY)
 				if m.DX == 0 && m.DY == 0 {
 					return
 				}
@@ -231,48 +232,6 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 			}
 		}
 	}
-}
-
-// X11 button events and the portal discrete axis use whole notches.
-// Keep fractions per peer under pointerMu and cap a single injection burst.
-func discreteWheel(remainder *int, delta int) int {
-	sum := *remainder + delta
-	*remainder = sum % 120
-	return max(-12, min(12, sum/120)) * 120
-}
-
-const maxInjectTextRunes = 4096
-
-// sanitizeTypeText normalizes CRLF to LF, removes NUL bytes, and caps length for safe keystroke injection.
-func sanitizeTypeText(text string) string {
-	if text == "" {
-		return ""
-	}
-	out := make([]rune, 0, min(len(text), maxInjectTextRunes))
-	prevCR := false
-	for _, r := range text {
-		if r == 0 {
-			continue
-		}
-		if r == '\r' {
-			out = append(out, '\n')
-			prevCR = true
-			if len(out) >= maxInjectTextRunes {
-				break
-			}
-			continue
-		}
-		if r == '\n' && prevCR {
-			prevCR = false
-			continue
-		}
-		prevCR = false
-		out = append(out, r)
-		if len(out) >= maxInjectTextRunes {
-			break
-		}
-	}
-	return string(out)
 }
 
 func (a *Agent) handleShortcutCombo(ps *peerSession, combo string) {

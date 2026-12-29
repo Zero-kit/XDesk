@@ -22,6 +22,7 @@ import (
 
 	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/capturepipe"
+	hostinput "xdesk/server/internal/hostagent/input"
 	"xdesk/server/internal/messages"
 )
 
@@ -134,8 +135,8 @@ type waylandPortal struct {
 	cursorStarted, closed bool
 	watch                 waylandCursorWatch
 	cursorOpenFailed      bool
-	cursorFilter          waylandCursorFilter
-	motion                waylandPointerMotion
+	cursorFilter          hostinput.WaylandFilter
+	motion                hostinput.WaylandMotion
 }
 
 // Portal revocation must release ownership even if the encoder is slow to
@@ -147,29 +148,29 @@ func (p *waylandPortal) releaseOnClose(inputs *heldInputs, ps *peerSession, inpu
 }
 
 type waylandCursorWatch interface {
-	read() cursorObservation
+	read() hostinput.Observation
 	close()
 }
 
 // Start only after video capture has negotiated the authorized source. The
 // observer never blocks the video startup, input reader or sampling tick.
-func (p *waylandPortal) readCursor() cursorObservation {
+func (p *waylandPortal) readCursor() hostinput.Observation {
 	p.cursorMu.Lock()
 	defer p.cursorMu.Unlock()
 	if p.closed || p.ctx == nil || p.ctx.Err() != nil || p.cursorMode != portalCursorMetadata || p.granted&2 == 0 {
-		return cursorObservation{CursorSample: CursorSample{CursorShowing: true}}
+		return hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true}}
 	}
 	if !p.cursorStarted {
 		p.cursorStarted = true
 		p.cursorWG.Add(1)
 		go p.openCursor()
 	}
-	sample := cursorObservation{CursorSample: CursorSample{CursorShowing: true}, cursorMissing: true, cursorLost: p.cursorOpenFailed}
+	sample := hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true}, Missing: true, Lost: p.cursorOpenFailed}
 	if p.watch != nil {
 		sample = p.watch.read()
 	}
-	sample = p.cursorFilter.observe(sample, time.Now(), p.motion.sequence.Load())
-	if sample.cursorLost {
+	sample = p.cursorFilter.Observe(sample, time.Now(), p.motion.Sequence())
+	if sample.Lost {
 		p.cursorOpenFailed = true
 		if watch := p.watch; watch != nil {
 			p.watch = nil
@@ -309,7 +310,7 @@ func (p *waylandPortal) send(kind byte, x, y float64) {
 	if _, err := p.conn.Write(buf[:]); err != nil {
 		_ = p.conn.Close()
 	} else if p.cursorMode == portalCursorMetadata {
-		p.motion.record(kind, x, y)
+		p.motion.Record(kind, x, y)
 	}
 }
 

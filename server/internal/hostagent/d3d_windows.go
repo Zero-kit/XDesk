@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"xdesk/server/internal/hostagent/encode"
-	"xdesk/server/internal/hostagent/wincom"
+	"xdesk/server/internal/wincom"
 	"xdesk/server/internal/winvideo"
 )
 

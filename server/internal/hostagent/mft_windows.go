@@ -15,9 +15,9 @@ import (
 	"golang.org/x/sys/windows"
 
 	"xdesk/server/internal/hostagent/encode"
-	"xdesk/server/internal/hostagent/wincom"
 	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/wincom"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )

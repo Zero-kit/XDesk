@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"unsafe"
 
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 )
 
 type mftOutputDataBuffer struct {

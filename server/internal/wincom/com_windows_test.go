@@ -26,6 +26,6 @@ func TestCOMBalancedInitialization(t *testing.T) {
 		if err := Initialize(); err != nil {
 			t.Fatal(err)
 		}
-		defer Uninitialize()
+		defer Uninitialize.Call()
 	}
 }

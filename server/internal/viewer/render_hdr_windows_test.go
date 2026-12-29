@@ -8,7 +8,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/viewer/decoder"
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 )
 
 // The software D3D11 device lets Windows CI compile and execute the same
@@ -33,7 +33,7 @@ func TestWinHDR10PixelShader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer blob.Release()
-	r.psP010, err = r.dev.Object("CreatePixelShader(P010)", 15, blob.Call(3), blob.Call(4), 0)
+	r.psP010, err = r.dev.GetObject("CreatePixelShader(P010)", 15, blob.Call(3), blob.Call(4), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestWinHDR10PixelShader(t *testing.T) {
 		if bind == 0 {
 			d.Usage, d.CPUAccessFlags = 3, 0x20000 // STAGING, READ
 		}
-		tex, err := r.dev.Object("CreateTexture2D", 5, unsafe.Pointer(&d), 0)
+		tex, err := r.dev.GetObject("CreateTexture2D", 5, unsafe.Pointer(&d), 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +55,7 @@ func TestWinHDR10PixelShader(t *testing.T) {
 			codes[i] <<= 6
 		}
 		r.dc.Call(48, tex, 0, 0, unsafe.Pointer(&codes[0]), w*2, 0)
-		srv, err := r.dev.Object("CreateShaderResourceView", 7, tex, 0)
+		srv, err := r.dev.GetObject("CreateShaderResourceView", 7, tex, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +67,7 @@ func TestWinHDR10PixelShader(t *testing.T) {
 	y := plane(texture(w, h, 56, 8), append(row, row...))
 	uv := plane(texture(w/2, h/2, 35, 8), []uint16{512, 512, 512, 512, 512, 512, 387, 960, 189, 100, 960, 476})
 	dst := texture(w, h, 24, 0x20)
-	r.rtv, err = r.dev.Object("CreateRenderTargetView", 9, dst, 0)
+	r.rtv, err = r.dev.GetObject("CreateRenderTargetView", 9, dst, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,7 @@ package viewer
 import (
 	"syscall"
 
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 )
 
 var (

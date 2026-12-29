@@ -2,7 +2,7 @@ package hostagent
 
 import (
 	audioenc "xdesk/server/internal/hostagent/audio"
-	"xdesk/server/internal/hostagent/wincom"
+	"xdesk/server/internal/wincom"
 
 	"context"
 	"errors"

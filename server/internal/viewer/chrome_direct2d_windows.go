@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 )
 
 var (
@@ -78,7 +78,7 @@ func beginWinChrome(dc uintptr, size winRect, bg uintptr) bool {
 			usage, feature      uint32
 		}{format: 87, alpha: 3, dpiX: 96, dpiY: 96} // BGRA8, ignore alpha
 		var err error
-		chrome.target, err = chrome.factory.Object("CreateDCRenderTarget", 16, unsafe.Pointer(&props))
+		chrome.target, err = chrome.factory.GetObject("CreateDCRenderTarget", 16, unsafe.Pointer(&props))
 		if err != nil {
 			chrome.unavailable = true
 			return false
@@ -177,7 +177,7 @@ func chromeColorBrush(color uintptr) *wincom.Object {
 	rgba := rgbaChrome(color)
 	if chrome.brush == nil {
 		var err error
-		chrome.brush, err = chrome.target.Object("CreateSolidColorBrush", 8, unsafe.Pointer(&rgba), 0)
+		chrome.brush, err = chrome.target.GetObject("CreateSolidColorBrush", 8, unsafe.Pointer(&rgba), 0)
 		if err != nil {
 			return nil
 		}
@@ -289,7 +289,7 @@ func chromeFormat(dc uintptr, flags uintptr) *wincom.Object {
 	if key.english {
 		locale = "en-US"
 	}
-	f, err := chrome.writer.ObjectWithABI("CreateTextFormat", 15, chromeTextFormatEntry, unsafe.Pointer(&font.face[0]), 0, font.weight, 0, 5, math.Float32bits(float32(size)), unsafe.Pointer(utf16Ptr(locale)))
+	f, err := chrome.writer.GetObjectWithABI("CreateTextFormat", 15, chromeTextFormatEntry, unsafe.Pointer(&font.face[0]), 0, font.weight, 0, 5, math.Float32bits(float32(size)), unsafe.Pointer(utf16Ptr(locale)))
 	if err != nil {
 		return nil
 	}
@@ -305,7 +305,7 @@ func chromeFormat(dc uintptr, flags uintptr) *wincom.Object {
 		f.Call(5, 1)
 	}
 	if flags&dtEndEllipsis != 0 {
-		sign, err := chrome.writer.Object("CreateEllipsisTrimmingSign", 20, f)
+		sign, err := chrome.writer.GetObject("CreateEllipsisTrimmingSign", 20, f)
 		if err == nil {
 			trim := [3]uint32{1}
 			f.Call(9, unsafe.Pointer(&trim), sign)
@@ -336,7 +336,7 @@ func measureChromeText(dc uintptr, text []uint16) (int32, bool) {
 		return 0, false
 	}
 	limit := math.Float32bits(16384)
-	layout, err := chrome.writer.ObjectWithABI("CreateTextLayout", 18, chromeTextLayoutEntry, unsafe.Pointer(&text[0]), len(text)-1, format, limit, limit)
+	layout, err := chrome.writer.GetObjectWithABI("CreateTextLayout", 18, chromeTextLayoutEntry, unsafe.Pointer(&text[0]), len(text)-1, format, limit, limit)
 	if err != nil {
 		return 0, false
 	}

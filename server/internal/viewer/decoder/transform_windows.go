@@ -8,7 +8,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 )
 
 var (
@@ -81,7 +81,7 @@ func OpenTransform(cfg TransformConfig) (*Transform, error) {
 	d := &Transform{chroma444: cfg.Chroma444, hdr10: cfg.HDR10}
 	configure := func(mft *wincom.Object) error { return d.configure(mft, cfg) }
 	if cfg.Codec == "H.264" {
-		if mft, err := wincom.CreateInstance("CoCreateInstance(CMSH264DecoderMFT)", &clsidCMSH264DecoderMFT, &iidIMFTransform); err == nil {
+		if mft, err := wincom.CreateInProc("CoCreateInstance(CMSH264DecoderMFT)", &clsidCMSH264DecoderMFT, &iidIMFTransform); err == nil {
 			if err := configure(mft); err != nil {
 				return nil, err
 			}
@@ -117,7 +117,7 @@ func (d *Transform) configure(mft *wincom.Object, cfg TransformConfig) (err erro
 	}()
 	isAsync := false
 	d3dSet := false
-	if attr, err := mft.Object("GetAttributes", 8); err == nil {
+	if attr, err := mft.GetObject("GetAttributes", 8); err == nil {
 		var asyncFlag uint32
 		if int32(attr.Call(7, unsafe.Pointer(&mfTransformAsync), unsafe.Pointer(&asyncFlag))) >= 0 && asyncFlag != 0 {
 			isAsync = true
@@ -230,7 +230,7 @@ func enumerateVideoDecoderMFT(codec string, hdr10 bool, configure func(*wincom.O
 			configured := false
 			for _, a := range cands {
 				if !configured {
-					if mft, err := a.Object("ActivateObject", 33, unsafe.Pointer(&iidIMFTransform)); err == nil {
+					if mft, err := a.GetObject("ActivateObject", 33, unsafe.Pointer(&iidIMFTransform)); err == nil {
 						lastErr = configure(mft)
 						configured = lastErr == nil
 					} else {
@@ -294,7 +294,7 @@ var (
 func selectDecoderOutput(mft *wincom.Object, want444, hdr10 bool) error {
 	var nv12Fallback *wincom.Object
 	for i := uint32(0); i < 32; i++ {
-		mt, err := mft.Object("GetOutputAvailableType", 14, uint32(0), i)
+		mt, err := mft.GetObject("GetOutputAvailableType", 14, uint32(0), i)
 		if err != nil {
 			break
 		}
@@ -351,7 +351,7 @@ type OutputFormat struct {
 // include replacement dimensions. A missing subtype disables software upload.
 func (d *Transform) OutputFormat(prev OutputFormat) OutputFormat {
 	prev.NV12, prev.Stride = false, 0
-	mt, err := d.mft.Object("GetOutputCurrentType", 18, uint32(0))
+	mt, err := d.mft.GetObject("GetOutputCurrentType", 18, uint32(0))
 	if err != nil {
 		return prev
 	}

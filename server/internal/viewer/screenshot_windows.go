@@ -131,7 +131,7 @@ func (r *winRenderer) snapshotBackBuffer() winScreenshot {
 	if r.presentedCount == 0 || !r.drawCurrentVideo() {
 		return winScreenshot{err: errors.New(Localized("暂无可截取的视频画面", "No frame to capture"))}
 	}
-	backBuffer, err := r.swapChain.Object("GetBuffer(screenshot)", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
+	backBuffer, err := r.swapChain.GetObject("GetBuffer(screenshot)", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
 	if err != nil {
 		return winScreenshot{err: err}
 	}
@@ -144,7 +144,7 @@ func (r *winRenderer) snapshotBackBuffer() winScreenshot {
 	}
 	desc.Usage, desc.CPUAccessFlags = 3, 0x20000 // STAGING, CPU read
 	desc.BindFlags, desc.MiscFlags = 0, 0
-	staging, err := r.dev.Object("CreateTexture2D(screenshot)", 5, unsafe.Pointer(&desc), 0)
+	staging, err := r.dev.GetObject("CreateTexture2D(screenshot)", 5, unsafe.Pointer(&desc), 0)
 	if err != nil {
 		return winScreenshot{err: err}
 	}

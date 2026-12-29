@@ -10,7 +10,7 @@ import (
 	"time"
 	"unsafe"
 
-	"xdesk/server/internal/hostagent/wincom"
+	"xdesk/server/internal/wincom"
 
 	"golang.org/x/sys/windows"
 )

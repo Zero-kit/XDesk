@@ -13,7 +13,7 @@ import (
 
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/decoder"
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 	"xdesk/server/internal/winvideo"
 )
 
@@ -182,7 +182,7 @@ func (r *winRenderer) run() {
 		log.Printf("[viewer/win] %v", err)
 		return
 	}
-	defer wincom.Uninitialize()
+	defer wincom.Uninitialize.Call()
 
 	hr, _, _ := procMFStartup.Call(0x00020070, 0)
 	if err := wincom.CheckHR("MFStartup", hr); err != nil {
@@ -465,7 +465,7 @@ func probeAV1MFT(hardwareOnly bool, width, height int) bool {
 	if wincom.Initialize() != nil {
 		return false
 	}
-	defer wincom.Uninitialize()
+	defer wincom.Uninitialize.Call()
 	hr, _, _ := procMFStartup.Call(0x00020070, 0)
 	if wincom.CheckHR("MFStartup", hr) != nil {
 		return false
@@ -627,7 +627,7 @@ func (r *winRenderer) presentSample(sample *wincom.Object) {
 	if r.sess != nil && !r.sess.routed().live(r.mftOwner) {
 		return
 	}
-	buf, err := sample.Object("GetBufferByIndex", 40, uint32(0))
+	buf, err := sample.GetObject("GetBufferByIndex", 40, uint32(0))
 	if err != nil {
 		if r.mftHDR10 {
 			r.mftOutputFailed = true
@@ -639,7 +639,7 @@ func (r *winRenderer) presentSample(sample *wincom.Object) {
 	// A P010 DXVA surface stays on the GPU all the way to the swap chain.
 	if dxgiBuf, err := buf.QueryInterface(&iidIMFDXGIBuffer); err == nil {
 		defer dxgiBuf.Release()
-		if tex, err := dxgiBuf.Object("GetResource", 3, unsafe.Pointer(&iidID3D11Texture2)); err == nil {
+		if tex, err := dxgiBuf.GetObject("GetResource", 3, unsafe.Pointer(&iidID3D11Texture2)); err == nil {
 			defer tex.Release()
 			var subIdx uint32
 			if err := dxgiBuf.Invoke("GetSubresourceIndex", 4, unsafe.Pointer(&subIdx)); err != nil && r.mftHDR10 {

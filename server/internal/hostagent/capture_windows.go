@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"xdesk/server/internal/hostagent/wincom"
 	"xdesk/server/internal/product"
+	"xdesk/server/internal/wincom"
 )
 
 var (

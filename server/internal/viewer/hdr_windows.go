@@ -10,7 +10,7 @@ import (
 	"time"
 	"unsafe"
 
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 	"xdesk/server/internal/winvideo"
 )
 
@@ -64,7 +64,7 @@ func hdrDisplayFactory(monitor uintptr) *wincom.Object {
 		return nil
 	}
 	for i := 0; ; i++ {
-		adapter, err := factory.Object("EnumAdapters1", 12, i)
+		adapter, err := factory.GetObject("EnumAdapters1", 12, i)
 		if err != nil {
 			factory.Release()
 			return nil
@@ -79,7 +79,7 @@ func hdrDisplayFactory(monitor uintptr) *wincom.Object {
 
 func hasHDROutput(adapter *wincom.Object, monitor uintptr) bool {
 	for i := 0; ; i++ {
-		output, err := adapter.Object("EnumOutputs", 7, i)
+		output, err := adapter.GetObject("EnumOutputs", 7, i)
 		if err != nil {
 			return false
 		}
@@ -125,7 +125,7 @@ func (r *winRenderer) initP010Shader() error {
 		return err
 	}
 	defer blob.Release()
-	r.psP010, err = r.dev.Object("CreatePixelShader(P010)", 15, blob.Call(3), blob.Call(4), 0)
+	r.psP010, err = r.dev.GetObject("CreatePixelShader(P010)", 15, blob.Call(3), blob.Call(4), 0)
 	return err
 }
 

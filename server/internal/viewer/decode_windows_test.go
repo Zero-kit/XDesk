@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 )
 
 func initWinTestRenderer(t *testing.T, r *winRenderer) {
@@ -13,7 +13,7 @@ func initWinTestRenderer(t *testing.T, r *winRenderer) {
 	if err := wincom.Initialize(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { wincom.Uninitialize() })
+	t.Cleanup(func() { wincom.Uninitialize.Call() })
 	hr, _, _ := procMFStartup.Call(0x00020070, 0)
 	if err := wincom.CheckHR("MFStartup", hr); err != nil {
 		t.Fatal(err)

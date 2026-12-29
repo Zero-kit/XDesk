@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"xdesk/server/internal/viewer/wincom"
+	"xdesk/server/internal/wincom"
 )
 
 var (
@@ -87,7 +87,7 @@ func PlayPCM(pcm []int16) {
 
 func defaultRenderEndpoint(devices *wincom.Object) (*wincom.Object, string, error) {
 	// eRender=0, eConsole=0
-	dev, err := devices.Object("GetDefaultAudioEndpoint", 4, 0, 0)
+	dev, err := devices.GetObject("GetDefaultAudioEndpoint", 4, 0, 0)
 	if err != nil {
 		return nil, "", err
 	}
@@ -144,9 +144,9 @@ func runWinWASAPISession(stop, wake windows.Handle) error {
 	if err := wincom.Initialize(); err != nil {
 		return err
 	}
-	defer wincom.Uninitialize()
+	defer wincom.Uninitialize.Call()
 
-	devices, err := wincom.CreateInstance("CoCreateInstance(MMDeviceEnumerator)", &clsidMMDeviceEnumerator, &iidMMDeviceEnumerator)
+	devices, err := wincom.CreateInProc("CoCreateInstance(MMDeviceEnumerator)", &clsidMMDeviceEnumerator, &iidMMDeviceEnumerator)
 	if err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func runWinWASAPISession(stop, wake windows.Handle) error {
 		return err
 	}
 	defer windows.CloseHandle(ready)
-	client, err := dev.Object("IMMDevice.Activate", 3, unsafe.Pointer(&iidAudioClient), 23, 0)
+	client, err := dev.GetObject("IMMDevice.Activate", 3, unsafe.Pointer(&iidAudioClient), 23, 0)
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func runWinWASAPISession(stop, wake windows.Handle) error {
 	if err = client.Invoke("IAudioClient.GetBufferSize", 4, unsafe.Pointer(&bufFrames)); err != nil {
 		return err
 	}
-	render, err := client.Object("GetService(IAudioRenderClient)", 14, unsafe.Pointer(&iidAudioRenderClient))
+	render, err := client.GetObject("GetService(IAudioRenderClient)", 14, unsafe.Pointer(&iidAudioRenderClient))
 	if err != nil {
 		return err
 	}

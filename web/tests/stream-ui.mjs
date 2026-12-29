@@ -624,8 +624,7 @@ try {
     window.restartCalls = 0;
     window.__TAURI_INTERNALS__ = {invoke: async cmd => {
       if (cmd === "get_macos_permissions") return { supported:true, screen_recording:true, accessibility:true };
-      if (cmd === "get_macos_local_sign_status") return {supported:true, virtual_gamepad:false, can_sign_app:true};
-      if (cmd === "setup_macos_local_sign") return {supported:true, virtual_gamepad:false, can_sign_app:true, app_signed:true};
+      if (cmd === "get_macos_virtual_gamepad") return false;
       if (cmd === "restart_app") window.restartCalls++;
       return null;
     }};
@@ -637,7 +636,7 @@ try {
   assert.equal(await gamepadMapping.getAttribute("aria-checked"), "false");
   await gamepadMapping.click();
   await page.waitForFunction(() => window.savedHost?.mac_gamepad_mapping === true);
-  await button("Set up signing").click();
+  assert.equal(await button("Set up signing").count(), 0);
   const restart = button("Restart XDesk now");
   await restart.click();
   const restartDialog = page.getByRole("dialog", { name: "Restart XDesk now" });

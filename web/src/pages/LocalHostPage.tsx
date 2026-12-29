@@ -6,7 +6,7 @@ import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/Setting
 import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
+import { MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
 import { ConfirmDialog, Button, Card, InlineFeedback, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
@@ -46,7 +46,7 @@ export function LocalHostPage({
   const [tab, setTab] = useState("sharing");
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
-  const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
+  const [virtualGamepad, setVirtualGamepad] = useState<boolean | null>(null);
   const pending = !!winSvc?.installed && Object.keys(draft).length > 0;
   const saved = config;
   if (pending) config = { ...config, ...draft };
@@ -54,16 +54,14 @@ export function LocalHostPage({
   const [svcMsg, setSvcMsg] = useState<Feedback>();
 
   const refreshPerms = useCallback(async () => {
-    const [permRes, signRes] = await Promise.all([
+    const [permRes, gamepad] = await Promise.all([
       invokeTauri<MacPermissions>("get_macos_permissions"),
-      invokeTauri<MacLocalSignStatus>("get_macos_local_sign_status"),
+      invokeTauri<boolean>("get_macos_virtual_gamepad"),
     ]);
     if (permRes) {
       setPerms(permRes);
     }
-    if (signRes) {
-      setSignStatus(signRes);
-    }
+    setVirtualGamepad(gamepad);
   }, []);
 
   useEffect(() => {
@@ -169,10 +167,8 @@ export function LocalHostPage({
       {perms?.supported && (
         <MacPermissionsCard
           perms={perms}
-          signStatus={signStatus}
           onRefresh={() => void refreshPerms()}
           onRequestPerm={(kind) => void requestPerm(kind)}
-          onSignStatusChange={setSignStatus}
         />
       )}
 
@@ -247,7 +243,7 @@ export function LocalHostPage({
           {perms?.supported && (
             <SettingRow
               title={tr("macGamepadMapping")}
-              description={signStatus?.virtual_gamepad === false && !config.mac_gamepad_mapping
+              description={virtualGamepad === false && !config.mac_gamepad_mapping
                 ? tr("macGamepadMappingUnavailable")
                 : tr("macGamepadMappingHelp")}
               control={<Switch

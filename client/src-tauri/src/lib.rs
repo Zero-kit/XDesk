@@ -22,8 +22,8 @@ pub mod updater;
 use config::{effective_server_url, load_host_config, edit_host_config, HostConfig};
 use host_manager::{HostLaunchParams, HostProcessManager, WinServiceStatus};
 use macos_permissions::{
-    check_local_sign_status, check_permissions, open_privacy_settings, request_permission,
-    setup_local_sign, MacLocalSignStatus, MacPermissions,
+    virtual_gamepad_granted, check_permissions, open_privacy_settings, request_permission,
+    MacPermissions,
 };
 use system_ops::{
     collect_device_info, open_external_url_os, open_log_dir_os,
@@ -219,16 +219,9 @@ fn open_macos_privacy_settings(kind: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn get_macos_local_sign_status() -> Result<MacLocalSignStatus, String> {
-    tauri::async_runtime::spawn_blocking(check_local_sign_status)
+async fn get_macos_virtual_gamepad() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(virtual_gamepad_granted)
         .await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn setup_macos_local_sign() -> Result<MacLocalSignStatus, String> {
-    tauri::async_runtime::spawn_blocking(setup_local_sign)
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -433,8 +426,7 @@ pub fn run() {
             get_macos_permissions,
             request_macos_permission,
             open_macos_privacy_settings,
-            get_macos_local_sign_status,
-            setup_macos_local_sign,
+            get_macos_virtual_gamepad,
             restart_app,
             get_device_info,
             viewer_window::open_native_viewer,

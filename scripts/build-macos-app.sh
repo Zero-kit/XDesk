@@ -89,14 +89,6 @@ with open(out_plist, "wb") as f:
 PY
 
 SIGN_ID="${CODESIGN_IDENTITY:-}"
-if [[ -z "$SIGN_ID" ]]; then
-  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-  if grep -q '"XDesk Local Sign"' <<<"$IDENTITIES"; then
-    SIGN_ID="XDesk Local Sign"
-  elif grep -q '"XDesk Local Dev"' <<<"$IDENTITIES"; then
-    SIGN_ID="XDesk Local Dev"
-  fi
-fi
 if [[ -n "$SIGN_ID" ]]; then
   echo "==> Signing $APP_DIR with '$SIGN_ID'..."
 else

@@ -36,7 +36,7 @@ Windows MSI 的 `ProductVersion` 为 `主版本.次版本.Android 构建号`，�
 bash scripts/build-macos-app.sh
 ```
 
-脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。脚本会自动查找本地签名证书，找不到时使用临时签名。
+脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。未指定签名身份时使用临时签名。客户端不会创建或信任本地签名证书。
 
 本地打包会先清理暂存应用的扩展属性，再依次签名 Host、Viewer、客户端主程序和外层应用。重新签名时保留各可执行文件已有的 entitlements，签名验证通过后替换 `bin/XDesk.app`。受限虚拟 HID 权限通过下方专用流程签发。参见 [Apple 签名指南](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)和[扩展属性清理说明](https://developer.apple.com/library/archive/qa/qa1940/_index.html)。
 

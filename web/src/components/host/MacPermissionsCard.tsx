@@ -1,6 +1,6 @@
 import { tr } from "../../i18n/index.ts";
 import { useState } from "react";
-import { ExternalLink, KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ExternalLink, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Button, Card, ConfirmDialog, InlineFeedback, SettingRow } from "../ui";
 import { invokeTauri, invokeTauriStrict } from "../../lib/platform";
 import { useSubmitLock } from "../../hooks/useSubmitLock";
@@ -11,34 +11,18 @@ export interface MacPermissions {
   accessibility: boolean;
 }
 
-export interface MacLocalSignStatus {
-  supported: boolean;
-  has_cert: boolean;
-  app_signed: boolean;
-  can_sign_app: boolean;
-  virtual_gamepad: boolean;
-  app_path: string;
-}
-
 interface MacPermissionsCardProps {
   perms: MacPermissions;
-  signStatus: MacLocalSignStatus | null;
   onRefresh: () => void;
   onRequestPerm: (kind: "screen" | "accessibility" | "both") => void;
-  onSignStatusChange: (next: MacLocalSignStatus) => void;
 }
 
 export function MacPermissionsCard({
   perms,
-  signStatus,
   onRefresh,
   onRequestPerm,
-  onSignStatusChange,
 }: MacPermissionsCardProps) {
-  const signing = useSubmitLock();
   const restarting = useSubmitLock();
-  const [signMsg, setSignMsg] = useState("");
-  const [signDone, setSignDone] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [restartFailed, setRestartFailed] = useState(false);
 
@@ -46,19 +30,6 @@ export function MacPermissionsCard({
     await invokeTauri("open_macos_privacy_settings", { kind });
   };
 
-  const handleSetupLocalSign = () => signing.run(async signal => {
-    setSignDone(false);
-    setSignMsg(tr("signingProgress"));
-    try {
-      const next = await invokeTauriStrict<MacLocalSignStatus>("setup_macos_local_sign");
-      if (signal.aborted) return;
-      onSignStatusChange(next);
-      setSignDone(true);
-      setSignMsg(tr("signingComplete"));
-    } catch (err) {
-      if (!signal.aborted) setSignMsg(err instanceof Error ? err.message : String(err));
-    }
-  });
   const restart = () => restarting.run(async signal => {
     setConfirmRestart(false);
     setRestartFailed(false);
@@ -157,51 +128,12 @@ export function MacPermissionsCard({
             </div>
           }
         />
-        {signStatus?.supported && (signStatus.can_sign_app || !signStatus.app_path) && (
-          <SettingRow
-            wideControl
-            title={tr("localSigning")}
-            description={
-              signStatus.app_signed
-                ? tr("localSigningReady")
-                : !signStatus.can_sign_app
-                  ? tr("localSigningDev")
-                  : tr("localSigningHelp")
-            }
-            control={
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                    signStatus.app_signed
-                      ? "bg-emerald-surface text-emerald-text border border-emerald-border"
-                      : "bg-muted  text-muted-foreground  border border-border "
-                  }`}
-                >
-                  {signStatus.app_signed ? tr("configured") : tr("notConfigured")}
-                </span>
-                {!signStatus.app_signed && signStatus.can_sign_app && (
-                  <Button variant="primary" size="sm" disabled={signing.pending} onClick={() => void handleSetupLocalSign()}>
-                    <KeyRound className="w-3 h-3" />
-                    {signing.pending ? tr("signing") : signStatus.has_cert ? tr("signAgain") : tr("setUpSigning")}
-                  </Button>
-                )}
-              </div>
-            }
-          />
-        )}
       </div>
-      {signMsg && (
-        <div className="flex flex-wrap items-center justify-between gap-2 animate-panel-enter">
-          <p role={!signing.pending && !signDone ? "alert" : "status"} className={`text-[12px] [overflow-wrap:anywhere] ${signDone ? "text-emerald-text" : signing.pending ? "text-muted-foreground" : "text-error-text"}`}>
-            {signMsg}
-          </p>
-          {signDone && (
-            <Button variant="primary" size="sm" disabled={restarting.pending} onClick={() => setConfirmRestart(true)}>
-              {tr("restartXdeskNow")}
-            </Button>
-          )}
-        </div>
-      )}
+      <div>
+        <Button variant="secondary" size="sm" disabled={restarting.pending} onClick={() => setConfirmRestart(true)}>
+          {tr("restartXdeskNow")}
+        </Button>
+      </div>
       {restartFailed && <InlineFeedback tone="error">{tr("restartXdeskFailed")}</InlineFeedback>}
       <ConfirmDialog open={confirmRestart} title={tr("restartXdeskNow")}
         description={tr("restartXdeskInterruptsSessions")} confirmLabel={tr("restartXdeskNow")}

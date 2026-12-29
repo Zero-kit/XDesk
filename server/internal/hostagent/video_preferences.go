@@ -3,25 +3,12 @@ package hostagent
 import (
 	"encoding/json"
 
-	"xdesk/server/internal/stream"
-
 	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/controlwire"
+	"xdesk/server/internal/stream"
 )
 
-type videoPreferences struct {
-	ABREnabled     *bool  `json:"abr_enabled"`
-	RemoteCursor   *bool  `json:"remote_cursor"`
-	CursorOverlay  *bool  `json:"cursor_overlay"`
-	HDR10          *bool  `json:"hdr10"`
-	Chroma444      *bool  `json:"chroma_444"`
-	WSHEVC         *bool  `json:"ws_hevc"`
-	Quality        string `json:"quality"`
-	Codec          string `json:"codec"`
-	AutoAV1        bool   `json:"auto_av1"`
-	FPSCap         int    `json:"fps_cap"`
-	VideoLimitKbps int    `json:"video_limit_kbps"`
-	BitrateKbps    int    `json:"bitrate_kbps"`
-}
+type videoPreferences = controlwire.VideoPreferences
 
 // ws_hevc also advertises HEVC support for AV1 fallback over QUIC.
 // Missing means the route default, explicit false always vetoes HEVC.

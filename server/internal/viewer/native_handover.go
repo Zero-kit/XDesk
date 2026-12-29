@@ -773,7 +773,7 @@ func (s *Session) copyNativePreferences(source *Session) {
 	s.cmdCtrlSwap.Store(source.cmdCtrlSwap.Load())
 	s.chroma444.Store(source.chroma444.Load())
 	s.remoteCursor.Store(source.remoteCursor.Load())
-	s.audio.set(source.audio.on())
+	s.audio.Set(source.audio.On())
 	s.privacyMode.Store(source.privacyMode.Load())
 }
 

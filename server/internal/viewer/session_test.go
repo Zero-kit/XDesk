@@ -154,7 +154,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 	if size := <-pcm; size != 0 {
 		t.Fatal("audio was not flushed")
 	}
-	sess.audio.packet(raw[:n])
+	sess.audio.Packet(raw[:n])
 	if len(pcm) != 0 {
 		t.Fatal("muted audio reached player")
 	}

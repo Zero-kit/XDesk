@@ -524,7 +524,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	winUI.baseTitle = title
 	winUI.quality = s.cfg.Quality
 	winUI.fps = s.cfg.FPSCap
-	winUI.audioOn = s.audio.on()
+	winUI.audioOn = s.audio.On()
 	winUI.mu.Unlock()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)

@@ -186,7 +186,7 @@ func (s *Session) videoPreferences(q string, fps int, codec, mode string) map[st
 		"fps_cap":          fps,
 		"bitrate_kbps":     bitrate,
 		"video_limit_kbps": limit,
-		"audio_enabled":    s.audio.on(),
+		"audio_enabled":    s.audio.On(),
 		"abr_enabled":      s.cfg.ABREnabled,
 		"remote_cursor":    s.remoteCursor.Load() || s.ViewOnly(),
 	}
@@ -281,8 +281,7 @@ func (s *Session) statsLoop() {
 				continue
 			}
 			owner := s.VideoOwner()
-			s.audio.bytes.Swap(0)
-			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
+			s.audio.ResetCounters()
 			if !s.gotFirstFrame.Load() || owner.source != s {
 				feedback = av1Feedback{}
 				s.frameCounter.Swap(0)
@@ -412,7 +411,7 @@ func (s *Session) statsLoop() {
 				}
 				if audioFailed {
 					statsLine += Localized(" · 远端音频不可用", " · Remote audio unavailable")
-				} else if !s.audio.on() {
+				} else if !s.audio.On() {
 					statsLine += Localized(" · 静音", " · Muted")
 				}
 				statsLine += fmt.Sprintf(" · %.1f MiB", float64(s.mediaBytes.Load())/(1<<20))

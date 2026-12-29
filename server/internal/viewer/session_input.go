@@ -665,7 +665,7 @@ func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 		RTTMs:              rttMs,
 		Dropped:            s.droppedFrames.Load(),
 		Quality:            q,
-		AudioOn:            s.audio.on(),
+		AudioOn:            s.audio.On(),
 		Pipeline:           pipeline,
 		FPSHistory:         fpsHist,
 		RTTHistory:         rttHist,

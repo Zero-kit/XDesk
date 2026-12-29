@@ -31,7 +31,7 @@ func (s *Session) sendQUICOffer() {
 	payload := map[string]any{
 		"auth_token":     token,
 		"opus_datagrams": s.cb.OnPCM != nil,
-		"audio_enabled":  s.audio.on(),
+		"audio_enabled":  s.audio.On(),
 		"capabilities":   s.localCapabilities(),
 	}
 	s.addCodecPrefs(payload, s.preferredCodec(), "quic")
@@ -139,7 +139,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		func(seq uint16, p []byte) {
 			if s.live(a) {
 				s.mediaBytes.Add(uint64(len(p)))
-				s.audio.sequenced(seq, p)
+				s.audio.Sequenced(seq, p)
 			}
 		},
 		func(data []byte) {
@@ -295,7 +295,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	if !s.live(a) {
 		return
 	}
-	s.audio.reset()
+	s.audio.Reset()
 
 	if s.cb.OnStatus != nil {
 		switch s.preferredTransport() {
@@ -417,7 +417,7 @@ func (s *Session) startWSRelay(a *attempt) {
 			s.deliverVideo(frame, codec, data[1]&stream.RelayFlagHDR10 != 0)
 		case stream.RelayAudio:
 			s.mediaBytes.Add(uint64(len(data) - 1))
-			s.audio.packet(data[1:])
+			s.audio.Packet(data[1:])
 		case stream.RelayControl:
 			s.rxCount.Add(1)
 			s.handleControlText(data[1:])

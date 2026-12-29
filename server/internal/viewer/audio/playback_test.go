@@ -1,4 +1,4 @@
-package viewer
+package audio
 
 import (
 	"strconv"
@@ -19,7 +19,7 @@ func TestAudioReorderLossMute(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := make(chan int, 12)
-	a := audioPlayback{enabled: true, play: func(data []int16) { out <- len(data) }}
+	a := Playback{enabled: true, play: func(data []int16) { out <- len(data) }}
 	expect := func(size int) {
 		t.Helper()
 		select {
@@ -31,32 +31,32 @@ func TestAudioReorderLossMute(t *testing.T) {
 			t.Fatal("missing audio", size)
 		}
 	}
-	a.sequenced(65534, b[:n])
+	a.Sequenced(65534, b[:n])
 	expect(1920)
-	a.sequenced(0, b[:n])
-	a.sequenced(65535, b[:n])
+	a.Sequenced(0, b[:n])
+	a.Sequenced(65535, b[:n])
 	expect(1920)
 	expect(1920)
 	if a.missing.Load() != 0 {
 		t.Fatal("false loss")
 	}
-	a.sequenced(0, b[:n]) // duplicate
-	a.sequenced(2, b[:n]) // missing 1
+	a.Sequenced(0, b[:n]) // duplicate
+	a.Sequenced(2, b[:n]) // missing 1
 	expect(1920)
 	expect(1920)
 	if a.missing.Load() != 1 {
 		t.Fatal("loss not reported")
 	}
-	a.sequenced(4, b[:n])
-	a.set(false)
+	a.Sequenced(4, b[:n])
+	a.Set(false)
 	expect(0)
 	select {
 	case <-out:
 		t.Fatal("late audio after mute")
 	case <-time.After(60 * time.Millisecond):
 	}
-	a.set(true)
-	a.sequenced(100, b[:n])
+	a.Set(true)
+	a.Sequenced(100, b[:n])
 	expect(1920)
 }
 
@@ -100,9 +100,9 @@ func TestAudioPlaybackConcealsPreviousPacketDuration(t *testing.T) {
 				packet = packet[:n]
 			}
 			out := make(chan int, 4)
-			a := audioPlayback{enabled: true, play: func(pcm []int16) { out <- len(pcm) }}
-			a.sequenced(1, packet)
-			a.sequenced(3, packet)
+			a := Playback{enabled: true, play: func(pcm []int16) { out <- len(pcm) }}
+			a.Sequenced(1, packet)
+			a.Sequenced(3, packet)
 			for i := range 3 {
 				select {
 				case got := <-out:

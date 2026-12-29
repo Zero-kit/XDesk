@@ -18,6 +18,7 @@ import (
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/audio"
 	"xdesk/server/internal/viewer/recovery"
 
 	"github.com/gorilla/websocket"
@@ -225,7 +226,7 @@ type Session struct {
 	inputSent     atomic.Int64
 	rxCount       atomic.Int64
 
-	audio          audioPlayback
+	audio          audio.Playback
 	prefsMu        sync.Mutex
 	quality        string
 	ceilingQuality string
@@ -262,7 +263,6 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		mediaBytes:    new(atomic.Uint64),
 		hdr10Rejected: new(atomic.Bool),
 		av1:           new(av1Capability),
-		audio:         audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
 		cb:            cb,
 
 		transportMode:   "p2p",
@@ -302,8 +302,8 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 				}
 			}
 		}
-		s.audio.play = s.cb.OnPCM
 	}
+	s.audio.Configure(cfg.AudioEnabled, s.cb.OnPCM)
 	if s.cb.OnStatus != nil {
 		s.status.deliver = s.cb.OnStatus
 		s.cb.OnStatus = func(msg string) { s.publishStatus(msg, 0) }
@@ -407,7 +407,7 @@ func (s *Session) resetAttempt() {
 	s.activeDisplayKnown.Store(false)
 	s.nextDisplay.Store(0)
 	s.videoSSRC.Store(0)
-	s.audio.reset()
+	s.audio.Reset()
 	s.clearQUICTimer()
 	s.clearP2PTimer()
 
@@ -418,8 +418,7 @@ func (s *Session) resetAttempt() {
 	s.gotFirstFrame.Store(false)
 	s.frameCounter.Store(0)
 
-	s.audio.received.Store(0)
-	s.audio.missing.Store(0)
+	s.audio.ResetCounters()
 	if s.cb.OnDisplay != nil {
 		s.cb.OnDisplay("")
 	}
@@ -590,7 +589,7 @@ func (s *Session) Close() {
 		defer fallback.Stop()
 	}
 	s.clearPrivacyRequest()
-	s.audio.set(false)
+	s.audio.Set(false)
 	s.clearQUICTimer()
 	s.clearP2PTimer()
 	s.stopFileClipboard()

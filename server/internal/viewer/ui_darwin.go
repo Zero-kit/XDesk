@@ -436,7 +436,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	clipboardLabels := C.CString(string(labels))
 	defer C.free(unsafe.Pointer(clipboardLabels))
 	audio := C.int(0)
-	if s.audio.on() {
+	if s.audio.On() {
 		audio = 1
 	}
 	if st, ok := loadViewerWindowState(); ok {

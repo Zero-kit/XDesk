@@ -543,4 +543,6 @@
     <string name="video_limit_help">适用于本机发起的直连和中转。若画质预设的码率更低，以预设为准。</string>
     <string name="server_http_confirmation_required">请先通过「测试并保存」确认此 HTTP 地址。</string>
     <string name="sign_out_revoke_failed">已在本机退出，服务端会话未能吊销。</string>
+    <string name="factor_code">验证码或恢复码</string>
+    <string name="factor_required">请输入新的动态验证码或未使用的恢复码</string>
 </resources>

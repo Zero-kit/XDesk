@@ -172,6 +172,8 @@ func (s *Server) routes() http.Handler {
 	// Authenticated endpoints
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/ice", s.handleICE)
+	authed.HandleFunc("GET /api/auth/totp", s.handleFactor)
+	authed.HandleFunc("POST /api/auth/totp", s.handleFactor)
 	authed.HandleFunc("GET /api/auth/me", s.handleMe)
 	authed.HandleFunc("POST /api/auth/ws-ticket", s.handleWSTicket)
 	authed.HandleFunc("POST /api/auth/password", s.handleChangePassword)

@@ -1,5 +1,18 @@
 // Each entry contains Simplified Chinese and English, in that order.
 export const catalog = {
+  factorManage: ["管理双因素认证", "Manage two-factor authentication"],
+  factorCode: ["动态验证码或恢复码", "Authenticator or recovery code"],
+  factorConfirm: ["6 位动态验证码", "6-digit authenticator code"],
+  factorBegin: ["获取设置密钥", "Get setup key"],
+  factorHelp: ["将密钥手动添加到验证器（基于时间），5 分钟内输入验证码。启用后其他会话会退出。", "Add the key to your authenticator as a time-based account. Confirm within 5 minutes. Other sessions will be signed out."],
+  factorEnable: ["启用双因素认证", "Enable two-factor authentication"],
+  factorDisable: ["关闭双因素认证", "Disable two-factor authentication"],
+  factorDisableHelp: ["双因素认证已开启。关闭时需验证身份，其他会话会退出。", "Two-factor authentication is on. Verify your identity to disable it and sign out other sessions."],
+  factorDisabled: ["已关闭双因素认证", "Two-factor authentication is off"],
+  factorRecovery: ["已启用。请立即保存以下一次性恢复码，关闭后不再显示。", "Enabled. Save these single-use recovery codes now. They will not be shown again."],
+  factorDone: ["完成", "Done"],
+  factorInvalid: ["验证码无效或已使用，请使用新验证码。设置过期时请重新开始。", "Invalid or used code. Try a fresh code or restart expired setup."],
+  factorChanged: ["认证设置已变更，请重新打开", "Authentication settings changed. Reopen to refresh."],
   // port forwarding
   portForward: ["端口转发", "Port forwarding"],
   sharingPermissions: ["共享与权限", "Sharing and permissions"],

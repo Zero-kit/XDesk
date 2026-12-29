@@ -78,6 +78,7 @@ export function LoginPage({
   const [savingSetup, setSavingSetup] = useState(false);
 
   const [username, setUsername] = useState("");
+  const [factor, setFactor] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
   const passwordId = useId();
@@ -182,7 +183,7 @@ export function LoginPage({
       const registering = isFirstSetup || isRegister;
       const res = registering
         ? await register(username, password, deviceName, clientInfo)
-        : await login(username, password, deviceName, clientInfo);
+        : await login(username, password, deviceName, clientInfo, factor?.trim());
       if (!res?.token || !res.session_id || !res.user?.id) {
         setError(tr("serverUnexpectedResponse"));
         return;
@@ -205,6 +206,7 @@ export function LoginPage({
 
       onSuccess(res.user, res.session_id);
     } catch (err) {
+      if (err instanceof ApiError && (err.code === "factor_required" || err.code === "invalid_factor")) setFactor("");
       setError(err instanceof ApiError ? err.message : tr("serverUnreachable"));
     } finally {
       setLoading(false);
@@ -319,6 +321,7 @@ export function LoginPage({
               onRetry={onRetry}
               onVerified={(result, changed) => {
                 if (changed) {
+                  setFactor(null);
                   setPassword("");
                   setPasswordVisible(false);
                   setIsRegister(false);
@@ -377,6 +380,9 @@ export function LoginPage({
               </div>
             </div>
 
+            {factor !== null && !isRegister && !isFirstSetup && <label className="grid gap-1 text-sm">{tr("factorCode")}
+              <Input autoFocus required autoComplete="one-time-code" value={factor} onChange={e => setFactor(e.target.value)} />
+            </label>}
             {error && (
               <div role="alert" className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text text-[12px] animate-panel-enter">
                 {error}
@@ -421,6 +427,7 @@ export function LoginPage({
               type="button"
               onClick={() => {
                 setError("");
+                setFactor(null);
                 setIsRegister((v) => !v);
               }}
               className="hover:text-card-foreground underline underline-offset-4"

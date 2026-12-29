@@ -34,6 +34,7 @@ type Config struct {
 	Token                string
 	Username             string
 	Password             string
+	FactorCode           string
 	DeviceID             string
 	DeviceName           string
 	FPS                  int
@@ -168,6 +169,7 @@ func (a *Agent) login(ctx context.Context) error {
 	body, _ := json.Marshal(map[string]string{
 		"username":    a.cfg.Username,
 		"password":    a.cfg.Password,
+		"code":        a.cfg.FactorCode,
 		"device_name": a.cfg.DeviceName + hostText(" (被控端)", " (Host)"),
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.ServerURL+"/api/auth/login", bytes.NewReader(body))

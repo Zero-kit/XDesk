@@ -239,8 +239,8 @@ class XDeskApi(
         }
     }
 
-    suspend fun login(serverUrl: String, username: String, password: String): Result<AuthSession> =
-        authenticate(serverUrl, "/api/auth/login", username, password)
+    suspend fun login(serverUrl: String, username: String, password: String, code: String = ""): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/login", username, password, code)
 
     suspend fun register(serverUrl: String, username: String, password: String): Result<AuthSession> =
         authenticate(serverUrl, "/api/auth/register", username, password)
@@ -250,6 +250,7 @@ class XDeskApi(
         path: String,
         username: String,
         password: String,
+        code: String = "",
     ): Result<AuthSession> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -258,6 +259,7 @@ class XDeskApi(
                 val body = buildJsonObject {
                     put("username", username.trim())
                     put("password", password)
+                    if (code.isNotBlank()) put("code", code.trim())
                     put("device_name", "Android (${Build.MODEL})")
                     put("client_info", "XDesk Android ${Build.VERSION.RELEASE}")
                 }
@@ -275,6 +277,7 @@ class XDeskApi(
                         val err = runCatching { parseApiObject(text).string("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
+                                "factor_required", "invalid_factor" -> msgText(R.string.factor_required)
                                 "invalid_credentials" -> msgText(R.string.incorrect_username_or_password)
                                 "registration_closed" -> msgText(R.string.registration_closed)
                                 "username_already_exists" -> msgText(R.string.username_already_taken)

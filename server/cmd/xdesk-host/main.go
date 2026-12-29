@@ -250,6 +250,7 @@ func main() {
 		Token:                *token,
 		Username:             *username,
 		Password:             *password,
+		FactorCode:           os.Getenv("XDESK_OTP"),
 		DeviceID:             *deviceID,
 		DeviceName:           *deviceName,
 		FPS:                  *fps,

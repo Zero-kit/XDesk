@@ -155,6 +155,8 @@ fun LoginScreen(
     val checkingHealth = !editingServer && target != null
 
     var isRegister by remember(serverUrl) { mutableStateOf(false) }
+    var factor by remember(serverUrl, isRegister) { mutableStateOf("") }
+    var showFactor by remember(serverUrl, isRegister) { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
     var password by remember(serverUrl) { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -490,6 +492,14 @@ fun LoginScreen(
                             )
                         }
 
+                        if (showFactor) {
+                            ZincInput(
+                                value = factor,
+                                onValueChange = { factor = it },
+                                label = msgText(R.string.factor_code),
+                                placeholder = msgText(R.string.factor_code),
+                            )
+                        }
                         if (errorMsg.isNotEmpty()) {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -519,11 +529,17 @@ fun LoginScreen(
                                     val res = if (isRegister) {
                                         api.register(serverUrl, username, password)
                                     } else {
-                                        api.login(serverUrl, username, password)
+                                        api.login(serverUrl, username, password, factor)
                                     }
                                     loading = false
                                     res.onSuccess(onLoginSuccess)
-                                        .onFailure { errorMsg = it.message ?: msgText(R.string.request_failed) }
+                                        .onFailure {
+                                            errorMsg = it.message ?: msgText(R.string.request_failed)
+                                            if (!isRegister && errorMsg == msgText(R.string.factor_required)) {
+                                                showFactor = true
+                                                factor = ""
+                                            }
+                                        }
                                 }
                             },
                             enabled = !loading && !editingServer && !needsLan && health != null,

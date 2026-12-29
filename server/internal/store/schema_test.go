@@ -10,8 +10,9 @@ import (
 
 func schemaAtV5(t *testing.T) string {
 	t.Helper()
-	legacy := strings.Replace(schema, " protocol TEXT NOT NULL DEFAULT 'tcp' CHECK(protocol IN ('tcp', 'udp')),\n", "", 1)
-	if legacy == schema {
+	v6, _, _ := strings.Cut(schema, "CREATE TABLE user_totp")
+	legacy := strings.Replace(v6, " protocol TEXT NOT NULL DEFAULT 'tcp' CHECK(protocol IN ('tcp', 'udp')),\n", "", 1)
+	if legacy == v6 {
 		t.Fatal("could not construct schema 5 fixture")
 	}
 	return legacy + "\nPRAGMA user_version = 5;"

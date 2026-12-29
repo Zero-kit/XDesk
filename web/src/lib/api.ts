@@ -222,15 +222,21 @@ export function fetchICE(): Promise<{ ice_servers: RTCIceServer[] }> {
   return timedRequest("/api/ice");
 }
 
+export function factorRequest(body?: { action: string; password: string; code: string; ticket: string }) {
+  return timedRequest<{ enabled?: boolean; secret?: string; ticket?: string; codes?: string[] }>("/api/auth/totp",
+    body ? { method: "POST", body: JSON.stringify(body) } : {});
+}
+
 export function login(
   username: string,
   password: string,
   deviceName: string,
   clientInfo?: string,
+  code?: string,
 ): Promise<AuthResponse> {
   return timedRequest<AuthResponse>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
+    body: JSON.stringify({ username, password, code, device_name: deviceName, client_info: clientInfo }),
   });
 }
 

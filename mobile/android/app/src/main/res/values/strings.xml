@@ -543,4 +543,6 @@
     <string name="video_limit_help">Applies to direct and relayed connections from this device. The quality preset may set a lower limit.</string>
     <string name="server_http_confirmation_required">Use Test and Save to confirm this HTTP address.</string>
     <string name="sign_out_revoke_failed">Signed out on this device. The server session could not be revoked.</string>
+    <string name="factor_code">Authenticator or recovery code</string>
+    <string name="factor_required">Enter a fresh authenticator code or an unused recovery code</string>
 </resources>

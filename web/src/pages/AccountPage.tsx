@@ -1,3 +1,4 @@
+import { SecondFactor } from "../components/account/SecondFactor";
 import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { AccountFeedback, type AccountMessage } from "../components/account/AccountFeedback";
 import { tr, locale } from "../i18n/index.ts";
@@ -177,6 +178,7 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
           </Button>
         </form>
         <AccountFeedback message={pwMsg} />
+        <SecondFactor />
       </Card>
 
       {/* Active Sessions */}

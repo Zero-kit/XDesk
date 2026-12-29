@@ -15,11 +15,17 @@ var schema string
 //go:embed query_indexes.sql
 var queryIndexes string
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 // Each entry upgrades one version. The caller commits the whole upgrade only
 // after checking that the resulting database matches the current schema.
 var schemaMigrations = map[int]string{
+	6: `CREATE TABLE user_totp (
+ user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ sealed TEXT NOT NULL,
+ last_step INTEGER NOT NULL,
+ recovery TEXT NOT NULL
+);`,
 	5: `ALTER TABLE user_port_forward_rules
 		ADD COLUMN protocol TEXT NOT NULL DEFAULT 'tcp' CHECK(protocol IN ('tcp', 'udp'));
 		UPDATE users SET sync_rev = sync_rev + 1

@@ -133,3 +133,10 @@ BEGIN
  UPDATE user_touch_layouts SET selected = 0, rev = rev + 1, updated_at = unixepoch()
  WHERE device_id = OLD.id;
 END;
+
+CREATE TABLE user_totp (
+ user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ sealed TEXT NOT NULL,
+ last_step INTEGER NOT NULL,
+ recovery TEXT NOT NULL
+);

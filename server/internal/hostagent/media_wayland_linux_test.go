@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"xdesk/server/internal/hostagent/encode"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -63,7 +65,7 @@ func TestMediaWaylandPortal(t *testing.T) {
 			var applied []int
 			ctx = context.WithValue(ctx, captureCallbackKey{}, func(state captureState) {
 				if !state.cursorIncluded || state.encodedCodec != codecH264 || !supportsAdaptiveBitrate(state.Pipeline) ||
-					supportsCLIBitrate(state.Pipeline) || !strings.Contains(state.Pipeline, "DMA-BUF") {
+					encode.SupportsCLIBitrate(state.Pipeline) || !strings.Contains(state.Pipeline, "DMA-BUF") {
 					t.Errorf("wrong capture state: %+v", state)
 				}
 				applied = append(applied, state.Bitrate)

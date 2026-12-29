@@ -1,4 +1,4 @@
-package hostagent
+package encode
 
 import (
 	"strings"
@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Only remember startup failures. Session shutdown, display changes and
+// Only Remember startup failures. Session shutdown, display changes and
 // interruptions after the first frame are not capability checks. Limit
 // entries and expire them because an encoder can be temporarily busy.
 type probeFailures struct {
@@ -14,17 +14,17 @@ type probeFailures struct {
 	until map[string]time.Time
 }
 
-const autoAV1StartTimeout = 1200 * time.Millisecond
+const AutoAV1StartTimeout = 1200 * time.Millisecond
 
-var failedAV1 probeFailures
+var FailedAV1 probeFailures
 
-func (f *probeFailures) skip(key string, now time.Time) bool {
+func (f *probeFailures) Skip(key string, now time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return now.Before(f.until[key])
 }
 
-func (f *probeFailures) remember(key string, now time.Time) {
+func (f *probeFailures) Remember(key string, now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.until == nil {
@@ -48,7 +48,7 @@ func (f *probeFailures) remember(key string, now time.Time) {
 
 // Auto should never spend the first-frame budget trying other GPU vendors
 // or CPU download/upload paths. Explicit AV1 keeps the full candidate list.
-func fastAV1Candidate(name, preference string, vendor uint32) bool {
+func FastAV1Candidate(name, preference string, vendor uint32) bool {
 	if strings.Contains(name, "hwdownload") {
 		return false
 	}
@@ -57,7 +57,7 @@ func fastAV1Candidate(name, preference string, vendor uint32) bool {
 		return strings.HasSuffix(name, "_"+preference)
 	}
 	for _, pref := range []string{"amf", "nvenc", "qsv"} {
-		if matchesVendor(pref, vendor) {
+		if MatchesVendor(pref, vendor) {
 			return strings.HasSuffix(name, "_"+pref)
 		}
 	}

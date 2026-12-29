@@ -30,13 +30,6 @@ func TestDecoderReady(t *testing.T) {
 		}
 	}
 }
-func TestGPUPreference(t *testing.T) {
-	for pref, id := range map[string]uint32{"amf": 0x1002, "nvenc": 0x10de, "qsv": 0x8086} {
-		if !matchesVendor(pref, id) || matchesVendor(pref, 0) || !matchesVendor("auto", id) {
-			t.Fatal(pref)
-		}
-	}
-}
 func TestNativeOnly(t *testing.T) {
 	keys := []string{"XDESK_ENCODER", "XDESK_NATIVE_ONLY", "XDESK_DISABLE_FFMPEG_HW"}
 	for _, k := range keys {

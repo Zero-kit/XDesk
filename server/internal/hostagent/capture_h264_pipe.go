@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
 	"xdesk/server/internal/hostagent/capturepipe"
+	"xdesk/server/internal/hostagent/encode"
 )
 
 // Keep startup diagnostics bounded even on long-running captures.
@@ -47,7 +49,7 @@ func streamVideoProcess(ctx context.Context, bin string, args []string, read fun
 	// desktop may stay quiet indefinitely.
 	wait := captureFirstFrameTimeout
 	if ctrl := controls(ctx); ctrl.autoAV1 && ctrl.av1 && len(args) >= 2 && args[len(args)-2] == "ivf" {
-		wait = autoAV1StartTimeout
+		wait = encode.AutoAV1StartTimeout
 	}
 	timeout := time.AfterFunc(wait, cancel)
 	r := bufio.NewReaderSize(stdout, 64<<10)

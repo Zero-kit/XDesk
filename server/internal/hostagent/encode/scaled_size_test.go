@@ -1,4 +1,4 @@
-package hostagent
+package encode
 
 import "testing"
 
@@ -19,9 +19,9 @@ func TestScaledEncodeSize(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			gotW, gotH := ScaledEncodeSize(tc.w, tc.h, tc.br)
+			gotW, gotH := ScaledSize(tc.w, tc.h, tc.br)
 			if gotW != tc.wantW || gotH != tc.wantH {
-				t.Fatalf("ScaledEncodeSize(%d,%d,%d) = (%d,%d), want (%d,%d)",
+				t.Fatalf("ScaledSize(%d,%d,%d) = (%d,%d), want (%d,%d)",
 					tc.w, tc.h, tc.br, gotW, gotH, tc.wantW, tc.wantH)
 			}
 		})

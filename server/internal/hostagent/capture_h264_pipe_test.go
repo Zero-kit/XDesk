@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/capturepipe"
+	"xdesk/server/internal/hostagent/encode"
 )
 
 func TestCapturePipeFirstFrameTimeoutIncludesStderr(t *testing.T) {
@@ -58,7 +59,7 @@ func TestFFmpegVFRPipe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	w := &recordingSampleWriter{}
-	args := []string{"-hide_banner", "-nostats", "-loglevel", "error", "-f", "lavfi", "-i", "color=duration=2:size=1280x720:rate=60", "-c:v", "libx264", "-tune", "zerolatency", "-bf", "0", "-vf", idleFilter(60), "-force_key_frames", idleKeyframes}
+	args := []string{"-hide_banner", "-nostats", "-loglevel", "error", "-f", "lavfi", "-i", "color=duration=2:size=1280x720:rate=60", "-c:v", "libx264", "-tune", "zerolatency", "-bf", "0", "-vf", encode.IdleFilter(60), "-force_key_frames", encode.IdleKeyframes}
 	if err := streamFFmpegH264(ctx, bin, args, w, 60); err != nil {
 		t.Fatal(err)
 	}

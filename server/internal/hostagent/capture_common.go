@@ -3,35 +3,17 @@ package hostagent
 import (
 	"context"
 	"log"
-	"os"
 	"os/exec"
-	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
 	"xdesk/server/internal/displayprotocol"
+	"xdesk/server/internal/hostagent/encode"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
-
-// A preference changes probe order, never the name shown to a viewer.
-func encoderRank(name, preference, last string) int {
-	rank := 0
-	switch preference {
-	case "amf", "nvenc", "qsv":
-		if !strings.Contains(name, "_"+preference) {
-			rank += 2
-		}
-	}
-	if name != last {
-		rank++
-	}
-	return rank
-}
 
 type captureCallbackKey struct{}
 
@@ -161,57 +143,9 @@ func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		return
 	}
 
-	args := buildFFmpegArgs(fps, bitrateKbps, controls(ctx).remoteCursor)
+	args := encode.FFmpegArgs(fps, bitrateKbps, controls(ctx).remoteCursor)
 	track = observeCLICapture(ctx, track, "FFmpeg", fps, bitrateKbps, 0, codecH264)
 	if err := streamFFmpegH264(ctx, ffmpegPath, args, track, fps); err != nil && ctx.Err() == nil {
 		log.Printf("[capture] ffmpeg fallback: %v", err)
-	}
-}
-
-// Keep one of every fps consecutive identical input frames. VFR output is
-// required or the muxer can duplicate frames removed by this filter.
-func idleFilter(fps int) string {
-	return idleFilterFor(fps, "yuv420p")
-}
-
-func idleFilterFor(fps int, pixelFormat string) string {
-	return "format=" + pixelFormat + ",mpdecimate=hi=0:lo=0:frac=0:max=" + strconv.Itoa(max(1, fps-1))
-}
-
-// The encoder GOP still bounds recovery during motion. During idle, a forced
-// full image every two seconds can account for nearly all of the video traffic.
-const idleKeyframes = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+15))"
-
-func buildFFmpegArgs(fps, bitrateKbps int, drawMouse bool) []string {
-	fpsStr := strconv.Itoa(fps)
-	brStr := strconv.Itoa(bitrateKbps) + "k"
-	mouseFlag := "0"
-	if drawMouse {
-		mouseFlag = "1"
-	}
-
-	switch runtime.GOOS {
-	case "darwin":
-		return []string{
-			"-f", "avfoundation", "-framerate", fpsStr, "-capture_cursor", mouseFlag, "-i", "1:none",
-			"-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "0",
-			"-bf", "0", "-g", strconv.Itoa(max(15, fps)), "-b:v", brStr,
-			"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
-			"-pix_fmt", "yuv420p",
-		}
-	default:
-		disp := os.Getenv("DISPLAY")
-		if disp == "" {
-			disp = ":0.0"
-		}
-		return []string{
-			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
-			"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
-			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-			"-x264-params", "repeat-headers=1", "-maxrate", brStr, "-bufsize", x264Buffer(bitrateKbps),
-			"-bf", "0", "-g", strconv.Itoa(max(15, fps)), "-b:v", brStr,
-			"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
-			"-pix_fmt", "yuv420p",
-		}
 	}
 }

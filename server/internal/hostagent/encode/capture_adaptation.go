@@ -1,4 +1,4 @@
-package hostagent
+package encode
 
 import (
 	"strconv"
@@ -8,7 +8,7 @@ import (
 
 // The long side is sufficient to detect a change of scale for a fixed
 // source. Share the limits with the actual D3D and ScreenCaptureKit opens.
-func encodeLongLimit(kbps int, retina bool) int {
+func LongLimit(kbps int, retina bool) int {
 	switch {
 	case kbps > 0 && kbps <= 3500:
 		return 1280
@@ -26,13 +26,13 @@ func encodeLongLimit(kbps int, retina bool) int {
 // A native encoder can retune immediately. Its surfaces must be recreated
 // only if a different resolution tier persists. Share this state across the
 // reopen so feedback around a tier boundary cannot keep stalling playback.
-type resizePlan struct {
+type ResizePlan struct {
 	long, kbps int
 	due, next  time.Time
 }
 
-func (p *resizePlan) update(now time.Time, srcLong, encodedLong, kbps int, retina bool) {
-	long := encodeLongLimit(kbps, retina)
+func (p *ResizePlan) Update(now time.Time, srcLong, encodedLong, kbps int, retina bool) {
+	long := LongLimit(kbps, retina)
 	if long == 0 || srcLong < long {
 		long = srcLong
 	}
@@ -50,16 +50,16 @@ func (p *resizePlan) update(now time.Time, srcLong, encodedLong, kbps int, retin
 	}
 }
 
-func (p *resizePlan) take(now time.Time) int {
+func (p *ResizePlan) Take(now time.Time) int {
 	if p.due.IsZero() || now.Before(p.due) {
 		return 0
 	}
 	next := p.kbps
-	*p = resizePlan{next: now.Add(12 * time.Second)}
+	p.Resized(now)
 	return next
 }
 
-func supportsCLIBitrate(pipeline string) bool {
+func SupportsCLIBitrate(pipeline string) bool {
 	return strings.HasPrefix(pipeline, "FFmpeg") || strings.HasPrefix(pipeline, "Wayland (")
 }
 
@@ -87,12 +87,12 @@ func cliRateDeadline(now, last time.Time, current, target, ceiling int) time.Tim
 
 // Preserve the earliest deadline for successive changes in one direction.
 // Feedback can arrive faster than the debounce interval during recovery.
-type cliRetune struct {
+type CLIRetune struct {
 	due     time.Time
 	growing bool
 }
 
-func (r *cliRetune) update(now, last time.Time, current, target, ceiling int) bool {
+func (r *CLIRetune) Update(now, last time.Time, current, target, ceiling int) bool {
 	due := cliRateDeadline(now, last, current, target, ceiling)
 	growing := target > current
 	if !r.due.IsZero() && !due.IsZero() && growing == r.growing && !due.Before(r.due) {
@@ -108,7 +108,7 @@ func x264Buffer(kbps int) string {
 	return strconv.Itoa(max(1, kbps/2)) + "k"
 }
 
-func ffmpegRateArgs(args []string, kbps int) []string {
+func RateArgs(args []string, kbps int) []string {
 	out := append([]string(nil), args...)
 	buf := strconv.Itoa(kbps*2) + "k"
 	for i := 1; i < len(out); i++ {
@@ -126,18 +126,18 @@ func ffmpegRateArgs(args []string, kbps int) []string {
 	return out
 }
 
-// scenePacing samples actual DDA desktop changes, excluding cursor-only
+// ScenePacing samples actual DDA desktop changes, excluding cursor-only
 // notifications. A busy window restores motion immediately. Two quiet
 // windows are needed before deferring a bandwidth-driven downscale.
-type scenePacing struct {
+type ScenePacing struct {
 	since          time.Time
 	changes, quiet int
 }
 
-func (s *scenePacing) observe(now time.Time, changed bool) {
+func (s *ScenePacing) Observe(now time.Time, changed bool) {
 	const window = 500 * time.Millisecond
 	if s.since.IsZero() || now.Sub(s.since) >= 2*window {
-		*s = scenePacing{since: now}
+		*s = ScenePacing{since: now}
 	} else if now.Sub(s.since) >= window {
 		if s.changes <= 5 {
 			s.quiet = min(s.quiet+1, 2)
@@ -152,7 +152,7 @@ func (s *scenePacing) observe(now time.Time, changed bool) {
 	}
 }
 
-func (s *scenePacing) cadence(base time.Duration, encodedLong int, plan *resizePlan) (time.Duration, bool) {
+func (s *ScenePacing) Cadence(base time.Duration, encodedLong int, plan *ResizePlan) (time.Duration, bool) {
 	if s.quiet < 2 || plan.long <= 0 || plan.long >= encodedLong || plan.due.IsZero() {
 		return base, false
 	}
@@ -162,3 +162,12 @@ func (s *scenePacing) cadence(base time.Duration, encodedLong int, plan *resizeP
 	}
 	return max(base, time.Second/time.Duration(fps)), true
 }
+
+// Resized restarts the cool-down after allocating new surfaces, even if
+// the driver requested an immediate media-type change outside normal timing.
+func (p *ResizePlan) Resized(now time.Time) { *p = ResizePlan{next: now.Add(12 * time.Second)} }
+func (p *ResizePlan) ResetPending()         { *p = ResizePlan{next: p.next} }
+func (p *ResizePlan) Deadline() time.Time   { return p.due }
+func (r *CLIRetune) Deadline() time.Time    { return r.due }
+
+func (r *CLIRetune) Growing() bool { return r.growing }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"xdesk/server/internal/hostagent/encode"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4"
@@ -15,7 +16,7 @@ func supportsHotBitrate(pipeline string) bool {
 }
 
 func supportsAdaptiveBitrate(pipeline string) bool {
-	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline) ||
+	return supportsHotBitrate(pipeline) || encode.SupportsCLIBitrate(pipeline) ||
 		strings.HasPrefix(pipeline, "Wayland + PipeWire DMA-BUF + xdesk_media (") ||
 		strings.HasPrefix(pipeline, "X11 + xdesk_media (") || strings.HasPrefix(pipeline, "DXGI + D3D11 + xdesk_media (")
 }

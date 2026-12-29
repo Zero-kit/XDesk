@@ -5,6 +5,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/encode"
 	"xdesk/server/internal/winvideo"
 )
 
@@ -52,7 +53,7 @@ type adapterDesc struct {
 }
 type outputDesc = winvideo.OutputDesc
 type desktopGPU struct {
-	resize          *resizePlan
+	resize          *encode.ResizePlan
 	adapter, output *comObj
 	rotation        int
 	comScope
@@ -112,7 +113,7 @@ func (g *desktopGPU) open(fps, kbps int, id uint32) error {
 	if g.w == 0 || g.h == 0 || g.w%2 != 0 || g.h%2 != 0 {
 		return fmt.Errorf("unsupported 4:2:0 dimensions %dx%d", g.w, g.h)
 	}
-	ew, eh := ScaledEncodeSize(int(g.w), int(g.h), kbps)
+	ew, eh := encode.ScaledSize(int(g.w), int(g.h), kbps)
 	g.encW, g.encH = uint32(ew), uint32(eh)
 	var token uint32
 	hr, _, _ = procManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&g.manager)))

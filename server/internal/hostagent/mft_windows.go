@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/hostagent/encode"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -44,7 +46,7 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 			return
 		}
 		defer procMFShutdown.Call()
-		var resize resizePlan
+		var resize encode.ResizePlan
 		for {
 			err := runNativeGPUOnThread(ctx, track, fps, &kbps, &resize)
 			if err == errResizeMFT && ctx.Err() == nil {
@@ -57,14 +59,14 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 	return <-errCh
 }
 
-func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps int, kbps *int, resize *resizePlan) error {
+func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps int, kbps *int, resize *encode.ResizePlan) error {
 	g := desktopGPU{resize: resize, hdr10: controls(ctx).hdr10}
 	defer g.close()
 	if e := g.open(fps, *kbps, controls(ctx).display); e != nil {
 		return e
 	}
 	log.Printf("[capture] DXGI %dx%d (enc %dx%d) adapter=%q LUID=%016x", g.w, g.h, g.encW, g.encH, g.name(), g.desc.LUID)
-	if pref := controls(ctx).encoder; !nativeWindowsCapture(pref) && !matchesVendor(pref, g.desc.Vendor) {
+	if pref := controls(ctx).encoder; !nativeWindowsCapture(pref) && !encode.MatchesVendor(pref, g.desc.Vendor) {
 		return fmt.Errorf("desktop GPU does not match preferred vendor")
 	}
 	ctrl := controls(ctx)
@@ -422,7 +424,7 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 	period := time.Second / time.Duration(fps)
 	cadence := period
 	adaptivePacing := os.Getenv("XDESK_SCENE_PACING") == "1" && os.Getenv("XDESK_RECOVERY_BASELINE") != "1"
-	var activity scenePacing
+	var activity encode.ScenePacing
 	type mftEncodedFrame struct {
 		data     []byte
 		queuedAt time.Time
@@ -571,19 +573,19 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 					} else if mustReconfigureMFT(ctx, *kbps, next) {
 						log.Printf("[capture] MFT requires a new media type for %d kbps cap", next)
 						*kbps = next
-						w, h := ScaledEncodeSize(int(g.w), int(g.h), next)
+						w, h := encode.ScaledSize(int(g.w), int(g.h), next)
 						if w != int(g.encW) || h != int(g.encH) {
-							*g.resize = resizePlan{next: now.Add(12 * time.Second)}
+							g.resize.Resized(now)
 							return errResizeMFT
 						}
-						*g.resize = resizePlan{next: g.resize.next}
+						g.resize.ResetPending()
 						return errReconfigureMFT
 					} else {
 						log.Printf("[capture] MFT rejected %d kbps, retaining %d kbps", next, *kbps)
 					}
-					g.resize.update(now, int(max(g.w, g.h)), int(max(g.encW, g.encH)), next, false)
+					g.resize.Update(now, int(max(g.w, g.h)), int(max(g.encW, g.encH)), next, false)
 					state := captureState{Pipeline: name, FPS: fps, Bitrate: *kbps, Rotation: g.rotation, HDR10: g.hdr10, encodedCodec: annexBCodec(isHEVC)}
-					if !g.resize.due.IsZero() {
+					if !g.resize.Deadline().IsZero() {
 						state.TargetKbps = next
 					}
 					notifyCapture(ctx, state)
@@ -592,11 +594,11 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 			}
 			hold := false
 			if adaptivePacing {
-				activity.observe(now, changed)
-				cadence, hold = activity.cadence(period, int(max(g.encW, g.encH)), g.resize)
+				activity.Observe(now, changed)
+				cadence, hold = activity.Cadence(period, int(max(g.encW, g.encH)), g.resize)
 			}
 			if !hold {
-				if next := g.resize.take(now); next > 0 {
+				if next := g.resize.Take(now); next > 0 {
 					*kbps = next
 					return errResizeMFT
 				}

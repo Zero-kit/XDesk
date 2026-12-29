@@ -10,13 +10,13 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
+
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 )
@@ -50,20 +50,6 @@ func TestAV1IVFFrames(t *testing.T) {
 		if _, err := new(av1IVFReader).read(bytes.NewReader(bad)); err == nil {
 			t.Fatalf("accepted invalid IVF: %x", bad)
 		}
-	}
-	count := 0
-	for _, cand := range windowsDXGICandidates(60, 5000, false, true, false, false, 2, 1) {
-		if !cand.isAV1 {
-			continue
-		}
-		count++
-		args := strings.Join(cand.args, " ")
-		if strings.Contains(args, "-stats_mux_pre") || !strings.Contains(args, "-f ivf pipe:1") || !strings.Contains(args, "-bf 0") || !strings.Contains(args, "-flush_packets 1") {
-			t.Error(args)
-		}
-	}
-	if count < 3 {
-		t.Fatal("missing AV1 hardware candidates")
 	}
 }
 

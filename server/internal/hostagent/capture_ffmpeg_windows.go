@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/hostagent/encode"
+
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/windows"
 )
@@ -62,7 +64,7 @@ func rotationDegreesForDisplayOrientation(orientation uint32) int {
 var (
 	errOutputChanged       = errors.New("display topology changed before encoder launch")
 	workingEncoders        sync.Map // capture source and codec preferences -> candidate that produced a frame
-	graphicsCaptureFilters sync.Map // FFmpeg path -> graphicsCaptureOptions
+	graphicsCaptureFilters sync.Map // FFmpeg path -> encode.GraphicsCaptureOptions
 )
 
 func stableCaptureOutput(ctx context.Context) (winOutput, error) {
@@ -142,24 +144,24 @@ func tryWindowsVirtualCapture(ctx context.Context, track SampleWriter, fps, bitr
 		return
 	}
 	options, err := probeWindowsGraphicsCapture(ctx, path)
-	if err != nil || !options.supported {
+	if err != nil || !options.Supported {
 		if ctx.Err() == nil {
 			log.Printf("[capture] display=%d: gfxcapture unavailable in %q (required options present=%v, probe error=%v); DXGI may include a composited cursor",
-				d.ID, path, options.supported, err)
+				d.ID, path, options.Supported, err)
 		}
 		return
 	}
 	// DXGI can return a cursor already composited into the virtual output.
 	// Windows Graphics Capture applies the per-session cursor setting at source.
-	grab := windowsGraphicsCaptureSource(d.monitor, fps, controls(ctx).remoteCursor, options.dupFrames)
+	grab := encode.GraphicsCaptureSource(d.monitor, fps, controls(ctx).remoteCursor, options.DupFrames)
 	if err := runWindowsFFmpegOutput(ctx, track, fps, bitrateKbps, path, d, grab); err != nil && ctx.Err() == nil {
 		log.Printf("[capture] display=%d: gfxcapture stopped, falling back to DXGI: %v", d.ID, err)
 	}
 }
 
-func probeWindowsGraphicsCapture(ctx context.Context, path string) (graphicsCaptureOptions, error) {
+func probeWindowsGraphicsCapture(ctx context.Context, path string) (encode.GraphicsCaptureOptions, error) {
 	if cached, ok := graphicsCaptureFilters.Load(path); ok {
-		return cached.(graphicsCaptureOptions), nil
+		return cached.(encode.GraphicsCaptureOptions), nil
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -167,9 +169,9 @@ func probeWindowsGraphicsCapture(ctx context.Context, path string) (graphicsCapt
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return graphicsCaptureOptions{}, err
+		return encode.GraphicsCaptureOptions{}, err
 	}
-	options := parseGraphicsCaptureOptions(string(out))
+	options := encode.ParseGraphicsCaptureOptions(string(out))
 	graphicsCaptureFilters.Store(path, options)
 	return options, nil
 }
@@ -186,14 +188,14 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 	graphicsCapture := graphicsSource != ""
 	source := "ddagrab"
 	rotation := d.rotation
-	var candidates []ffmpegHWCandidate
+	var candidates []encode.Candidate
 	if graphicsCapture {
 		source = "gfxcapture"
 		// Windows Graphics Capture already returns the monitor's oriented image.
 		rotation = 0
-		candidates = windowsCaptureCandidates(fps, bitrateKbps, preferHEVC, ctrl.av1, ctrl.chroma444, d.adapter, graphicsSource)
+		candidates = encode.WindowsCandidates(fps, bitrateKbps, preferHEVC, ctrl.av1, ctrl.chroma444, d.adapter, graphicsSource)
 	} else {
-		candidates = windowsDXGICandidates(fps, bitrateKbps, preferHEVC, ctrl.av1, ctrl.remoteCursor, ctrl.chroma444, d.adapter, d.index)
+		candidates = encode.DXGICandidates(fps, bitrateKbps, preferHEVC, ctrl.av1, ctrl.remoteCursor, ctrl.chroma444, d.adapter, d.index)
 	}
 	log.Printf("[capture] display=%d adapter=%d output=%d desktop=(%d,%d) size=%dx%d rotation=%d source=%s remote_cursor=%v",
 		d.ID, d.adapter, d.index, d.left, d.top, d.Width, d.Height, d.rotation, source, ctrl.remoteCursor)
@@ -204,35 +206,35 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 	preference := ctrl.encoder
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if ctrl.chroma444 {
-			wantI, wantJ := strings.HasSuffix(candidates[i].name, "_444"), strings.HasSuffix(candidates[j].name, "_444")
+			wantI, wantJ := strings.HasSuffix(candidates[i].Name, "_444"), strings.HasSuffix(candidates[j].Name, "_444")
 			if wantI != wantJ {
 				return wantI
 			}
 		}
-		return encoderRank(candidates[i].name, preference, last) < encoderRank(candidates[j].name, preference, last)
+		return encode.Rank(candidates[i].Name, preference, last) < encode.Rank(candidates[j].Name, preference, last)
 	})
 	probeStarted := time.Now()
 	for _, cand := range candidates {
-		if cand.isAV1 != ctrl.av1 || locked && cand.isHEVC != preferHEVC {
+		if cand.AV1 != ctrl.av1 || locked && cand.HEVC != preferHEVC {
 			continue
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		var failureKey string
-		if cand.isAV1 {
-			if ctrl.autoAV1 && !fastAV1Candidate(cand.name, ctrl.encoder, d.vendor) {
+		if cand.AV1 {
+			if ctrl.autoAV1 && !encode.FastAV1Candidate(cand.Name, ctrl.encoder, d.vendor) {
 				continue
 			}
-			failureKey = fmt.Sprintf("%s|%s|%x|%dx%d@%d|%s|%t", ffmpegPath, cacheKey, d.vendor, d.Width, d.Height, fps, cand.name, ctrl.autoAV1)
-			if failedAV1.skip(failureKey, time.Now()) {
+			failureKey = fmt.Sprintf("%s|%s|%x|%dx%d@%d|%s|%t", ffmpegPath, cacheKey, d.vendor, d.Width, d.Height, fps, cand.Name, ctrl.autoAV1)
+			if encode.FailedAV1.Skip(failureKey, time.Now()) {
 				continue
 			}
 		}
 		if graphicsCapture && time.Since(probeStarted) >= 6*time.Second {
 			break
 		}
-		warm := windowsWarmPolicy(ctx, d, fps, cand.name)
+		warm := windowsWarmPolicy(ctx, d, fps, cand.Name)
 		err := refreshableCLI(ctx, bitrateKbps, warm, func(child context.Context, bitrateKbps int) error {
 			current, err := stableCaptureOutput(child)
 			if err != nil || !reflect.DeepEqual(current, d) {
@@ -243,7 +245,7 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 				return errOutputChanged
 			}
 			active := cand
-			active.args = ffmpegRateArgs(cand.args, bitrateKbps)
+			active.Args = encode.RateArgs(cand.Args, bitrateKbps)
 			return runWindowsFFmpegCandidate(child, ffmpegPath, active, track, fps, bitrateKbps, rotation, cacheKey)
 		})
 		if ctx.Err() != nil {
@@ -252,11 +254,11 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 		if err == errOutputChanged {
 			return err
 		}
-		if cand.isAV1 && errors.Is(err, errEncoderStartup) {
-			failedAV1.remember(failureKey, time.Now())
+		if cand.AV1 && errors.Is(err, errEncoderStartup) {
+			encode.FailedAV1.Remember(failureKey, time.Now())
 		}
 		lastErr = err
-		log.Printf("[capture] ffmpeg candidate %s failed: %v", cand.name, err)
+		log.Printf("[capture] ffmpeg candidate %s failed: %v", cand.Name, err)
 		// If a working candidate stopped mid-stream (e.g. UAC desktop switch), return immediately
 		// so the outer loop re-runs the preferred encoder on the newly active desktop instead of
 		// wasting seconds probing incompatible vendor encoders.
@@ -275,7 +277,7 @@ var errEncoderStartup = errors.New("GPU encoder failed before its first frame")
 func runWindowsFFmpegCandidate(
 	ctx context.Context,
 	ffmpegPath string,
-	cand ffmpegHWCandidate,
+	cand encode.Candidate,
 	track SampleWriter,
 	fps, bitrateKbps, rotation int,
 	cacheKey string,
@@ -292,13 +294,13 @@ func runWindowsFFmpegCandidate(
 		return errOutputChanged
 	}
 	if serviceWorkerMode.Load() && desk != "" {
-		log.Printf("[capture] launching ffmpeg (%s) on winsta0\\%s", cand.name, desk)
-		stdout, stderr, waitProc, err = startProcessOnDesktop(candCtx, ffmpegPath, cand.args, desk)
+		log.Printf("[capture] launching ffmpeg (%s) on winsta0\\%s", cand.Name, desk)
+		stdout, stderr, waitProc, err = startProcessOnDesktop(candCtx, ffmpegPath, cand.Args, desk)
 		if err != nil {
 			return err
 		}
 	} else {
-		cmd := exec.CommandContext(candCtx, ffmpegPath, cand.args...)
+		cmd := exec.CommandContext(candCtx, ffmpegPath, cand.Args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		stdout, err = cmd.StdoutPipe()
 		if err != nil {
@@ -316,8 +318,8 @@ func runWindowsFFmpegCandidate(
 	defer func() { cancel(); waitProc() }()
 
 	stats := bufio.NewReader(stderr)
-	read := func() ([]byte, error) { return readVideoPacket(stats, stdout) }
-	if cand.isAV1 {
+	read := func() ([]byte, error) { return encode.ReadVideoPacket(stats, stdout) }
+	if cand.AV1 {
 		// IVF carries post-mux packet lengths on stdout. Drain diagnostics
 		// separately so a verbose driver cannot block the video pipe.
 		go func() { _, _ = io.Copy(io.Discard, stderr) }()
@@ -327,8 +329,8 @@ func runWindowsFFmpegCandidate(
 	// Stop candidates that cannot produce a first frame. Canceling the process
 	// also releases either blocked pipe read.
 	wait := 3 * time.Second
-	if cand.isAV1 && controls(ctx).autoAV1 {
-		wait = autoAV1StartTimeout
+	if cand.AV1 && controls(ctx).autoAV1 {
+		wait = encode.AutoAV1StartTimeout
 	}
 	timeout := time.AfterFunc(wait, cancel)
 	data, err := read()
@@ -346,20 +348,20 @@ func runWindowsFFmpegCandidate(
 	}
 
 	codec := codecH264
-	if cand.isAV1 {
+	if cand.AV1 {
 		codec = codecAV1
-	} else if cand.isHEVC {
+	} else if cand.HEVC {
 		codec = codecHEVC
 	}
 	if cw, ok := track.(CodecAwareSampleWriter); ok {
 		if cn, ok2 := track.(interface{ SetActiveCodecName(string) }); ok2 {
 			cn.SetActiveCodecName(codec)
 		} else {
-			cw.SetActiveCodec(cand.isHEVC)
+			cw.SetActiveCodec(cand.HEVC)
 		}
 	}
-	workingEncoders.Store(cacheKey, cand.name)
-	track = observeCLICapture(ctx, track, "FFmpeg("+cand.name+")", fps, bitrateKbps, rotation, codec)
+	workingEncoders.Store(cacheKey, cand.Name)
+	track = observeCLICapture(ctx, track, "FFmpeg("+cand.Name+")", fps, bitrateKbps, rotation, codec)
 	duration := time.Second / time.Duration(fps)
 	for {
 		if ctx.Err() != nil {

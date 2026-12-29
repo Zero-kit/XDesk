@@ -1,11 +1,11 @@
-package hostagent
+package encode
 
 import "math"
 
-// ScaledEncodeSize computes hardware-friendly even dimensions for Dynamic Resolution Scaling (DRS).
+// ScaledSize computes hardware-friendly even dimensions for Dynamic Resolution Scaling (DRS).
 // Under constrained bandwidth, downscaling in GPU before encoding avoids macroblock artifacts
 // while keeping normalized (0..1) mouse coordinates invariant.
-func ScaledEncodeSize(srcW, srcH, bitrateKbps int) (int, int) {
+func ScaledSize(srcW, srcH, bitrateKbps int) (int, int) {
 	if srcW <= 0 || srcH <= 0 {
 		return srcW, srcH
 	}
@@ -16,7 +16,7 @@ func ScaledEncodeSize(srcW, srcH, bitrateKbps int) (int, int) {
 		}
 		return v
 	}
-	maxLong := encodeLongLimit(bitrateKbps, false)
+	maxLong := LongLimit(bitrateKbps, false)
 	if maxLong == 0 {
 		return even(srcW), even(srcH)
 	}

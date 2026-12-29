@@ -11,6 +11,7 @@ import "C"
 
 import (
 	audioenc "xdesk/server/internal/hostagent/audio"
+	"xdesk/server/internal/hostagent/encode"
 
 	"context"
 	"log"
@@ -188,7 +189,7 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		bitrateKbps = product.CaptureBitrateKbps
 	}
 
-	var resize resizePlan
+	var resize encode.ResizePlan
 	for ctx.Err() == nil && bitrateKbps > 0 {
 		bitrateKbps = runMacCapture(ctx, track, audioTrack, displayID, fps, bitrateKbps, &resize)
 	}
@@ -196,7 +197,7 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 
 // A resize reuses the transport and audio preferences. Drain the previous
 // generation before opening a new ScreenCaptureKit/VideoToolbox session.
-func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayID uint32, fps, bitrateKbps int, resize *resizePlan) int {
+func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayID uint32, fps, bitrateKbps int, resize *encode.ResizePlan) int {
 	markAudioError(audioTrack, false)
 	handle := macCaptureSeq.Add(1)
 	meter := captureMeter(ctx)
@@ -285,7 +286,7 @@ func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayI
 		hevcFlag = 1
 	}
 	var sourceLong C.int
-	limit := encodeLongLimit(bitrateKbps, true)
+	limit := encode.LongLimit(bitrateKbps, true)
 	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag, hevcFlag, C.int(limit), C.int(nativeGOPSeconds(2)), &sourceLong)
 	encodedLong := min(int(sourceLong), limit) &^ 1
 	if rc != 0 {
@@ -340,20 +341,20 @@ func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayI
 			if kbps > 0 {
 				state.Bitrate = int(C.xdesk_mac_capture_set_bitrate(C.uint64_t(handle), C.int(kbps)))
 				notifyCapture(ctx, state)
-				resize.update(time.Now(), int(sourceLong), encodedLong, kbps, true)
-				if resize.due.IsZero() {
+				resize.Update(time.Now(), int(sourceLong), encodedLong, kbps, true)
+				if resize.Deadline().IsZero() {
 					due = nil
 				} else {
 					if timer == nil {
-						timer = time.NewTimer(time.Until(resize.due))
+						timer = time.NewTimer(time.Until(resize.Deadline()))
 					} else {
-						timer.Reset(time.Until(resize.due))
+						timer.Reset(time.Until(resize.Deadline()))
 					}
 					due = timer.C
 				}
 			}
 		case <-due:
-			if next := resize.take(time.Now()); next > 0 {
+			if next := resize.Take(time.Now()); next > 0 {
 				return next
 			}
 		case <-changed:

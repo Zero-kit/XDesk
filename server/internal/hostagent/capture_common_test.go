@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"xdesk/server/internal/hostagent/encode"
+
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
@@ -31,7 +33,7 @@ func TestIdleFilterPreserves444(t *testing.T) {
 	}
 	in := bytes.Join([][]byte{first, first, second, second}, nil)
 	out := syntheticVideo(t, in, "-f", "rawvideo", "-pix_fmt", "yuv444p", "-s", "64x64", "-r", "60", "-i", "pipe:0",
-		"-vf", idleFilterFor(60, "yuv444p"), "-fps_mode", "vfr", "-pix_fmt", "yuv444p", "-f", "rawvideo", "pipe:1")
+		"-vf", encode.IdleFilterFor(60, "yuv444p"), "-fps_mode", "vfr", "-pix_fmt", "yuv444p", "-f", "rawvideo", "pipe:1")
 	if !bytes.Equal(out, append(first, second...)) {
 		t.Fatalf("unexpected 4:4:4 content or duplicate count, got %d bytes", len(out))
 	}
@@ -86,10 +88,10 @@ func TestEncoderPreference(t *testing.T) {
 	for _, pref := range []string{"amf", "nvenc", "qsv"} {
 		name := "ddagrab+hwdownload+h264_" + pref
 		other := "ddagrab+hwdownload+h264_mf"
-		if encoderRank(name, pref, other) >= encoderRank(other, pref, other) {
+		if encode.Rank(name, pref, other) >= encode.Rank(other, pref, other) {
 			t.Errorf("preference ignored: %s", pref)
 		}
-		if encoderRank(name, "auto", name) >= encoderRank(other, "auto", name) {
+		if encode.Rank(name, "auto", name) >= encode.Rank(other, "auto", name) {
 			t.Errorf("working encoder ignored: %s", name)
 		}
 	}

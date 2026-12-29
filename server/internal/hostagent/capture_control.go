@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/encode"
 )
 
 type captureControlKey struct{}
@@ -157,7 +158,7 @@ func waitForFFmpegUpdate(ctx context.Context, active *cliProcess, restartRequest
 	current := active.kbps
 	ctrl := controls(ctx)
 	rates, requests := ctrl.bitrate, ctrl.refresh
-	var retune cliRetune
+	var retune encode.CLIRetune
 	latestRate := current
 	var rateTimer *time.Timer
 	var rateTimeout <-chan time.Time
@@ -167,10 +168,10 @@ func waitForFFmpegUpdate(ctx context.Context, active *cliProcess, restartRequest
 		if ctrl.ceiling != nil {
 			limit = ctrl.ceiling()
 		}
-		if !retune.update(time.Now(), restartRequested, current, target, limit) {
+		if !retune.Update(time.Now(), restartRequested, current, target, limit) {
 			return
 		}
-		deadline := retune.due
+		deadline := retune.Deadline()
 		if deadline.IsZero() {
 			if rateTimer != nil {
 				rateTimer.Stop()
@@ -224,8 +225,8 @@ func waitForFFmpegUpdate(ctx context.Context, active *cliProcess, restartRequest
 		case <-rateTimeout:
 			rateTimeout = nil
 			target := ctrl.openBitrate(latestRate)
-			growing := retune.growing
-			retune = cliRetune{}
+			growing := retune.Growing()
+			retune = encode.CLIRetune{}
 			if target == current || target <= 0 {
 				continue
 			}

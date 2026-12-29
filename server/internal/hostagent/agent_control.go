@@ -400,14 +400,17 @@ func (a *Agent) handleMicrophoneControl(ps *peerSession, kind string, pkt *contr
 }
 
 func (a *Agent) handleTerminalControl(ps *peerSession, kind, id string, pkt *controlwire.Terminal) {
+	if ps.terminal == nil {
+		return
+	}
 	switch kind {
 	case "pty.open":
-		a.handlePTYOpen(ps, id, pkt.Cols, pkt.Rows)
+		ps.terminal.Open(id, pkt.Cols, pkt.Rows)
 	case "pty.input":
-		a.handlePTYInput(ps, id, pkt.Data)
+		ps.terminal.Input(id, pkt.Data)
 	case "pty.resize":
-		a.handlePTYResize(ps, id, pkt.Cols, pkt.Rows)
+		ps.terminal.Resize(id, pkt.Cols, pkt.Rows)
 	case "pty.close":
-		a.handlePTYClose(ps, id)
+		ps.terminal.Close(id)
 	}
 }

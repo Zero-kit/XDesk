@@ -1,6 +1,9 @@
-package hostagent
+// Package terminal manages independent shells sharing one control transport.
+// The caller handles authentication, authorization and message delivery.
+package terminal
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -12,6 +15,19 @@ import (
 
 	"xdesk/server/internal/messages"
 )
+
+type Manager struct {
+	rootCtx context.Context
+	service bool
+	send    func([]byte)
+	audit   func(string)
+	ptyMu   sync.Mutex
+	ptys    map[string]*ptySession
+}
+
+func New(ctx context.Context, service bool, send func([]byte), audit func(string)) *Manager {
+	return &Manager{rootCtx: ctx, service: service, send: send, audit: audit}
+}
 
 // A terminal window multiplexes independent shells over one peer. Bound the
 // number of child processes and their per-PTY input queues, including opens.
@@ -56,7 +72,7 @@ func (p *ptySession) closeWithError(code string) {
 	})
 }
 
-func (ps *peerSession) closeAllPTYs() {
+func (ps *Manager) CloseAll() {
 	ps.ptyMu.Lock()
 	items := make([]*ptySession, 0, len(ps.ptys))
 	for _, s := range ps.ptys {
@@ -69,7 +85,7 @@ func (ps *peerSession) closeAllPTYs() {
 	}
 }
 
-func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
+func (ps *Manager) Open(id string, cols, rows int) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		id = "default"
@@ -94,7 +110,7 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 			"type": "pty.exit", "id": id, "code": -1,
 			"error": "pty_limit", "error_args": []string{strconv.Itoa(maxPeerPTYs)},
 		})
-		a.sendCtrlJSON(ps, raw)
+		ps.send(raw)
 		return
 	}
 	if ps.ptys == nil {
@@ -104,10 +120,10 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 	ps.ptys[id] = pending
 	ps.ptyMu.Unlock()
 	// A slow shell launch must not block input or hangup for existing tabs.
-	go a.startPTY(ps, pending, cols, rows, startLocalPTY)
+	go ps.startPTY(pending, cols, rows, startLocalPTY)
 }
 
-func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, start func(int, int) (ptyHandle, error)) {
+func (ps *Manager) startPTY(pending *ptySession, cols, rows int, start func(int, int, bool) (ptyHandle, error)) {
 	id := pending.id
 	defer func() {
 		ps.ptyMu.Lock()
@@ -123,7 +139,7 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 		return
 	default:
 	}
-	h, err := start(cols, rows)
+	h, err := start(cols, rows, ps.service)
 	ps.ptyMu.Lock()
 	if ps.ptys[id] != pending || ps.rootCtx.Err() != nil || pending.closed() {
 		ps.ptyMu.Unlock()
@@ -136,7 +152,7 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 	if err != nil {
 		delete(ps.ptys, id)
 		ps.ptyMu.Unlock()
-		a.auditTool(ps, "terminal.failed")
+		ps.audit("terminal.failed")
 		log.Printf("[pty] open id=%s failed: %v", id, err)
 		raw, _ := messages.Marshal(map[string]any{
 			"type":  "pty.exit",
@@ -144,7 +160,7 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 			"code":  -1,
 			"error": err.Error(),
 		})
-		a.sendCtrlJSON(ps, raw)
+		ps.send(raw)
 		return
 	}
 
@@ -174,7 +190,7 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 		}
 	}()
 
-	a.auditTool(ps, "terminal.open")
+	ps.audit("terminal.open")
 	log.Printf("[pty] opened id=%s shell=%s size=%dx%d", id, h.Shell(), cols, rows)
 	opened, _ := json.Marshal(map[string]any{
 		"type":  "pty.opened",
@@ -182,7 +198,7 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 		"shell": h.Shell(),
 		"os":    runtime.GOOS,
 	})
-	a.sendCtrlJSON(ps, opened)
+	ps.send(opened)
 
 	go func() {
 		defer func() {
@@ -202,7 +218,7 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 					"id":   id,
 					"data": base64.StdEncoding.EncodeToString(buf[:n]),
 				})
-				a.sendCtrlJSON(ps, out)
+				ps.send(out)
 			}
 			if rerr != nil {
 				break
@@ -210,7 +226,7 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 		}
 		code := h.Wait()
 		sess.close()
-		a.auditTool(ps, "terminal.close")
+		ps.audit("terminal.close")
 		ps.ptyMu.Lock()
 		current := ps.ptys[id] == sess
 		if current {
@@ -227,13 +243,13 @@ func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, s
 				exit["error"] = sess.closeError
 			}
 			exitMsg, _ := messages.Marshal(exit)
-			a.sendCtrlJSON(ps, exitMsg)
+			ps.send(exitMsg)
 		}
 		log.Printf("[pty] closed id=%s code=%d", id, code)
 	}()
 }
 
-func (a *Agent) handlePTYInput(ps *peerSession, id, b64Data string) {
+func (ps *Manager) Input(id, b64Data string) {
 	if b64Data == "" {
 		return
 	}
@@ -268,7 +284,7 @@ func (a *Agent) handlePTYInput(ps *peerSession, id, b64Data string) {
 	}
 }
 
-func (a *Agent) handlePTYResize(ps *peerSession, id string, cols, rows int) {
+func (ps *Manager) Resize(id string, cols, rows int) {
 	if cols <= 0 || rows <= 0 {
 		return
 	}
@@ -285,7 +301,7 @@ func (a *Agent) handlePTYResize(ps *peerSession, id string, cols, rows int) {
 	_ = sess.handle.Resize(min(500, max(20, cols)), min(200, max(5, rows)))
 }
 
-func (a *Agent) handlePTYClose(ps *peerSession, id string) {
+func (ps *Manager) Close(id string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		id = "default"

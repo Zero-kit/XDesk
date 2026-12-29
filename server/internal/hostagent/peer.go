@@ -8,6 +8,7 @@ import (
 
 	"xdesk/server/internal/hostagent/consent"
 	"xdesk/server/internal/hostagent/gamepad"
+	"xdesk/server/internal/hostagent/terminal"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -171,6 +172,12 @@ func (a *Agent) connectPeerWithApproval(slot *peerSlot, env signalingEnvelope, a
 }
 
 func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
+	if ps.headless && ps.toolMode == "terminal" {
+		ps.terminal = terminal.New(ps.rootCtx, windowsServiceWorker(),
+			func(payload []byte) { a.sendCtrlJSON(ps, payload) },
+			func(event string) { a.auditTool(ps, event) },
+		)
+	}
 	ps.pads = a.gamepads.Bind(ps.rootCtx, func() bool {
 		portal := ps.portal.Load()
 		return !ps.headless && !ps.standby.Load() && !ps.probing.Load() && !ps.assistance() && (portal == nil || portal.desktopGranted)

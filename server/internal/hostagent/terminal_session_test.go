@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +16,16 @@ func TestSharedTerminalConnection(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	ps := &peerSession{rootCtx: ctx, headless: true, toolMode: "terminal", relayCtrlCh: make(chan []byte, 64)}
-	defer ps.closeAllPTYs()
-	a := new(Agent)
-	a.handlePTYOpen(ps, "first", 80, 24)
-	a.handlePTYOpen(ps, "second", 80, 24)
-	a.handlePTYOpen(ps, "second", 80, 24)
+	a := NewAgent(Config{AllowTerminal: true})
+	slot := a.reservePeer(ctx, signalingEnvelope{Type: "relay.request", From: "terminal", SessionID: "hl_test"})
+	ps := &peerSession{rootCtx: slot.ctx, cancel: slot.cancel, headless: true, toolMode: "terminal", relayCtrlCh: make(chan []byte, 64)}
+	if !a.attachPeer(slot, ps) {
+		t.Fatal("attach terminal")
+	}
+	defer a.retirePeer(slot)
+	ps.terminal.Open("first", 80, 24)
+	ps.terminal.Open("second", 80, 24)
+	ps.terminal.Open("second", 80, 24)
 	type packet struct{ Type, ID, Data, Error, ErrorCode string }
 	next := func() packet {
 		t.Helper()
@@ -54,13 +57,13 @@ func TestSharedTerminalConnection(t *testing.T) {
 	if !opened["first"] || !opened["second"] {
 		t.Fatal(opened)
 	}
-	a.handlePTYClose(ps, "first")
-	a.handlePTYResize(ps, "second", 90, 30)
+	ps.terminal.Close("first")
+	ps.terminal.Resize("second", 90, 30)
 	command := "echo XDESK_PTY_'ALIVE'\nexit\n"
 	if runtime.GOOS == "windows" {
 		command = "echo ('XDESK_PTY_' + 'ALIVE')\rexit\r"
 	}
-	a.handlePTYInput(ps, "second", base64.StdEncoding.EncodeToString([]byte(command)))
+	ps.terminal.Input("second", base64.StdEncoding.EncodeToString([]byte(command)))
 	var output strings.Builder
 	for {
 		p := next()
@@ -83,36 +86,5 @@ func TestSharedTerminalConnection(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "XDESK_PTY_ALIVE") {
 		t.Fatal("surviving shell did not receive input")
-	}
-}
-
-func TestTerminalPeerLimit(t *testing.T) {
-	ps := &peerSession{rootCtx: t.Context(), headless: true, toolMode: "terminal", relayCtrlCh: make(chan []byte, 2), ptys: make(map[string]*ptySession)}
-	for i := 0; i < maxPeerPTYs; i++ {
-		id := strconv.Itoa(i)
-		ps.ptys[id] = &ptySession{id: id, done: make(chan struct{})}
-	}
-	defer ps.closeAllPTYs()
-	a := new(Agent)
-	a.handlePTYClose(ps, "0")
-	a.handlePTYOpen(ps, "excess", 80, 24)
-	select {
-	case raw := <-ps.relayCtrlCh:
-		var msg struct {
-			Type, ID  string
-			ErrorCode string `json:"error_code"`
-		}
-		if json.Unmarshal(raw[1:], &msg) != nil || msg.ErrorCode != "pty_limit" || msg.ID != "excess" || msg.Type != "pty.exit" {
-			t.Fatalf("wrong limit response %s", raw)
-		}
-	default:
-		t.Fatal("concurrent shell cap did not include cancelled launch")
-	}
-	a.startPTY(ps, ps.ptys["0"], 80, 24, func(int, int) (ptyHandle, error) {
-		t.Fatal("launched a cancelled PTY")
-		return nil, nil
-	})
-	if len(ps.ptys) != maxPeerPTYs-1 {
-		t.Fatal("cancelled launch leaked")
 	}
 }

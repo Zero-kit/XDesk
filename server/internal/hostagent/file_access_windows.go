@@ -7,6 +7,8 @@ import (
 	"sync"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/consoleuser"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -50,7 +52,7 @@ func consoleFileLogon(token windows.Token) string {
 }
 
 func currentFileLogon(logon string) bool {
-	token, err := shellUserToken()
+	token, err := consoleuser.Token(serviceWorkerMode.Load())
 	if err != nil {
 		return false
 	}
@@ -67,7 +69,7 @@ func acquireFileScope() (fileScope, error) {
 	}
 	// WTS console token, never the service's own token. The PTY policy
 	// rejects service SIDs and replaces an elevated token with its UAC pair.
-	token, err := shellUserToken()
+	token, err := consoleuser.Token(serviceWorkerMode.Load())
 	if err != nil {
 		return fileScope{}, errNoFileUser
 	}
@@ -119,3 +121,5 @@ func acquireFileScope() (fileScope, error) {
 		},
 	}, nil
 }
+
+func windowsServiceWorker() bool { return serviceWorkerMode.Load() }

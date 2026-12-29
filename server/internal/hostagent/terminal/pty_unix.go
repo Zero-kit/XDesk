@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package hostagent
+package terminal
 
 import (
 	"errors"
@@ -68,7 +68,7 @@ func resolveUnixShell() (string, []string) {
 	return "/bin/sh", nil
 }
 
-func startLocalPTY(cols, rows int) (ptyHandle, error) {
+func startLocalPTY(cols, rows int, _ bool) (ptyHandle, error) {
 	master, slave, err := openUnixPTY()
 	if err != nil {
 		return nil, err

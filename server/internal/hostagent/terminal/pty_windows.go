@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package terminal
 
 import (
 	"errors"
@@ -12,20 +12,21 @@ import (
 	"syscall"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/consoleuser"
+
 	"golang.org/x/sys/windows"
 )
 
 var (
 	procCreatePseudoConsole       = kernel32Svc.NewProc("CreatePseudoConsole")
 	procUpdateProcThreadAttribute = kernel32Svc.NewProc("UpdateProcThreadAttribute")
-	procCreateRestrictedToken     = advapi32Svc.NewProc("CreateRestrictedToken")
+	kernel32Svc                   = windows.NewLazySystemDLL("kernel32.dll")
 )
 
 const (
 	procThreadAttributeJobList       = 0x0002000d
 	procThreadAttributePseudoConsole = 0x00020016
 	extendedStartupInfoPresent       = 0x00080000
-	disableMaxPrivilege              = 0x1
 )
 
 type winConPTY struct {
@@ -46,92 +47,12 @@ func consoleSize(cols, rows int) windows.Coord {
 	return windows.Coord{X: int16(cols), Y: int16(rows)}
 }
 
-// A service must never pass its own token or environment to an interactive shell.
-func shellUserToken() (windows.Token, error) {
-	var token windows.Token
-	service := serviceWorkerMode.Load()
-	if service {
-		sid, _, _ := procWTSGetActiveConsole.Call()
-		if uint32(sid) == 0xffffffff {
-			return 0, errors.New("no_console_user")
-		}
-		if err := windows.WTSQueryUserToken(uint32(sid), &token); err != nil {
-			return 0, fmt.Errorf("console user: %w", err)
-		}
-	} else if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE|windows.TOKEN_ASSIGN_PRIMARY, &token); err != nil {
-		return 0, err
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		user, err := token.GetTokenUser()
-		if err != nil {
-			token.Close()
-			return 0, err
-		}
-		if user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) || user.User.Sid.IsWellKnown(windows.WinLocalServiceSid) || user.User.Sid.IsWellKnown(windows.WinNetworkServiceSid) {
-			break
-		}
-		var elevated, n uint32
-		if err := windows.GetTokenInformation(token, windows.TokenElevation, (*byte)(unsafe.Pointer(&elevated)), 4, &n); err != nil {
-			token.Close()
-			return 0, err
-		}
-		if elevated == 0 {
-			return token, nil
-		}
-		if attempt == 1 {
-			break
-		}
-		limited, err := token.GetLinkedToken()
-		if err != nil {
-			if !service {
-				defer token.Close()
-				return restrictShellToken(token)
-			}
-			break
-		}
-		token.Close()
-		token = limited
-	}
-	token.Close()
-	return 0, errors.New("terminal_token")
-}
-
-// Accounts without a split UAC token still need an unelevated shell.
-func restrictShellToken(token windows.Token) (windows.Token, error) {
-	admin, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
-	if err != nil {
-		return 0, err
-	}
-	deny := windows.SIDAndAttributes{Sid: admin}
-	var limited windows.Token
-	ok, _, callErr := procCreateRestrictedToken.Call(
-		uintptr(token), disableMaxPrivilege, 1, uintptr(unsafe.Pointer(&deny)),
-		0, 0, 0, 0, uintptr(unsafe.Pointer(&limited)),
-	)
-	runtime.KeepAlive(admin)
-	if ok == 0 {
-		return 0, fmt.Errorf("restrict terminal token: %w", callErr)
-	}
-	medium, err := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
-	if err == nil {
-		label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{
-			Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY,
-		}}
-		err = windows.SetTokenInformation(limited, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size())
-	}
-	if err != nil {
-		limited.Close()
-		return 0, fmt.Errorf("set terminal token integrity: %w", err)
-	}
-	return limited, nil
-}
-
-func startLocalPTY(cols, rows int) (ptyHandle, error) {
+func startLocalPTY(cols, rows int, service bool) (ptyHandle, error) {
 	if procCreatePseudoConsole.Find() != nil {
 		return nil, errors.New("conpty_required")
 	}
 
-	token, err := shellUserToken()
+	token, err := consoleuser.Token(service)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +82,7 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmdLine, err := syscall.UTF16PtrFromString(quoteWinArg(shellPath))
+	cmdLine, err := syscall.UTF16PtrFromString(syscall.EscapeArg(shellPath))
 	if err != nil {
 		return nil, err
 	}

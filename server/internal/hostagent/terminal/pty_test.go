@@ -1,4 +1,4 @@
-package hostagent
+package terminal
 
 import (
 	"bytes"
@@ -15,7 +15,7 @@ func TestClosingOneTerminalKeepsOtherShellAlive(t *testing.T) {
 	}
 	open := func() ptyHandle {
 		t.Helper()
-		h, err := startLocalPTY(80, 24)
+		h, err := startLocalPTY(80, 24, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -24,9 +24,9 @@ func TestClosingOneTerminalKeepsOtherShellAlive(t *testing.T) {
 	}
 	first, second := open(), open()
 	// Separate tool connections can use the same PTY id.
-	a := &peerSession{ptys: map[string]*ptySession{"term_0": {handle: first, done: make(chan struct{})}}}
-	b := &peerSession{ptys: map[string]*ptySession{"term_0": {handle: second, done: make(chan struct{})}}}
-	a.closeAllPTYs()
+	a := &Manager{ptys: map[string]*ptySession{"term_0": {handle: first, done: make(chan struct{})}}}
+	b := &Manager{ptys: map[string]*ptySession{"term_0": {handle: second, done: make(chan struct{})}}}
+	a.CloseAll()
 	first.Wait()
 	checkShellIO(t, b.ptys["term_0"].handle)
 }

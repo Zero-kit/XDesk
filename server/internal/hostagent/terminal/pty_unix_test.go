@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package hostagent
+package terminal
 
 import (
 	"errors"

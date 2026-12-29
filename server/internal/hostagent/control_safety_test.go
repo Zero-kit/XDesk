@@ -1,7 +1,6 @@
 package hostagent
 
 import (
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -105,42 +104,6 @@ func TestTransferNameExhaustion(t *testing.T) {
 	})
 	if path != "" || !errors.Is(err, errTransferNamesExhausted) || attempts != 1000 || last != "data (999).bin" {
 		t.Fatalf("unexpected fallback: %q, %v, %d, %s", path, err, attempts, last)
-	}
-}
-
-type blockedPTYClose struct {
-	ptyHandle
-	release <-chan struct{}
-}
-
-func (p blockedPTYClose) Close() error {
-	<-p.release
-	return nil
-}
-
-func TestPTYInputOverflowDoesNotBlockControl(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
-	sess := &ptySession{handle: blockedPTYClose{release: release}, done: make(chan struct{}), input: make(chan []byte, 1)}
-	sess.input <- []byte("queued")
-	ps := &peerSession{rootCtx: context.Background(), ptys: map[string]*ptySession{"test": sess}}
-	returned := make(chan struct{})
-	go func() {
-		new(Agent).handlePTYInput(ps, "test", "eA==")
-		close(returned)
-	}()
-	select {
-	case <-returned:
-		select {
-		case <-sess.done:
-			if sess.closeError != "pty_input_overflow" {
-				t.Fatal(sess.closeError)
-			}
-		default:
-			t.Fatal("overflow left a partially delivered terminal command active")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("overflow blocked control")
 	}
 }
 

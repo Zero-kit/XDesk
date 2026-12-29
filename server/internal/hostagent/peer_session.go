@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/gamepad"
+	"xdesk/server/internal/hostagent/terminal"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 
@@ -90,8 +91,7 @@ type peerSession struct {
 	fileRecv            fileReceiver
 	fsCancelMu          sync.Mutex
 	fsDownloads         map[string]*fsDownload
-	ptyMu               sync.Mutex
-	ptys                map[string]*ptySession
+	terminal            *terminal.Manager
 	pointer             pointerOrder
 	wheelX, wheelY      int
 	pointerMu           sync.Mutex // serialize a positioned button event with input-rt motion
@@ -135,7 +135,9 @@ func (a *Agent) shutdownPeer(ps *peerSession) {
 	a.inputs.release(ps)
 	ps.stopFileClipboard()
 	ps.resetGamepads()
-	ps.closeAllPTYs()
+	if ps.terminal != nil {
+		ps.terminal.CloseAll()
+	}
 	ps.fileRecv.close()
 	ps.capLock.Lock()
 	prevCancel := ps.capCancel

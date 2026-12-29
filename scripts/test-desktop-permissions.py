@@ -28,8 +28,13 @@ class DesktopPermissions(unittest.TestCase):
         source = (DESKTOP / "src/lib.rs").read_text()
         body = source.split("tauri::generate_handler![", 1)[1].split("])", 1)[0]
         registered = {item.strip().split("::")[-1] for item in body.split(",") if item.strip()}
-        self.assertEqual(registered, commands("main"))
+        self.assertEqual(registered, commands("main") | commands("server-approval-1"))
         self.assertFalse(commands("other"))
+
+    def test_server_confirmation_is_exclusive_to_the_native_child(self):
+        self.assertEqual(commands("server-approval-1"), {"answer_server_approval"})
+        for label in ("main", "host-sessions", "stream-x", "tool-files-x", "tool-port_forward-x"):
+            self.assertNotIn("answer_server_approval", commands(label))
 
     def test_window_operations(self):
         for label in ("tool-terminal-x-2", "tool-files-x", "stream-x", "tool-workspace-x", "tool-port_forward-x"):

@@ -55,7 +55,8 @@ try {
       assert.equal(route.request().headers().authorization, "Bearer local-fixture");
       catalogRequests++;
       const tag = catalogRequests === 1 ? stable : catalogRequests === 2 ? "v99.0.0" : "v0.0.1";
-      return route.fulfill({ json: { schema: 1, releases: [{ tag_name: tag, notes: "Server release notes" }] } });
+      const notes = "**Before upgrading** Save a backup.\n\n- Server release notes\n- Installer changes";
+      return route.fulfill({ json: { schema: 1, releases: [{ tag_name: tag, notes }] } });
     }
     if (["/api/admin/settings", "/api/admin/users", "/api/auth/sessions"].includes(pathname)) settingsRequests.push(pathname);
     if (pathname === "/api/admin/settings" && route.request().method() === "PATCH") {
@@ -112,7 +113,9 @@ try {
   assert.equal(await upgrade.getByRole("combobox").count(), 0);
   assert.equal(await copy.count(), 0);
   await check.click();
-  await upgrade.getByText("Server release notes", { exact: true }).waitFor();
+  const summary = upgrade.locator("section").filter({ has: page.getByRole("heading", { name: "What’s new" }) });
+  await summary.getByText("Before upgrading", { exact: true }).waitFor();
+  assert.deepEqual(await summary.getByRole("listitem").allTextContents(), ["Server release notes", "Installer changes"]);
   await upgrade.getByText("4 hosts may become unreachable").waitFor();
   for (const text of ["Old host.", "Version unknown.", "No device grant.", "Offline. Reconnect"]) {
     await upgrade.getByText(text).waitFor();

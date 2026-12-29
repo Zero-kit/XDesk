@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diagnosticReport, traceStream } from "../src/lib/diagnostics.ts";
+import { buildInfo, diagnosticReport, traceStream } from "../src/lib/diagnostics.ts";
+
+test("diagnostics use the installed desktop build even when the web bundle was built earlier", () => {
+  const health = { version: "v0.6.4-dev.3", revision: "ab".repeat(32), build_sha256: "cd".repeat(32) };
+  globalThis.window = { __XDESK_NATIVE_BUILD_ID__: "52528238397-4" };
+  globalThis.__XDESK_BUILD_ID__ = "52528238397-1";
+  try {
+    const { build } = JSON.parse(diagnosticReport(health));
+    assert.equal(buildInfo(health).clientBuildId, "52528238397-4");
+    assert.match(build.client, /52528238397-4/);
+    assert.doesNotMatch(build.client, /52528238397-1/);
+    assert.equal(build.sha256, health.build_sha256);
+    assert.equal(build.revision, health.revision);
+    for (const invalid of [null, undefined, "token=fixture", "123-0", "123-1\n"]) {
+      window.__XDESK_NATIVE_BUILD_ID__ = invalid;
+      assert.equal(buildInfo().clientBuildId, undefined);
+      assert.doesNotMatch(diagnosticReport(), /52528238397|fixture/);
+    }
+  } finally {
+    delete globalThis.window;
+    delete globalThis.__XDESK_BUILD_ID__;
+  }
+});
 
 test("reports retain only known events, build fields and symptom counts", () => {
   const secret = "private.example xdp1_secret /Users/test 10.0.0.1 token=fixture";

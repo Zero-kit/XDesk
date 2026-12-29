@@ -59,6 +59,11 @@ commands.allow = [
 ]
 
 [[permission]]
+identifier = "answer-server-approval"
+description = "Respond to the native server confirmation window's own pending request."
+commands.allow = ["answer_server_approval"]
+
+[[permission]]
 identifier = "manage-desktop"
 description = "Local XDesk manage desktop commands."
 commands.allow = [

@@ -1,3 +1,4 @@
+import { displayVersion } from "../lib/semver";
 import { UpdateDownload } from "../components/UpdateDownload";
 import { sessionClient } from "../lib/sessionDisplay";
 import { passwordError } from "../lib/password";
@@ -71,6 +72,7 @@ export function LoginPage({
 }: LoginPageProps) {
   const [setupRequested, setSetupRequested] = useState(false);
   const [setupToken, setSetupToken] = useState("");
+  const serverVersion = displayVersion(health?.version);
   const legacySetup = health?.initialized === false;
   const isFirstSetup = legacySetup || (setupRequested && health?.registration_open === false);
   const [isRegister, setIsRegister] = useState(false);
@@ -494,7 +496,7 @@ export function LoginPage({
                           : updateProgress && updateProgress.pct >= 0
                             ? tr("downloadPercent", updateProgress.pct)
                             : tr("downloadBusy")
-                      : tr("updateTo", updateInfo.latestVersion)}
+                      : updateInfo.isRebuild ? tr("newBuildUpdate") : tr("updateTo", updateInfo.latestVersion)}
                   </button>
                 ) : (
                   <button
@@ -519,10 +521,10 @@ export function LoginPage({
                 <p role="status">{updateHint}</p>
               )}
             </div>
-          ) : health?.version ? (
+          ) : serverVersion ? (
             <div className="pt-3 border-t border-border flex items-center justify-between text-[12px] text-muted-foreground">
-              <span className="font-mono tabular-nums">{tr("serverV")}{health.version}</span>
-              {health?.version !== APP_VERSION && (
+              <span className="font-mono tabular-nums">{tr("serverV")}{serverVersion}</span>
+              {serverVersion !== APP_VERSION && (
                 <span className="font-mono text-[11px] tabular-nums">Web v{APP_VERSION}</span>
               )}
             </div>

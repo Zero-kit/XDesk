@@ -103,7 +103,6 @@ jobs:
       - name: Build Web frontend
         working-directory: web
         env:
-          XDESK_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           VITE_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
         run: |
           npm ci

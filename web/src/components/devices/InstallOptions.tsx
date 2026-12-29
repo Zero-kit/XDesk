@@ -6,6 +6,7 @@ import { getServerBaseUrl, getServerTransportBaseUrl, isTauriRuntime, isLoopback
 import { isVersion } from "../../lib/semver";
 import { openExternalUrl } from "../../lib/updater";
 import { Button } from "../ui";
+import { Digest } from "../Digest";
 
 const systems = ["Windows", "macOS", "Linux"] as const;
 
@@ -136,7 +137,7 @@ export function InstallOptions({ catalog, origin }: { catalog: Inventory; origin
         <details className="text-xs leading-5 text-muted-foreground">
           <summary className="cursor-pointer">{tr("installDetails")}</summary>
           <p className="break-all">{file.name} · {(file.size / 1048576).toFixed(1)} MiB</p>
-          <code className="block break-all">SHA-256 {file.sha256}</code>
+          <Digest value={file.sha256} />
         </details>
       </div>;
     });

@@ -37,6 +37,12 @@ const fixture = await buildFixture(`
         update: <UpdateModal update={{ showUpdate: true, channel: "preview", setShowUpdate() {},
           updateInfo: { currentVersion: "0.6.3", latestVersion: "0.6.4", releaseUrl: "https://example.test", notes: long, hasUpdate: true },
           handleSilentUpdate() {} }} />,
+        rebuild: <UpdateModal update={{ showUpdate: true, channel: "preview", updating: true, setShowUpdate() {},
+          updateProgress: { stage: "downloading", downloaded: 50, total: 100 },
+          updateInfo: { currentVersion: "0.6.4-dev.3", latestVersion: "0.6.4-dev.3", hasUpdate: true, isRebuild: true,
+            currentBuildId: "52528238397-2", latestBuildId: "52528238397-4", releaseUrl: "https://example.test",
+            notes: "## Changes\\n**Before upgrading** Save a backup.\\n\\n- <em>First</em>\\n- Second\\n\\nVerified-From: v0.6.4-dev.2" },
+          handleSilentUpdate() {} }} />,
         forwards: <header id="wrapped-toolbar" style={{position:"relative", height:96}}>
           <ActiveForwards devices={[]} status={{ rules, error: "offline", refresh: async () => {} }} />
           <button style={{position:"absolute", right:0, bottom:0}}>Wrapped action</button>
@@ -92,9 +98,27 @@ try {
     assert.ok(await dialog.evaluate(el => Array.from(el.children).some(child =>
       getComputedStyle(child).overflowY === "auto" && child.scrollHeight > child.clientHeight
     )), kind + " body must be independently scrollable");
+    if (kind === "update") {
+      assert.equal(await dialog.getByText("v0.6.3", { exact: true }).count(), 1);
+      assert.equal(await dialog.getByText("v0.6.4", { exact: true }).count(), 1);
+    }
     await page.evaluate(() => window.show("none"));
     await dialog.waitFor({ state: "detached" });
   }
+  await page.evaluate(() => window.show("rebuild"));
+  const progress = dialog.getByRole("progressbar");
+  await progress.waitFor();
+  assert.equal(await dialog.getByText("v0.6.4-dev.3", { exact: true }).count(), 1);
+  assert.match(await dialog.innerText(), /52528238397-2[\s\S]+52528238397-4/);
+  assert.deepEqual(await dialog.locator("section h3").allTextContents(), ["Changes"]);
+  assert.equal(await dialog.locator("strong").innerText(), "Before upgrading");
+  assert.deepEqual(await dialog.getByRole("listitem").allTextContents(), ["<em>First</em>", "Second"]);
+  assert.doesNotMatch(await dialog.innerText(), /Verified-From/);
+  assert.equal(await progress.getAttribute("aria-valuenow"), "50");
+  assert.ok(await progress.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  assert.ok(await dialog.evaluate(el => [...el.children].every(child => child.scrollWidth <= child.clientWidth)));
+  await page.evaluate(() => window.show("none"));
+  await dialog.waitFor({ state: "detached" });
   await page.evaluate(() => window.show("forwards"));
   await page.getByRole("button", { name: /Port forwarding/ }).click();
   await dialog.waitFor();

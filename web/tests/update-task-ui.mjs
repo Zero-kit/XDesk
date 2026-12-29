@@ -11,7 +11,7 @@ const fixture = await buildFixture(`
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
     const devices = window.snapshot.devices.map(({device_id: id}) => ({
-      id, name: id, os: "windows", version: id === "history" ? "0.6.3-dev.10" : "1.0.0", online: id !== "history", allow_remote_control: true,
+      id, name: id, os: id === "phone" ? "android" : "windows", version: id === "history" ? "0.6.3-dev.10" : "1.0.0", online: id !== "history", allow_remote_control: true,
       privacy_active: true, codecs: "",
     }));
     function ReceivingDevice() {
@@ -30,11 +30,11 @@ try {
   const page = await browser.newPage({ viewport: { width: 360, height: 740 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(5000);
   const posted = [];
-  const snapshot = { account_update_channel: "stable", devices: ["timeout", "pending", "stale", "fresh", "history"].map(id => ({
+  const snapshot = { account_update_channel: "stable", devices: ["timeout", "pending", "stale", "fresh", "history", "phone"].map(id => ({
     device_id: id, update_policy_epoch: id, update_channel_rev: 3, effective_update_channel: "stable",
     update_channel: "", update_channel_locked: false, reported_update_channel: "stable", reported_update_channel_rev: 3,
-    reported_update_version: "1.0.0", reported_build_code: 0,
-    latest_update_task_status: id === "history" ? "satisfied" : id === "timeout" ? "timed_out" : id === "pending" ? "pending" : "",
+    reported_update_version: "1.0.0", reported_build_code: id === "phone" ? 47 : 0,
+    latest_update_task_status: id === "history" ? "satisfied" : ["timeout", "phone"].includes(id) ? "timed_out" : id === "pending" ? "pending" : "",
     latest_update_task_version: id === "history" ? "0.6.3-dev.9" : id === "pending" ? "1.2.3" : "",
   })) };
   let previousStatus = "satisfied";
@@ -51,7 +51,7 @@ try {
     } });
     if (id === "fresh" && !post) return route.fulfill({ contentType: "application/json", body: "null" });
     return route.fulfill({ status: post ? 201 : 200, json: {
-      id: posted.includes(id) ? "new" : "old", device_id: id, target_version: "1.2.3", target_build_code: 0,
+      id: posted.includes(id) ? "new" : "old", device_id: id, target_version: "1.2.3", target_build_code: id === "phone" ? 49 : 0,
       status: posted.includes(id) || id === "pending" ? "pending" : "timed_out",
       error_message: id === "timeout" && !posted.includes(id) ? "Installer timeout " + "X".repeat(300) : "",
     } });
@@ -68,7 +68,9 @@ try {
   await page.getByText(/Check the latest task/).waitFor();
   assert.deepEqual(posted, ["fresh"]);
 
-  await button("Restart confirmation timed out").click();
+  const openTimeout = id => page.locator(`[data-preview-id="${id}"]`).getByRole("button", { name: "Restart confirmation timed out" }).click();
+  const comparison = page.getByRole("dialog", { name: "Update channel" }).locator("dl");
+  await openTimeout("timeout");
   const taskFailure = page.getByRole("dialog").getByRole("alert").filter({ hasText: "Installer timeout" });
   assert.ok(await taskFailure.evaluate(el => el.scrollWidth <= el.clientWidth));
   await button("Retry update").click();
@@ -76,17 +78,47 @@ try {
   await button("Retry update").click();
   snapshot.devices[0].reported_update_version = "1.1.0";
   await button("Closed, refresh version").click();
-  await page.getByText(/device reports v1\.1\.0/).waitFor();
+  await comparison.getByText("v1.1.0").waitFor();
+  assert.deepEqual(await comparison.locator("dt").allTextContents(), ["Reported version", "Previous target"]);
+  assert.deepEqual(await comparison.locator("dd").allTextContents(), ["v1.1.0", "v1.2.3"]);
+  await page.getByText(/current channel may interrupt the connection/).waitFor();
   assert.deepEqual(posted, ["fresh"]);
 
   // A version change since the first review requires a separate click.
   snapshot.devices[0].reported_update_version = "1.1.1";
   await button("Schedule the latest version").click();
-  await page.getByText(/device reports v1\.1\.1/).waitFor();
+  await comparison.getByText("v1.1.1").waitFor();
   assert.deepEqual(posted, ["fresh"]);
   await button("Schedule the latest version").click();
   await button("Cancel update task").waitFor();
   await taskFailure.waitFor({ state: "hidden" });
+  assert.deepEqual(posted, ["fresh", "timeout"]);
+  await page.keyboard.press("Escape");
+  // Keep Android build numbers visible, including when the version itself is unchanged.
+  const phone = snapshot.devices.find(d => d.device_id === "phone");
+  await openTimeout("phone");
+  await button("Retry update").click();
+  await button("Closed, refresh version").click();
+  await comparison.getByText("Build 47").waitFor();
+  assert.deepEqual(await comparison.locator("dd").allTextContents(), ["v1.0.0", "Build 47", "v1.2.3", "Build 49"]);
+  phone.reported_update_version = "1.2.3";
+  phone.reported_build_code = 48;
+  await button("Schedule the latest version").click();
+  await comparison.getByText("48", { exact: true }).waitFor();
+  assert.deepEqual(await comparison.locator("dt").allTextContents(), ["Reported build", "Previous target build"]);
+  assert.deepEqual(await comparison.locator("dd").allTextContents(), ["48", "49"]);
+  assert.equal((await page.getByRole("dialog").innerText()).match(/v1\.2\.3/g)?.length, 1);
+  for (const width of [320, 360]) {
+    await page.setViewportSize({ width, height: 740 });
+    assert.deepEqual(await comparison.evaluate(el => {
+      const [reported, previous] = el.querySelectorAll("dd");
+      return { fits: el.scrollWidth <= el.clientWidth, stacked: previous.offsetTop > reported.offsetTop };
+    }), { fits: true, stacked: width === 320 });
+  }
+  phone.reported_build_code = 49;
+  await button("Schedule the latest version").click();
+  await page.getByText(/No retry is needed/).waitFor();
+  assert.deepEqual(await comparison.locator("dd").allTextContents(), ["49", "49"]);
   assert.deepEqual(posted, ["fresh", "timeout"]);
   await page.keyboard.press("Escape");
   const history = page.locator('[data-preview-id="history"]');

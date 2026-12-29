@@ -1,0 +1,5 @@
+{
+  "identifier": "server-approval",
+  "windows": ["server-approval-*"],
+  "permissions": ["answer-server-approval"]
+}

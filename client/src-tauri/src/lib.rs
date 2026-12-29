@@ -1,6 +1,7 @@
 #[macro_use]
 mod i18n;
 mod desktop_access;
+mod server_approval;
 mod desktop_network;
 mod launcher;
 mod local_files;
@@ -443,7 +444,10 @@ pub fn run() {
             app.handle().plugin(tauri_plugin_dialog::init())?;
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_web_resource_request(desktop_network::policy(app.handle().clone()))
-                .initialization_script("window.__XDESK_SCOPED_NETWORK__ = true;")
+                .initialization_script(format!(
+                    "window.__XDESK_SCOPED_NETWORK__ = true; window.__XDESK_NATIVE_BUILD_ID__ = {};",
+                    serde_json::to_string(&updater::installed_build_id())?
+                ))
                 .build()?;
             tauri::async_runtime::spawn_blocking(|| {
                 if let Err(error) = config::sync_auto_start(false) {
@@ -504,6 +508,7 @@ pub fn run() {
             update_host_config,
             sync_auto_start,
             set_custom_server_url,
+            server_approval::answer_server_approval,
             get_server_tls_state,
             desktop_network::test_server_health, test_pinned_server_health, saved_server_pin,
             diagnose_https_certificate,

@@ -5,8 +5,8 @@ interface BuildAsset {
   state?: string;
 }
 
-const SAME_VERSION_DELAY_MS = 10 * 60 * 1000;
-
+// Publication order establishes that the checksum belongs to this upload.
+// Only the native updater decides whether its build number is newer.
 export function desktopChecksumManifest(
   installerPublishedAt: string,
   platform: "windows" | "macos" | "linux",
@@ -17,23 +17,5 @@ export function desktopChecksumManifest(
     asset.name === `SHA256SUMS-${platform}.txt` &&
     (asset.state === undefined || asset.state === "uploaded") &&
     Date.parse(asset.updated_at ?? "") >= uploaded
-  );
-}
-
-export function newerDesktopBuild(
-  currentId: string,
-  buildTime: string,
-  installerPublishedAt: string,
-  platform: "windows" | "macos" | "linux",
-  assets: BuildAsset[],
-): boolean {
-  const built = Date.parse(buildTime);
-  const uploaded = Date.parse(installerPublishedAt);
-  if (!Number.isFinite(built) || !(uploaded > built + SAME_VERSION_DELAY_MS)) return false;
-  const manifest = desktopChecksumManifest(installerPublishedAt, platform, assets);
-  if (!manifest?.build_id) return false;
-  return (
-    /^\d+-\d+$/.test(manifest.build_id) &&
-    manifest.build_id !== currentId
   );
 }

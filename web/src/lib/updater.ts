@@ -3,16 +3,10 @@ import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { desktopArch } from "./deviceOs.ts";
 import { tr } from "../i18n/index.ts";
 import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from "./platform.ts";
-import { desktopChecksumManifest, newerDesktopBuild } from "./desktopBuild.ts";
+import { desktopChecksumManifest } from "./desktopBuild.ts";
 import { APP_VERSION, GITHUB_REPO } from "./product.ts";
 export { compareSemver } from "./semver.ts";
 import { compareSemver, isVersion } from "./semver.ts";
-
-const APP_BUILD_TIME =
-  typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
-
-const APP_BUILD_ID =
-  typeof __XDESK_BUILD_ID__ === "string" ? __XDESK_BUILD_ID__ : "";
 
 export interface UpdateCheckResult {
   hasUpdate: boolean;
@@ -20,6 +14,8 @@ export interface UpdateCheckResult {
   isBuilding: boolean;
   currentVersion: string;
   latestVersion: string;
+  currentBuildId?: string;
+  latestBuildId?: string;
   downloadUrl: string;
   releaseUrl: string;
   publishedAt: string;
@@ -43,6 +39,8 @@ interface GitHubReleaseAsset {
 interface GitHubReleaseResponse {
   manifest?: string;
   tag_name?: string;
+  current_build_id?: string;
+  is_rebuild?: boolean;
   draft?: boolean;
   published_at?: string;
   notes?: string;
@@ -133,9 +131,10 @@ function cacheUpdateManifest(channel: UpdateChannel, input: UpdateManifest | str
 
 export async function checkForUpdates(currentVersionOverride?: string, channelOverride?: UpdateChannel): Promise<UpdateCheckResult> {
   let rel: GitHubReleaseResponse;
+  const native = isTauriRuntime();
   const channel = currentVersionOverride ? "stable" : channelOverride ?? getUpdateChannel();
   try {
-    if (isTauriRuntime()) {
+    if (native) {
       rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update", { preview: channel === "preview" });
       if (rel.manifest) cacheUpdateManifest(channel, rel.manifest);
     } else {
@@ -171,10 +170,11 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
 
   const semverCmp = compareSemver(latestVersion, currentVersion);
   const platform = localPlatform();
-  const desktopReady = !isServerCheck && Boolean(downloadUrl) &&
-    Boolean(desktopChecksumManifest(matched?.updated_at ?? "", platform, assets));
-  const isRebuild = desktopReady && semverCmp === 0 &&
-    newerDesktopBuild(APP_BUILD_ID, APP_BUILD_TIME, publishedAt, platform, assets);
+  const checksum = desktopChecksumManifest(matched?.updated_at ?? "", platform, assets);
+  const desktopReady = !isServerCheck && Boolean(downloadUrl && checksum);
+  const currentBuildId = native && !isServerCheck ? rel.current_build_id : undefined;
+  const latestBuildId = native && desktopReady && semverCmp === 0 ? checksum?.build_id : undefined;
+  const isRebuild = Boolean(currentBuildId && latestBuildId) && rel.is_rebuild === true;
 
   return {
     hasUpdate: isServerCheck ? semverCmp > 0 : (desktopReady && semverCmp > 0) || isRebuild,
@@ -182,6 +182,8 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
     isBuilding: !isServerCheck && !desktopReady && semverCmp > 0,
     currentVersion,
     latestVersion,
+    currentBuildId,
+    latestBuildId,
     downloadUrl,
     releaseUrl,
     publishedAt,

@@ -1,3 +1,4 @@
+import { displayVersion } from "../lib/semver";
 import { useEffect, useState } from "react";
 import { tr } from "../i18n/index.ts";
 import type { MacAccess } from "../hooks/useHostRuntime";
@@ -32,6 +33,7 @@ interface Props {
 }
 
 export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavigate, onFinish, macAccess, hostAllowed, onHostAllowed }: Props) {
+  const serverVersion = displayVersion(health?.version);
   const [checking, setChecking] = useState(false);
   const [clipboardReadable, setClipboardReadable] = useState<boolean | null>(null);
   const [checkingClipboard, setCheckingClipboard] = useState(false);
@@ -84,9 +86,9 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
     <Card>
       <h2 className="section-title">{tr("guideConnection")}</h2>
       <div className={guideRows}>
-        <SettingRow title={getServerBaseUrl()} description={health
-          ? tr("guideHealth", health.version.replace(/^v/, ""), health.rttMs ?? "—")
-          : tr("guideHealthUnknown")}
+        <SettingRow title={getServerBaseUrl()} description={health && serverVersion
+          ? tr("guideHealth", serverVersion, health.rttMs ?? "—")
+          : tr(health ? "serverOnline" : "guideHealthUnknown")}
           control={<Button disabled={checking} onClick={() => {
             setChecking(true);
             void onRefreshHealth().finally(() => setChecking(false));

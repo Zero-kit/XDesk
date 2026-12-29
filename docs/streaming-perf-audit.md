@@ -1,0 +1,58 @@
+# XDesk 串流性能 Phase 0 审计报告（编码参数 & 解码渲染路径）
+
+本文档记录 M1 阶段对 XDesk 现有**编码管线**与**解码渲染管线**的逐路径代码审计结果，作为阶段 1 参数调优与阶段 5 解码渲染补缺口的基线依据。
+
+---
+
+## 一、全平台编码路径参数审计
+
+| 路径 | 文件 | B 帧 | Lookahead / 延迟 | VBV / 码控 | GOP | 审计结论与处理 |
+|---|---|---|---|---|---|---|
+| Windows 原生 MFT (H.264/HEVC) | `server/internal/hostagent/mft_windows.go` | `0` (`AVEncMPVDefaultBP=0`) | `MF_LOW_LATENCY=1` | Mean + Max=1.5x；支持 `retune` 热调码率 | 原为 `max(15, fps)` (~1s) → **已改为默认 10s** (`nativeGOPFrames`) | 已消除 1s 周期性 IDR 尖峰；支持 `XDESK_GOP_SECONDS` / `XDESK_RECOVERY_BASELINE=1` 回退；静止桌面由 `desktopDue` 1s 节拍维持 |
+| macOS VideoToolbox (H.264/HEVC) | `server/internal/hostagent/capture_darwin.m` | `AllowFrameReordering=false` | `RealTime=true`, `MaxFrameDelayCount=0` | `AverageBitRate` + `DataRateLimits=1.5x/1s` | 原为 `max(15, fps*2)` (~2s) → **已改为默认 10s** (`gopSeconds`) | 已降低周期性 IDR 频率；`scheduleIdleRefresh` 在画面静止 1s 后补发一帧静帧刷新 |
+| Linux X11 `av1_nvenc` / `av1_vaapi` | `server/internal/hostagent/capture_linux.go` | `-bf 0` | NVENC: `-preset p1 -tune ull -zerolatency 1 -delay 0`; VAAPI: `-async_depth 1` | `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 低延迟标志完整；ffmpeg 子进程无运行中动态 IDR 接口，保留 1s GOP 直至阶段 3.2 进程内化 |
+| Linux X11 `h264_nvenc` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture_linux.go` | `-bf 0` | 原有 `-preset p1 -tune ull -zerolatency 1`，**缺少 `-delay 0`** → **已补齐** | `-rc vbr`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-delay 0`，与 `av1_nvenc` 对齐，消除驱动端额外帧缓冲 |
+| Linux X11/KMS `h264_vaapi` | `server/internal/hostagent/capture_linux.go` | `-bf 0` | 原**缺少 `-async_depth 1`** → **已补齐** | `-rc_mode VBR`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-async_depth 1`，与 `av1_vaapi` 对齐 |
+| Linux `libx264` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture_linux.go` | `-bf 0` | `-preset ultrafast -tune zerolatency` | `-bufsize = x264Buffer(kbps)` (0.5s) | `max(15, fps)` (~1s) | 参数已最优（零 lookahead + 半秒 VBV）；二期替换为进程内 OpenH264 |
+| Linux Wayland GStreamer | `server/internal/hostagent/capture_linux_wayland.go` | 无 B 帧 (`tune=zerolatency`) | `x264enc tune=zerolatency speed-preset=ultrafast` | 固定码率 | 默认 | 作为过渡现状保留，阶段 3.2 直接替换为 PipeWire + DMA-BUF + VAAPI/NVENC |
+
+---
+
+## 二、全平台解码与渲染路径审计（阶段 5 输入）
+
+| 平台 | 文件 | 硬件解码 | 渲染路径 / CPU 回读 | 队列与同步策略 | 阶段 5 待补缺口 |
+|---|---|---|---|---|---|
+| **Windows 原生 Viewer** | `server/internal/viewer/decode_windows.go`, `render_windows.go` | D3D11 + MFT 硬解（含 HDR10） | D3D11 NV12/AYUV SRV 直出，无 CPU 回读 | `DXGI_SWAP_EFFECT_FLIP_DISCARD`, `BufferCount=2`, `Present(0, 0)`（无强制 vsync 阻塞）；`decoderQueue` 满时丢旧保新 IDR | 良好；阶段 5 可核查 4:4:4 硬件覆盖及 `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` 延迟收益 |
+| **macOS 原生 Viewer** | `server/internal/viewer/ui_decode_darwin.m` | VideoToolbox 硬解（`EnableHardwareAcceleratedVideoDecoder=YES`） | `CVPixelBufferGetIOSurface` 直接绑定 `CALayer.contents`，零拷贝无 CPU 回读 | 原子替换 `pendingImage`（永远只显示最新帧，无队列堆积） | 良好；阶段 5 核查 HDR 路径与 120Hz ProMotion 帧步调 |
+| **Linux 原生 Viewer** | `server/internal/viewer/ui_linux_decode.c` | `libavcodec` + hwcontext | **仍存在 GPU→CPU 回读**（`av_hwframe_transfer_data`）；YUV444P→RGBA32 已优化为查表 + 4 像素循环展开 | 单缓冲覆盖显示最新帧 | **阶段 5 重点**：VAAPI/DMA-BUF 纹理直出到 EGL/OpenGL 或 `libplacebo`（LGPL），彻底消除 GPU→CPU 回读；CPU 兜底可进一步评估 Google `libyuv`（BSD-3） |
+| **Web (WS Relay)** | `web/src/lib/wsRelayPlayer.ts`, `wsRelayVideo.ts`, `wsRelayWebGL.ts` | WebCodecs `VideoDecoder` (`optimizeForLatency: true`, `prefer-hardware`) | OffscreenCanvas + Worker + WebGL2 (`desynchronized: true`)，无 CPU 回读 | 保留最新 `pending` 帧，`requestAnimationFrame` 绘制；**已新增 decode→paint P50/P95 统计** | 良好；阶段 5 评估 WebRTC `<video>` 路径的 `jitterBufferTarget` / `playoutDelayHint` |
+| **Web (WebRTC)** | `web/src/hooks/useStreamConnection.ts`, `useStreamStatsAndAbr.ts` | 浏览器内置 WebRTC 硬解 | `<video>` 元素渲染 | 依赖浏览器默认 jitter buffer | **阶段 5 重点**：审计并调低 `RTCRtpReceiver.playoutDelayHint` / `jitterBufferTarget` |
+| **Android** | `mobile/android/.../HardwareVideoDecoder.kt`, `DecoderFrameQueue.kt` | MediaCodec 硬解直出 Surface | Surface 零拷贝 | `DecoderFrameQueue` 控制缓冲 | 阶段 2/5 补充能力协商与 `KEY_LOW_LATENCY` 配置核查 |
+
+---
+
+## 三、阶段 0 观测与验证命令
+
+- 自动化回归与基准测试：`bash scripts/stream-baseline.sh --race`
+- 弱网矩阵配置参考：`bash scripts/stream-baseline.sh --netem-help`
+- 画质 VMAF/SSIM 护栏：`bash scripts/vmaf-baseline.sh --synthetic`（或对比实测录像 `bash scripts/vmaf-baseline.sh ref.mp4 enc.mp4 --max-drop 1.0`）
+- 启用运行期分段延迟与恢复日志：`XDESK_RECOVERY_STATS=1`
+- 长 GOP vs 基线 1s GOP A/B 对比：`XDESK_GOP_SECONDS=10` vs `XDESK_GOP_SECONDS=1`（或 `XDESK_RECOVERY_BASELINE=1`）
+
+### Linux YUV444P 转换对比与 Vulkan 渲染检查
+
+在仓库根目录运行 `scripts/check-linux-render.sh`。需要 C 编译器、pkg-config、SDL2、libavcodec、libavutil 和 libswscale 开发包。加上 `--vulkan` 可额外检查 libplacebo 和 Vulkan，需要这两个库的开发包及 Vulkan 驱动。脚本只构建临时程序，不改变客户端依赖。
+
+在 Alpine Linux ARM64 虚拟机上，libswscale 9.5.104 与 Viewer 当前查表函数各预热一帧，再取十帧平均值。以下为一次 CPU 测试，输入为合成的 BT.709 色块与渐变，单位为毫秒/帧，不含解码、上传和显示。
+
+| 分辨率 | 有限范围 LUT / swscale | 全范围 LUT / swscale |
+|---|---|---|
+| 1920×1080 | 4.99 / 4.10 | 4.82 / 4.15 |
+| 2560×1440 | 8.77 / 7.37 | 8.61 / 7.16 |
+| 3840×2160 | 19.14 / 15.88 | 19.53 / 16.01 |
+
+查表路径按 BT.601、BT.709 及有限、全范围分别选择亮度和色度系数。本次 BT.709 合成样本中，两种范围的 RGB 分量最大绝对差均为 1，平均绝对差分别为 0.06 和 0.02。三个分辨率下 libswscale 均更快，切换默认实现前需在目标硬件复测。
+
+libplacebo 7.360.1 在 Mesa llvmpipe 软件 Vulkan 上通过了黑、白、红三个像素的 YUV444P 到 RGBA 离屏校验。该检查主动回读结果，未覆盖硬解、DMA-BUF 导入或物理 GPU 呈现。真机复测时先核对脚本输出的 Vulkan 设备名。
+
+同一虚拟机用 `scripts/vmaf-baseline.sh` 对合成 H.264 样本做离线校验。按 2500、5000、8000、15000 kbps 排列，SSIM 分别为 0.9688、0.9784、0.9846、0.9927，PSNR 分别为 34.96、37.38、39.17、43.29 dB。该环境缺少 libvmaf，VMAF 留空。线上弱网画质需使用实际采集和传输链路另测。

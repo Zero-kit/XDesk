@@ -46,6 +46,7 @@ jobs:
           python3 scripts/test-sync-config.py
           python3 scripts/test-promote-release-image.py
           python3 scripts/test-release-policy.py
+          python3 scripts/test-stream-report.py
           python3 scripts/test-build-update-manifests.py
           python3 scripts/test-package-macos-hid.py
           python3 scripts/test-upload-release-assets.py

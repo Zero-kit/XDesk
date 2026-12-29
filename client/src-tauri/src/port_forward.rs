@@ -22,7 +22,7 @@ pub struct ForwardSettings {
 
 impl Default for ForwardSettings {
     fn default() -> Self {
-        Self { enabled: true, addresses: "lan".into(), cidrs: String::new(), ports: String::new() }
+        Self { enabled: false, addresses: "lan".into(), cidrs: String::new(), ports: String::new() }
     }
 }
 
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn new_policy_defaults_to_lan_and_respects_saved_choices() {
         let new: ForwardSettings = serde_json::from_str("{}").unwrap();
-        assert!(new.enabled);
+        assert!(!new.enabled);
         assert_eq!(new.addresses, "lan");
         let saved: ForwardSettings = serde_json::from_str(r#"{"enabled":false,"addresses":"loopback"}"#).unwrap();
         assert!(!saved.enabled);

@@ -415,6 +415,14 @@ mod host_config_tests {
     }
 
     #[test]
+    fn first_install_requires_explicit_consent() {
+        let defaults = HostConfig::default();
+        assert!(!defaults.allow_remote_control && !defaults.allow_terminal);
+        assert!(defaults.disable_files && !defaults.port_forward.enabled);
+        assert!(!defaults.auto_start && !defaults.virtual_display);
+    }
+
+    #[test]
     fn incomplete_or_unknown_host_settings_do_not_enable_access() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("host_config.json");

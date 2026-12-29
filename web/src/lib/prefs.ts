@@ -103,7 +103,7 @@ export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
   show_host_sessions: true,
   launchers: [],
   port_forward_revision: 0,
-  port_forward: { enabled: true, addresses: "lan", cidrs: "", ports: "" },
+  port_forward: { enabled: false, addresses: "lan", cidrs: "", ports: "" },
 };
 
 // Until the native config arrives, never advertise a permission the user may have revoked.

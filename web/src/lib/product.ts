@@ -34,13 +34,13 @@ export const DISPLAY_PRESETS = [
   }
 ] as const;
 export const DESKTOP_HOST = {
-  "allow_remote_control": true,
-  "auto_start": true,
-  "allow_terminal": true,
-  "disable_files": false,
+  "allow_remote_control": false,
+  "auto_start": false,
+  "allow_terminal": false,
+  "disable_files": true,
   "lock_on_disconnect": false,
   "mac_gamepad_mapping": false,
-  "virtual_display": true,
+  "virtual_display": false,
   "virtual_display_hz": 60,
   "virtual_display_res": "2560x1440",
   "privacy_screen": false,

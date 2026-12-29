@@ -3,7 +3,12 @@ import test from "node:test";
 import { DEFAULT_HOST_CONFIG, RESTRICTED_HOST_CONFIG, DEFAULT_PREFS, loadControllerPrefs } from "../src/lib/prefs.ts";
 
 test("startup must not grant host access before native permissions load", () => {
-  assert.equal(DEFAULT_HOST_CONFIG.allow_terminal, true);
+  assert.equal(DEFAULT_HOST_CONFIG.allow_terminal, false);
+  assert.equal(DEFAULT_HOST_CONFIG.allow_remote_control, false);
+  assert.equal(DEFAULT_HOST_CONFIG.auto_start, false);
+  assert.equal(DEFAULT_HOST_CONFIG.disable_files, true);
+  assert.equal(DEFAULT_HOST_CONFIG.port_forward.enabled, false);
+  assert.equal(DEFAULT_HOST_CONFIG.virtual_display, false);
   const initial = RESTRICTED_HOST_CONFIG;
   assert.equal(initial.allow_remote_control, false);
   assert.equal(initial.auto_start, false);

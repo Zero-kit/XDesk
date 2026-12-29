@@ -86,7 +86,7 @@ func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool)
 	// outputs to the left of or above the primary display.
 	if cache := outputCache.Load(); cache != nil {
 		if d, ok := cache.outputs[displayID]; ok {
-			o.bounds = image.Rect(d.left, d.top, d.left+d.Width, d.top+d.Height)
+			o.bounds = image.Rect(d.Left, d.Top, d.Left+d.Width, d.Top+d.Height)
 		}
 	}
 	o.warpTarget = o.bounds

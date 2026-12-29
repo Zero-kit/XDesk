@@ -17,10 +17,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/consent"
 	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/hostagent/hostlang"
 	"xdesk/server/internal/hostagent/hostnet"
+	"xdesk/server/internal/hostagent/retry"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
@@ -60,9 +62,9 @@ type Config struct {
 type Agent struct {
 	consentGate   consent.Gate
 	extension     extensionManager
-	captures      captureLifetime
+	captures      capture.Lifetime
 	displayRoute  sync.RWMutex
-	gpu           gpuPool
+	gpu           capture.Pool
 	codecs        atomic.Uint32
 	inputs        heldInputs
 	typedText     textInjectionQueue
@@ -150,12 +152,12 @@ func (a *Agent) Run(ctx context.Context) error {
 		if !hostcredential.ForDevice(a.token, a.cfg.DeviceID) {
 			return errors.New("matching device credential required")
 		}
-	} else if err := retryHostStartup(ctx, "login", a.login); err != nil {
+	} else if err := retry.Startup(ctx, "login", a.login); err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
 	bootstrap := a.cfg.Token == ""
 	a.cfg.Token, a.cfg.Username, a.cfg.Password, a.cfg.FactorCode = "", "", "", ""
-	if err := retryHostStartup(ctx, "register device", a.registerDevice); err != nil {
+	if err := retry.Startup(ctx, "register device", a.registerDevice); err != nil {
 		return fmt.Errorf("register device: %w", err)
 	}
 	if bootstrap {
@@ -208,7 +210,7 @@ func (a *Agent) login(ctx context.Context) error {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode != http.StatusOK || out.Token == "" {
-		return &startupHTTPError{status: resp.StatusCode, detail: out.Error}
+		return &retry.HTTPError{Status: resp.StatusCode, Detail: out.Error}
 	}
 	a.token = out.Token
 	return nil
@@ -274,7 +276,7 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return &startupHTTPError{status: resp.StatusCode}
+		return &retry.HTTPError{Status: resp.StatusCode}
 	}
 	return nil
 }

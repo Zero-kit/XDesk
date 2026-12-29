@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	audioenc "xdesk/server/internal/hostagent/audio"
+	"xdesk/server/internal/hostagent/retry"
 	"xdesk/server/internal/wincom"
 )
 
@@ -63,7 +64,7 @@ func StartAudioCapture(ctx context.Context, track SampleWriter) {
 		}
 		markAudioError(track, true)
 		log.Printf("[audio] WASAPI: %v; retrying in 3s", err)
-		if !waitHostContext(ctx, 3*time.Second) {
+		if !retry.Wait(ctx, 3*time.Second) {
 			return
 		}
 	}

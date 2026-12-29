@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/capturetest"
 	"xdesk/server/internal/hostagent/encode"
 
 	"golang.org/x/sys/unix"
@@ -61,10 +63,10 @@ func TestMediaWaylandPortal(t *testing.T) {
 				done <- err
 			}()
 			rates := make(chan int, 1)
-			ctx = context.WithValue(ctx, captureControlKey{}, captureControl{bitrate: rates})
+			ctx = capture.WithOptions(ctx, capture.Options{Bitrate: rates})
 			var applied []int
-			ctx = context.WithValue(ctx, captureCallbackKey{}, func(state captureState) {
-				if !state.cursorIncluded || state.encodedCodec != codecH264 || !supportsAdaptiveBitrate(state.Pipeline) ||
+			ctx = capture.WithObserver(ctx, func(state capture.State) {
+				if !state.CursorIncluded || state.EncodedCodec != codecH264 || !supportsAdaptiveBitrate(state.Pipeline) ||
 					encode.SupportsCLIBitrate(state.Pipeline) || !strings.Contains(state.Pipeline, "DMA-BUF") {
 					t.Errorf("wrong capture state: %+v", state)
 				}
@@ -77,17 +79,17 @@ func TestMediaWaylandPortal(t *testing.T) {
 			if fail {
 				p.node++
 			}
-			sink := &mediaTestSink{t: t, cancel: cancel}
+			sink := &capturetest.MediaSink{T: t, Cancel: cancel}
 			err = runAuthorizedWayland(p, "/nonexistent/gst-launch-1.0", sink, 30, 2400)
 			if e := <-done; e != nil {
 				t.Fatal(e)
 			}
 			if fail {
-				if err == nil || !strings.Contains(err.Error(), "missing PipeWire descriptor") || sink.frames != 0 || len(applied) != 0 {
+				if err == nil || !strings.Contains(err.Error(), "missing PipeWire descriptor") || sink.Frames != 0 || len(applied) != 0 {
 					t.Fatalf("failed route published frames or switched source: %v", err)
 				}
-			} else if err != nil && !errors.Is(err, context.Canceled) || sink.frames != 4 || !slices.Equal(applied, []int{2400, 1800}) {
-				t.Fatalf("frames=%d rates=%v err=%v", sink.frames, applied, err)
+			} else if err != nil && !errors.Is(err, context.Canceled) || sink.Frames != 4 || !slices.Equal(applied, []int{2400, 1800}) {
+				t.Fatalf("frames=%d rates=%v err=%v", sink.Frames, applied, err)
 			}
 		})
 	}
@@ -95,11 +97,11 @@ func TestMediaWaylandPortal(t *testing.T) {
 
 func TestMediaWaylandDisabledAndMissing(t *testing.T) {
 	t.Setenv("XDESK_MEDIA_WAYLAND", "")
-	if waylandMediaEnabled() {
+	if capture.WaylandMediaEnabled() {
 		t.Fatal("DMA-BUF capture must be opt-in")
 	}
 	t.Setenv("XDESK_MEDIA_LIBRARY", "relative.so")
-	if runWaylandMedia(t.Context(), &waylandPortal{}, new(recordingSampleWriter), 60, 2400) == nil {
+	if capture.RunWaylandMedia(t.Context(), &waylandPortal{}, new(recordingSampleWriter), 60, 2400) == nil {
 		t.Fatal("accepted a relative library")
 	}
 }

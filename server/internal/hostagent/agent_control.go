@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/controlwire"
 	"xdesk/server/internal/hostagent/microphone"
 	"xdesk/server/internal/hostagent/winservice"
@@ -227,7 +228,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 					fps = a.cfg.FPS
 				}
 				if ps.background {
-					fps = backgroundFPS
+					fps = capture.BackgroundFPS
 				}
 				if portal.setFPS(fps) {
 					ps.capLock.Unlock()

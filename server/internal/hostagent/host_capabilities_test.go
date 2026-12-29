@@ -9,6 +9,7 @@ import (
 
 	"github.com/pion/webrtc/v4/pkg/media"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/stream"
 )
@@ -78,14 +79,14 @@ func TestConfirmedChromaFromSPS(t *testing.T) {
 		}
 	}
 	for _, data := range [][]byte{avc444, avc420} {
-		var got captureState
-		ctx := context.WithValue(t.Context(), captureControlKey{}, captureControl{chroma444: true})
-		ctx = context.WithValue(ctx, captureCallbackKey{}, func(s captureState) { got = s })
-		w := observeCLICapture(ctx, &recordingSampleWriter{}, "FFmpeg(h264_nvenc_444)", 60, 5000, 0, codecH264)
+		var got capture.State
+		ctx := capture.WithOptions(t.Context(), capture.Options{Chroma444: true})
+		ctx = capture.WithObserver(ctx, func(s capture.State) { got = s })
+		w := capture.ObserveCLI(ctx, &recordingSampleWriter{}, "FFmpeg(h264_nvenc_444)", 60, 5000, 0, codecH264)
 		if err := w.WriteSample(media.Sample{Data: data}); err != nil {
 			t.Fatal(err)
 		}
-		if got.encodedCodec != codecH264 || got.Chroma444 != bytes.Equal(data, avc444) {
+		if got.EncodedCodec != codecH264 || got.Chroma444 != bytes.Equal(data, avc444) {
 			t.Fatalf("pipeline name overrode bitstream: %+v", got)
 		}
 	}

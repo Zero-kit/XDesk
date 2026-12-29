@@ -7,12 +7,13 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/capture"
 )
 
 func TestRouteChangesPreserveFPS(t *testing.T) {
 	a := new(Agent)
 	for _, localRelay := range []bool{false, true} {
-		ps := &peerSession{abr: adaptation.New(8000), targetFPS: 120, bitrateCh: make(chan int, 1), applied: captureState{FPS: 120, Pipeline: "ScreenCaptureKit + VideoToolbox"}}
+		ps := &peerSession{abr: adaptation.New(8000), targetFPS: 120, bitrateCh: make(chan int, 1), applied: capture.State{FPS: 120, Pipeline: "ScreenCaptureKit + VideoToolbox"}}
 		pair := &webrtc.ICECandidatePair{Local: &webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeHost}, Remote: &webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeHost}}
 		relay := pair.Remote
 		if localRelay {

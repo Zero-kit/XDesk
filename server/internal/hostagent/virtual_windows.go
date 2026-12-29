@@ -15,6 +15,8 @@ import (
 	"time"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/retry"
+
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -236,7 +238,7 @@ func applyVirtualMode(name string, w, h, hz int) {
 func waitForWindowsLayout(ctx context.Context) {
 	var state topology
 	for i := 0; i < 30; i++ {
-		if !waitHostContext(ctx, 100*time.Millisecond) {
+		if !retry.Wait(ctx, 100*time.Millisecond) {
 			return
 		}
 		ds, ok := displaySnapshot()
@@ -432,7 +434,7 @@ func newWindowsDisplay(ctx context.Context, w, h, hz int, extend bool) (uint32, 
 	start := time.Now()
 	var previous, configured string
 	for i := 0; time.Since(start) < 10*time.Second; i++ {
-		if !waitHostContext(ctx, 100*time.Millisecond) {
+		if !retry.Wait(ctx, 100*time.Millisecond) {
 			break
 		}
 		var selected adapterInfo

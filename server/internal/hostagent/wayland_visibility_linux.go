@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+
+	"xdesk/server/internal/hostagent/capture"
 )
 
 // Keep only the newest visibility change. Both the live graph and its CLI
@@ -47,12 +49,12 @@ func (v *waylandVisibility) current(fallback int) int {
 	switch {
 	case n == 0:
 		return fallback
-	case n == backgroundFPS:
+	case n == capture.BackgroundFPS:
 		return n
-	case v.foreground > backgroundFPS && n == v.initial:
+	case v.foreground > capture.BackgroundFPS && n == v.initial:
 		return v.foreground
 	default:
-		return captureFPS(n, v.refresh())
+		return capture.FPS(n, v.refresh())
 	}
 }
 

@@ -63,7 +63,7 @@ func TestDesktopPairingAcrossDirectTransports(t *testing.T) {
 			}
 			key := endpointkey.Generate()
 			a := NewAgent(Config{EndpointKey: key, ServerURL: srv.URL, DeviceID: "host"})
-			a.captures.drain(time.Second)
+			a.captures.Drain(time.Second)
 			hostDone := make(chan struct{})
 			go func() { defer close(hostDone); _ = a.runWebSocketLoop(ctx) }()
 			defer func() { cancel(); <-hostDone }()

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/encode"
 	"xdesk/server/internal/stream"
 
@@ -21,24 +22,6 @@ func supportsAdaptiveBitrate(pipeline string) bool {
 		strings.HasPrefix(pipeline, "X11 + xdesk_media (") || strings.HasPrefix(pipeline, "DXGI + D3D11 + xdesk_media (")
 }
 
-func sendLatestBitrate(ch chan int, kbps int) {
-	if ch == nil || kbps <= 0 {
-		return
-	}
-	select {
-	case ch <- kbps:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- kbps:
-		default:
-		}
-	}
-}
-
 func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 	ps.capLock.Lock()
 	// A route or preference change may have superseded this feedback.
@@ -54,7 +37,7 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 	// in place. The C11 media library replaces the encoder on its existing
 	// frame pool. CLI pipelines debounce and reuse the same source and codec.
 	ps.applied.Bitrate = kbps
-	sendLatestBitrate(ps.bitrateCh, kbps)
+	capture.SendLatestBitrate(ps.bitrateCh, kbps)
 	ps.capLock.Unlock()
 	a.publishCaptureState(ps, nil)
 }
@@ -88,7 +71,7 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	ps.abr.SetCeiling(target)
 	if ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsAdaptiveBitrate(ps.applied.Pipeline) {
 		ps.applied.Bitrate = target
-		sendLatestBitrate(ps.bitrateCh, target)
+		capture.SendLatestBitrate(ps.bitrateCh, target)
 		ps.capLock.Unlock()
 		a.publishCaptureState(ps, nil)
 		return

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/rtpsend"
 	"xdesk/server/internal/stream"
 
@@ -69,16 +70,16 @@ func (w *rtcWriter) IsLockedHEVC() bool {
 }
 
 func (w *rtcWriter) SetActiveCodec(hevc bool) {
-	w.SetActiveCodecName(annexBCodec(hevc))
+	w.SetActiveCodecName(capture.AnnexBCodec(hevc))
 }
 
 func (w *rtcWriter) SetActiveCodecName(codec string) {
 	w.codecMismatch.Store(codec != w.codec)
 }
 
-func (w *rtcWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
+func (w *rtcWriter) WriteSample(s media.Sample) error { return w.WriteTracked(s, nil) }
 
-func (w *rtcWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
+func (w *rtcWriter) WriteTracked(s media.Sample, first *atomic.Bool) error {
 	if len(s.Data) == 0 {
 		return nil
 	}

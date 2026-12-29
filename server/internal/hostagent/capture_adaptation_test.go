@@ -8,7 +8,29 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/capture"
 )
+
+func TestMediaX11HotBitrate(t *testing.T) {
+	ps := &peerSession{
+		applied:   capture.State{Pipeline: "X11 + xdesk_media (libopenh264)", FPS: 15, Bitrate: 2400},
+		bitrateCh: make(chan int, 1), abr: adaptation.New(2400),
+	}
+	now := time.Now()
+	for _, loss := range []float64{0, 1, 5} {
+		if next, changed := ps.abr.ObserveLoss(loss, now); changed {
+			new(Agent).pushHotBitrate(ps, next)
+		}
+	}
+	select {
+	case got := <-ps.bitrateCh:
+		if got != 1800 || ps.applied.Bitrate != got {
+			t.Fatalf("unexpected X11 target %d, applied %d", got, ps.applied.Bitrate)
+		}
+	default:
+		t.Fatal("no X11 encoder target after loss")
+	}
+}
 
 func TestABRReopensSameCLICandidate(t *testing.T) {
 	t.Parallel()
@@ -18,11 +40,11 @@ func TestABRReopensSameCLICandidate(t *testing.T) {
 	ps := &peerSession{
 		rootCtx: ctx, abr: adaptation.New(6000), targetBitrateKbps: 6000, bitrateCh: make(chan int, 1),
 		relayCtrlCh: make(chan []byte, 4),
-		applied:     captureState{FPS: 60, Pipeline: "FFmpeg(ddagrab+av1_nvenc)", Bitrate: 6000, EncoderKbps: 6000},
+		applied:     capture.State{FPS: 60, Pipeline: "FFmpeg(ddagrab+av1_nvenc)", Bitrate: 6000, EncoderKbps: 6000},
 	}
-	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{bitrate: ps.bitrateCh, ceiling: ps.captureCeiling, abr: ps.abr})
+	ctx = capture.WithOptions(ctx, capture.Options{Bitrate: ps.bitrateCh, Ceiling: ps.captureCeiling, ABR: ps.abr})
 	var rates []int
-	err := refreshableFFmpeg(ctx, 6000, func(child context.Context, kbps int) error {
+	err := capture.RefreshableFFmpeg(ctx, 6000, func(child context.Context, kbps int) error {
 		rates = append(rates, kbps)
 		if len(rates) == 1 {
 			next, _ := ps.abr.OnCongestionDrop(time.Now())
@@ -35,7 +57,7 @@ func TestABRReopensSameCLICandidate(t *testing.T) {
 	if err != nil || !slices.Equal(rates, []int{6000, 4500}) {
 		t.Fatalf("CLI did not open at the reduced target, rates=%v, err=%v", rates, err)
 	}
-	var state captureState
+	var state capture.State
 	if len(ps.relayCtrlCh) == 0 || json.Unmarshal((<-ps.relayCtrlCh)[1:], &state) != nil || state.EncoderKbps != 6000 || state.TargetKbps != 4500 {
 		t.Fatalf("unconfirmed change reported as applied: %+v", state)
 	}
@@ -48,7 +70,7 @@ func TestAV1FallbackPreferences(t *testing.T) {
 	if !ps.autoAV1 || ps.targetCodec != codecAV1 || ps.hevcHint == nil || !*ps.hevcHint {
 		t.Fatal("auto AV1 preference missing from first frame")
 	}
-	ps.applied = captureState{FPS: 60, AV1Fallback: true, encodedCodec: codecHEVC}
+	ps.applied = capture.State{FPS: 60, AV1Fallback: true, EncodedCodec: codecHEVC}
 	if a.applyVideoPreferences(ps, videoPreferences{Codec: codecHEVC}) || ps.autoAV1 || ps.targetCodec != codecHEVC {
 		t.Fatal("acknowledging the active fallback should not restart capture")
 	}

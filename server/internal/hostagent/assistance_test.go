@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
 	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/hostagent/microphone"
 
@@ -110,7 +111,7 @@ func TestAssistanceRelayEndsWithSignaling(t *testing.T) {
 	a := NewAgent(Config{EndpointKey: endpointkey.Generate(), ServerURL: srv.URL, AllowTerminal: true, PrivacyScreen: true, LockOnDisconnect: true})
 	// Exercise relay handshake, packet dispatch and shutdown without opening
 	// a real capture device or a local OS dialog during automated tests.
-	a.captures.drain(time.Second)
+	a.captures.Drain(time.Second)
 	req := assistanceOffer()
 	req.SessionID = fmt.Sprintf("assist_%d-0123456789abcdef0123456789abcdef", time.Now().Unix()+300)
 	key, err := endpointkey.Assistance(a.cfg.EndpointKey, req.SessionID, time.Now())

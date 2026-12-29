@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/consent"
 	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/hostagent/terminal"
@@ -185,7 +186,7 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		portal := ps.portal.Load()
 		return !ps.headless && !ps.standby.Load() && !ps.probing.Load() && !ps.assistance() && (portal == nil || portal.desktopGranted)
 	}, func(raw []byte) bool { return ps.sendControl(ps.rootCtx, raw, false, false) })
-	if isLinuxWayland() {
+	if capture.IsWayland() {
 		ps.portal.Store(blockedPortalInput)
 	}
 	if previous := slot.previous; previous != nil {
@@ -216,7 +217,7 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		// rate would also reduce the shared group's reconfiguration limit.
 		rate := 0
 		if active.FPS > 0 {
-			rate = active.poolBitrate()
+			rate = active.PoolBitrate()
 			if active.TargetKbps <= 0 && active.EncoderKbps > 0 {
 				rate = active.EncoderKbps
 			}

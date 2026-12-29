@@ -3,10 +3,12 @@ package hostagent
 import (
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/capture"
 )
 
 func TestCapturePublicationLeavesStateAvailableWhileControlIsBlocked(t *testing.T) {
-	ps := &peerSession{rootCtx: t.Context(), applied: captureState{Pipeline: "Wayland"}}
+	ps := &peerSession{rootCtx: t.Context(), applied: capture.State{Pipeline: "Wayland"}}
 	ps.portal.Store(&portalInput{})
 	a := new(Agent)
 	published := make(chan struct{})
@@ -53,7 +55,7 @@ func TestCapturePublicationSkipsRetiredGeneration(t *testing.T) {
 	retired := make(chan struct{})
 	ps := &peerSession{
 		rootCtx: t.Context(), capDone: make(chan struct{}),
-		relayCtrlCh: make(chan []byte, 2), applied: captureState{Pipeline: "new"},
+		relayCtrlCh: make(chan []byte, 2), applied: capture.State{Pipeline: "new"},
 	}
 	a.publishCaptureState(ps, retired)
 	if len(ps.relayCtrlCh) != 0 {

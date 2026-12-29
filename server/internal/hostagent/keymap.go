@@ -1,19 +1,12 @@
 package hostagent
 
 import (
-	"os"
-	"runtime"
-	"strings"
 	"sync/atomic"
 )
 
 // On Wayland, block all input until this peer has an explicit grant. A
 // pending, rejected or closed portal must never fall through to XTest.
 var blockedPortalInput = &portalInput{send: func(byte, float64, float64) {}}
-
-func isLinuxWayland() bool {
-	return runtime.GOOS == "linux" && (os.Getenv("WAYLAND_DISPLAY") != "" || strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland"))
-}
 
 // Windows virtual key → XKB keysym. Shared by XTest and RemoteDesktop
 // portals. Use the unshifted symbol and send modifier keys independently.

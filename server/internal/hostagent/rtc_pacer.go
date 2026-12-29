@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+
 	"xdesk/server/internal/hostagent/rtpsend"
 	"xdesk/server/internal/stream"
 )
@@ -40,7 +41,7 @@ func (q *rtcVideoQueue) enqueueTracked(data []byte, hevc bool, first *atomic.Boo
 	// Capture buffers can be reused as soon as WriteSample returns.
 	var key, headersOnly bool
 	if q.av1 {
-		key = av1DecoderReady(data)
+		key = stream.AV1DecoderReady(data)
 	} else {
 		key, headersOnly = stream.AnnexBFrameKind(data, hevc)
 	}

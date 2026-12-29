@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/filetransfer"
 	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/hostagent/terminal"
@@ -54,7 +55,7 @@ type peerSession struct {
 	switchLock          sync.Mutex
 	migratingFrom       uint32 // guarded by switchLock, zero for unrelated sessions
 	nextDisplayRecovery time.Time
-	applied             captureState
+	applied             capture.State
 	targetQuality       string
 	targetCodec         string
 	autoAV1             bool

@@ -10,6 +10,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
@@ -149,7 +150,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 
 	ps.quicConn = hc
 	hc.SetPerFrameStream(negotiated.PerFrameQUIC)
-	if !baselineRecovery {
+	if !capture.BaselineRecovery {
 		hc.SetKeyframeRetry(ps.requestKeyframe)
 	}
 	hc.SetOnCongestion(func(needIDR bool) {

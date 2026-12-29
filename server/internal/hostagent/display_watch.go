@@ -15,13 +15,6 @@ import (
 
 var displayTransition atomic.Bool
 
-type firstFrameKey struct{}
-
-func frameLatch(ctx context.Context) *atomic.Bool {
-	f, _ := ctx.Value(firstFrameKey{}).(*atomic.Bool)
-	return f
-}
-
 func (c Config) virtualHz() int {
 	if c.VirtualDisplayHz == 60 || c.VirtualDisplayHz == 120 {
 		return c.VirtualDisplayHz
@@ -74,7 +67,7 @@ func (a *Agent) watchDisplays(parent context.Context) func() {
 		defer watch.close()
 		if runtime.GOOS == "darwin" {
 			defer func() {
-				if !a.captures.drain(3 * time.Second) {
+				if !a.captures.Drain(3 * time.Second) {
 					log.Print("[capture] native shutdown deadline exceeded")
 				}
 			}()

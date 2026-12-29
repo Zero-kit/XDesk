@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
+
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/unix"
 )
@@ -58,7 +60,7 @@ func TestPortalPipeWireDescriptor(t *testing.T) {
 		}
 		done <- err
 	}()
-	file, err := p.pipewireFD()
+	file, err := p.PipewireFD()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +79,7 @@ func TestPortalInputContinuesWhileDescriptorReplyIsPending(t *testing.T) {
 	p := &waylandPortal{conn: client, granted: 3}
 	result := make(chan error, 1)
 	go func() {
-		file, err := p.pipewireFD()
+		file, err := p.PipewireFD()
 		if file != nil {
 			_ = file.Close()
 		}
@@ -116,7 +118,7 @@ func TestPortalSerializesInputAndDescriptorWrites(t *testing.T) {
 	}()
 	go func() {
 		defer close(requestDone)
-		file, _ := p.pipewireFD()
+		file, _ := p.PipewireFD()
 		if file != nil {
 			_ = file.Close()
 		}
@@ -149,7 +151,7 @@ func TestPortalSerializesInputAndDescriptorWrites(t *testing.T) {
 
 func TestWaylandCursorLockAndRestore(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	ps := &peerSession{rootCtx: ctx, relayCtrlCh: make(chan []byte, 16), applied: captureState{Pipeline: "Wayland (PipeWire+GStreamer)"}}
+	ps := &peerSession{rootCtx: ctx, relayCtrlCh: make(chan []byte, 16), applied: capture.State{Pipeline: "Wayland (PipeWire+GStreamer)"}}
 	ps.portal.Store(blockedPortalInput)
 	done := make(chan struct{})
 	go func() { defer close(done); new(Agent).runSmartMouseLoop(ctx, ps) }()
@@ -259,11 +261,11 @@ func TestWaylandCursorConfirmationUsesNegotiatedMode(t *testing.T) {
 	for _, requested := range []bool{false, true} {
 		for _, mode := range []uint32{0, 1, 2, 4} {
 			portal := &waylandPortal{cursorMode: mode}
-			var state captureState
+			var state capture.State
 			var first atomic.Bool
-			ctx := context.WithValue(t.Context(), captureControlKey{}, captureControl{remoteCursor: requested})
-			ctx = context.WithValue(ctx, firstFrameKey{}, &first)
-			ctx = context.WithValue(ctx, captureCallbackKey{}, func(s captureState) { state = s })
+			ctx := capture.WithOptions(t.Context(), capture.Options{RemoteCursor: requested})
+			ctx = capture.WithFirstFrame(ctx, &first)
+			ctx = capture.WithObserver(ctx, func(s capture.State) { state = s })
 			output := portal.observeCapture(ctx, &recordingSampleWriter{}, 60, 6000)
 			if state.Pipeline != "" || first.Load() {
 				t.Fatal("portal confirmed before video output")
@@ -271,7 +273,7 @@ func TestWaylandCursorConfirmationUsesNegotiatedMode(t *testing.T) {
 			if err := output.WriteSample(media.Sample{Data: []byte{1}}); err != nil {
 				t.Fatal(err)
 			}
-			if !first.Load() || state.Pipeline == "" || state.cursorIncluded != (mode == 2) || controls(ctx).remoteCursor != requested {
+			if !first.Load() || state.Pipeline == "" || state.CursorIncluded != (mode == 2) || capture.OptionsFrom(ctx).RemoteCursor != requested {
 				t.Fatalf("requested=%t mode=%d state=%+v", requested, mode, state)
 			}
 		}

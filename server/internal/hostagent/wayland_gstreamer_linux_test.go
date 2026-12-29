@@ -16,6 +16,10 @@ import (
 
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/unix"
+
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/capturetest"
+	"xdesk/server/internal/stream"
 )
 
 func TestLiveWaylandControlHandshakeDeadline(t *testing.T) {
@@ -62,8 +66,8 @@ func TestLiveWaylandControlClearsHandshakeDeadline(t *testing.T) {
 func TestLiveWaylandReportsAppliedRateOnFrame(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var rates []int
-	ctx = context.WithValue(ctx, captureCallbackKey{}, func(s captureState) {
-		if s.FPS != 120 || s.encodedCodec != codecH264 || !s.cursorIncluded {
+	ctx = capture.WithObserver(ctx, func(s capture.State) {
+		if s.FPS != 120 || s.EncodedCodec != codecH264 || !s.CursorIncluded {
 			t.Errorf("unexpected profile %+v", s)
 		}
 		rates = append(rates, s.Bitrate)
@@ -103,7 +107,7 @@ func (s *waylandTestFrames) WriteSample(frame media.Sample) error {
 		s.gap = max(s.gap, now.Sub(s.last))
 	}
 	s.last = now
-	if decoderReady(frame.Data, false) {
+	if stream.DecoderAccessUnitReady(frame.Data, false) {
 		s.keys = append(s.keys, s.frames)
 	}
 	if s.rates == nil {
@@ -208,8 +212,8 @@ func testWaylandPipeWire(t *testing.T, socket string, live bool) {
 		out.rates = nil
 	}
 	var applied []int
-	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{bitrate: out.rates, refresh: out.refresh})
-	ctx = context.WithValue(ctx, captureCallbackKey{}, func(s captureState) { applied = append(applied, s.Bitrate) })
+	ctx = capture.WithOptions(ctx, capture.Options{Bitrate: out.rates, Refresh: out.refresh})
+	ctx = capture.WithObserver(ctx, func(s capture.State) { applied = append(applied, s.Bitrate) })
 	err = runWaylandGStreamerPipeWire(ctx, gst, portal, out, 60, 2400)
 	t.Logf("remote opens=%d, frames=%d, applied rates=%v, keys=%v, longest interval=%s, result=%v", opened(), out.frames, applied, out.keys, out.gap, err)
 	if !live {
@@ -222,7 +226,7 @@ func testWaylandPipeWire(t *testing.T, socket string, live bool) {
 		t.Fatal("expected one active portal and an independent keyframe before the natural GOP")
 	}
 	if os.Getenv("XDESK_TEST_FFMPEG") != "" {
-		decoded := syntheticVideo(t, out.data.Bytes(), "-xerror", "-f", "h264", "-i", "pipe:0", "-f", "framemd5", "pipe:1")
+		decoded := capturetest.SyntheticVideo(t, out.data.Bytes(), "-xerror", "-f", "h264", "-i", "pipe:0", "-f", "framemd5", "pipe:1")
 		if n := strings.Count(string(decoded), "\n0,"); n != out.frames {
 			t.Fatalf("decoded %d/%d frames", n, out.frames)
 		}

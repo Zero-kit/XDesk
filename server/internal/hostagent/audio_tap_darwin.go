@@ -98,3 +98,9 @@ func StartAudioCapture(ctx context.Context, track SampleWriter) {
 	<-ctx.Done()
 	C.xdesk_mac_coreaudio_tap_stop(C.uint64_t(handle))
 }
+
+func (w sessionAudioWriter) AudioSuppressed() bool {
+	return macCoreAudioTapInUse() || w.ps.audioMuted.Load()
+}
+func (w sessionAudioWriter) AudioChanges() <-chan struct{} { return w.ps.captureAudioChange }
+func (w sessionAudioWriter) SetAudioFailed(v bool)         { w.ps.audioFailed.Store(v) }

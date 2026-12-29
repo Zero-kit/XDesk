@@ -10,6 +10,7 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 
 	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/capture"
 )
 
 func TestRTCMediaQueueRecovery(t *testing.T) {
@@ -132,7 +133,7 @@ func TestRTCPacerRefreshAndStop(t *testing.T) {
 		t.Fatal("missing retry")
 	}
 	frame := append([]byte{0, 0, 1, 0x65}, bytes.Repeat([]byte{42}, 30000)...)
-	if err := writeCapture(w, media.Sample{Data: frame}, &first); err != nil {
+	if err := capture.WriteCapture(w, media.Sample{Data: frame}, &first); err != nil {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(time.Second); !first.Load() && time.Now().Before(end); {

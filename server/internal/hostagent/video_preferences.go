@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/controlwire"
 	"xdesk/server/internal/stream"
 )
@@ -68,11 +69,11 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 	var hz int
 	for fpsEffectivelyChanged && ps.applied.FPS > 0 {
 		if ps.background {
-			fpsEffectivelyChanged = ps.applied.FPS != backgroundFPS
+			fpsEffectivelyChanged = ps.applied.FPS != capture.BackgroundFPS
 			break
 		}
 		if queried && displayID == ps.activeDisplayID && generation == ps.capDone {
-			fpsEffectivelyChanged = captureFPS(newFPS, hz) != ps.applied.FPS
+			fpsEffectivelyChanged = capture.FPS(newFPS, hz) != ps.applied.FPS
 			break
 		}
 		displayID, generation = ps.activeDisplayID, ps.capDone
@@ -145,8 +146,8 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 	// A viewer acknowledging our AV1 fallback can keep the live encoder.
 	// Further changes to HDR, chroma, cursor and frame rate still apply.
 	if curCodec == codecAV1 && ps.applied.AV1Fallback && ps.applied.FPS > 0 &&
-		(newCodec == "" || newCodec == ps.applied.encodedCodec) &&
-		(ps.applied.encodedCodec != codecHEVC || hevc) {
+		(newCodec == "" || newCodec == ps.applied.EncodedCodec) &&
+		(ps.applied.EncodedCodec != codecHEVC || hevc) {
 		ps.targetCodec, ps.autoAV1 = newCodec, false
 		ps.applied.AV1Fallback = false
 		codecChanged, hevcChanged = false, false
@@ -183,7 +184,7 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 		if ps.abr != nil && (restoreBitrate || newBitrate >= adaptation.FloorKbps) {
 			ps.applied.Bitrate = ps.abr.Current()
 		}
-		sendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)
+		capture.SendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)
 		ps.capLock.Unlock()
 		a.publishCaptureState(ps, nil)
 		return false

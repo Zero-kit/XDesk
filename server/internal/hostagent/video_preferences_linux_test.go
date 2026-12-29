@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/capture"
 )
 
 func TestVideoPreferencesRecheckDisplayAfterRefreshQuery(t *testing.T) {
@@ -25,7 +27,7 @@ printf 'DP-1 connected primary\n  1920x1080 %s*\n' "$hz"
 		t.Fatal(err)
 	}
 	proceed := filepath.Join(dir, "proceed")
-	ps := &peerSession{rootCtx: t.Context(), capDone: make(chan struct{}), targetFPS: 60, applied: captureState{FPS: 60}}
+	ps := &peerSession{rootCtx: t.Context(), capDone: make(chan struct{}), targetFPS: 60, applied: capture.State{FPS: 60}}
 	done := make(chan struct{})
 	var restart bool
 	go func() {

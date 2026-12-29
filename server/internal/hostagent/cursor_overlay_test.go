@@ -7,10 +7,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/capture"
 )
 
 func TestCursorOverlayPreferences(t *testing.T) {
-	ps := &peerSession{applied: captureState{Pipeline: "Wayland"}}
+	ps := &peerSession{applied: capture.State{Pipeline: "Wayland"}}
 	flag := true
 	if _, overlay := ps.cursorPreferences(&flag, &flag); overlay {
 		t.Fatal("overlay accepted outside Wayland")
@@ -39,7 +41,7 @@ func TestCursorOverlayPreferences(t *testing.T) {
 	if !ps.applied.CursorUnavailable || ps.applied.CursorOverlay {
 		t.Fatal("claimed failed cursor observer")
 	}
-	ps.applied.cursorIncluded = true
+	ps.applied.CursorIncluded = true
 	ps.confirmCursor(&ps.applied, true)
 	if ps.applied.CursorUnavailable || ps.applied.CursorOverlay {
 		t.Fatal("duplicated an embedded cursor")
@@ -48,7 +50,7 @@ func TestCursorOverlayPreferences(t *testing.T) {
 
 func TestCursorOverlayPositionBounded(t *testing.T) {
 	portal := &portalInput{}
-	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 1), applied: captureState{CursorOverlay: true}}
+	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 1), applied: capture.State{CursorOverlay: true}}
 	ps.portal.Store(portal)
 	pos := overlayPositionSync{source: portal}
 	sample := cursorObservation{CursorSample: CursorSample{CursorShowing: true, X: 50, Y: 99}, bounds: image.Rect(0, 0, 101, 100)}
@@ -99,7 +101,7 @@ func TestCursorOverlayPositionBounded(t *testing.T) {
 func TestCursorOverlayObserverFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var failed atomic.Bool
-	ps := &peerSession{rootCtx: ctx, relayCtrlCh: make(chan []byte, 16), applied: captureState{Pipeline: "Wayland"}}
+	ps := &peerSession{rootCtx: ctx, relayCtrlCh: make(chan []byte, 16), applied: capture.State{Pipeline: "Wayland"}}
 	ps.portal.Store(&portalInput{cursor: func() cursorObservation {
 		return cursorObservation{CursorSample: CursorSample{CursorShowing: true, X: 1, Y: 1}, bounds: image.Rect(0, 0, 5, 5), cursorLost: failed.Load()}
 	}})
@@ -146,7 +148,7 @@ func TestCursorOverlayObserverFailure(t *testing.T) {
 }
 
 func TestCursorOverlayDefersConfirmationUntilPositionSendFinishes(t *testing.T) {
-	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4), applied: captureState{Pipeline: "Wayland", CursorOverlay: true}}
+	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4), applied: capture.State{Pipeline: "Wayland", CursorOverlay: true}}
 	ps.portal.Store(&portalInput{cursor: func() cursorObservation { return cursorObservation{} }})
 	a := new(Agent)
 	ps.cursorPositionSend.Lock()
@@ -173,7 +175,7 @@ func TestCursorOverlayDefersConfirmationUntilPositionSendFinishes(t *testing.T) 
 	if ps.cursorAckPending.Load() || len(ps.relayCtrlCh) != 1 {
 		t.Fatal("latest capture state wasn't retried after sending the position")
 	}
-	var ack captureState
+	var ack capture.State
 	if raw := <-ps.relayCtrlCh; json.Unmarshal(raw[1:], &ack) != nil || ack.Type != "stream.state" || ack.CursorOverlay {
 		t.Fatalf("unexpected cancellation confirmation: %s", raw)
 	}
@@ -181,7 +183,7 @@ func TestCursorOverlayDefersConfirmationUntilPositionSendFinishes(t *testing.T) 
 
 func TestCursorOverlayDoesNotHoldCaptureLockDuringPositionSend(t *testing.T) {
 	portal := &portalInput{}
-	ps := &peerSession{rootCtx: t.Context(), applied: captureState{CursorOverlay: true}}
+	ps := &peerSession{rootCtx: t.Context(), applied: capture.State{CursorOverlay: true}}
 	ps.portal.Store(portal)
 	position := overlayPositionSync{source: portal}
 	sample := cursorObservation{
@@ -258,7 +260,7 @@ func TestWaylandCursorHiddenMotion(t *testing.T) {
 }
 
 func TestCursorOverlayControlHotSwitch(t *testing.T) {
-	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 2), applied: captureState{Pipeline: "Wayland"}}
+	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 2), applied: capture.State{Pipeline: "Wayland"}}
 	ps.portal.Store(&portalInput{cursor: func() cursorObservation { return cursorObservation{} }})
 	a := new(Agent)
 	for _, enabled := range []bool{true, false, true} {

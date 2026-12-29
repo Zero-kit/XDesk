@@ -1,4 +1,4 @@
-package viewer
+package desktop
 
 import (
 	"encoding/json"
@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-type viewerWindowState struct {
+type WindowState struct {
 	X         int  `json:"x"`
 	Y         int  `json:"y"`
 	Width     int  `json:"width"`
@@ -15,7 +15,7 @@ type viewerWindowState struct {
 	Maximized bool `json:"maximized"`
 }
 
-func viewerWindowStatePath() string {
+func windowStatePath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil || dir == "" {
 		home, herr := os.UserHomeDir()
@@ -27,30 +27,30 @@ func viewerWindowStatePath() string {
 	return filepath.Join(dir, "XDesk", "viewer-window.json")
 }
 
-func loadViewerWindowState() (viewerWindowState, bool) {
-	p := viewerWindowStatePath()
+func LoadWindow() (WindowState, bool) {
+	p := windowStatePath()
 	if p == "" {
-		return viewerWindowState{}, false
+		return WindowState{}, false
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return viewerWindowState{}, false
+		return WindowState{}, false
 	}
-	var st viewerWindowState
+	var st WindowState
 	if json.Unmarshal(raw, &st) != nil {
-		return viewerWindowState{}, false
+		return WindowState{}, false
 	}
 	if st.Width < 760 || st.Height < 460 || st.Width > 16000 || st.Height > 16000 {
-		return viewerWindowState{}, false
+		return WindowState{}, false
 	}
 	return st, true
 }
 
-func saveViewerWindowState(st viewerWindowState) {
+func SaveWindow(st WindowState) {
 	if st.Width < 760 || st.Height < 460 || st.Width > 16000 || st.Height > 16000 {
 		return
 	}
-	p := viewerWindowStatePath()
+	p := windowStatePath()
 	if p == "" {
 		return
 	}

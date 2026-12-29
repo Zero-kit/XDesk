@@ -1,4 +1,4 @@
-package viewer
+package desktop
 
 import (
 	"context"
@@ -34,13 +34,13 @@ func TestWatchViewerTheme(t *testing.T) {
 	t.Setenv("XDESK_TAURI_IPC_TOKEN", "fixture")
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	changed := make(chan viewerTheme, 4)
+	changed := make(chan Theme, 4)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		watchViewerTheme(ctx, themeLight, func(theme viewerTheme) { changed <- theme })
+		WatchTheme(ctx, ThemeLight, func(theme Theme) { changed <- theme })
 	}()
-	for _, want := range []viewerTheme{themeDark, themeSystem} {
+	for _, want := range []Theme{ThemeDark, ThemeSystem} {
 		select {
 		case got := <-changed:
 			if got != want {

@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/desktop"
 )
 
 var (
@@ -439,7 +440,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	if s.audio.On() {
 		audio = 1
 	}
-	if st, ok := loadViewerWindowState(); ok {
+	if st, ok := desktop.LoadWindow(); ok {
 		hasPos := C.int(0)
 		if st.HasPos {
 			hasPos = 1
@@ -450,10 +451,10 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 		}
 		C.xdesk_viewer_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
 	}
-	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	initialTheme, _ := desktop.ParseTheme(os.Getenv("XDESK_THEME"))
 	themeContext, stopTheme := context.WithCancel(context.Background())
 	defer stopTheme()
-	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
+	go desktop.WatchTheme(themeContext, initialTheme, func(theme desktop.Theme) {
 		C.xdesk_viewer_refresh_theme(C.int(theme))
 	})
 	defer context.AfterFunc(ctx, func() { C.xdesk_viewer_close() })()
@@ -462,7 +463,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 
 //export xdeskViewerSaveWindowState
 func xdeskViewerSaveWindowState(x, y, w, h, maximized C.int) {
-	saveViewerWindowState(viewerWindowState{
+	desktop.SaveWindow(desktop.WindowState{
 		X:         int(x),
 		Y:         int(y),
 		Width:     int(w),

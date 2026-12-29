@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+
+	"xdesk/server/internal/viewer/desktop"
 )
 
 var linuxMenuTheme, linuxMaxHz atomic.Int32
@@ -24,8 +26,8 @@ type linuxStreamInfo struct {
 }
 
 func linuxDarkMenu() int {
-	theme := viewerTheme(linuxMenuTheme.Load())
-	if theme == themeDark || (theme == themeSystem && strings.Contains(strings.ToLower(os.Getenv("GTK_THEME")), "dark")) {
+	theme := desktop.Theme(linuxMenuTheme.Load())
+	if theme == desktop.ThemeDark || (theme == desktop.ThemeSystem && strings.Contains(strings.ToLower(os.Getenv("GTK_THEME")), "dark")) {
 		return 1
 	}
 	return 0

@@ -19,6 +19,7 @@ import (
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/audio"
+	"xdesk/server/internal/viewer/desktop"
 	"xdesk/server/internal/viewer/recovery"
 	"xdesk/server/internal/viewer/relayqueue"
 
@@ -131,7 +132,7 @@ type Session struct {
 	privacyPending       atomic.Pointer[privacyRequest]
 	status               statusPublisher
 	decoderRefresh       decoderRefresh
-	preferenceWrites     nativePreferenceWrites
+	preferenceWrites     desktop.Preferences
 	initialRelayTried    atomic.Bool
 	promotedDirect       atomic.Bool
 
@@ -626,7 +627,7 @@ func (s *Session) Close() {
 	s.modeMu.Lock()
 	s.connected.Store(false)
 	s.modeMu.Unlock()
-	s.preferenceWrites.drain()
+	s.preferenceWrites.Drain()
 }
 
 func (s *Session) fetchICEServers() []webrtc.ICEServer {

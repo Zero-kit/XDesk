@@ -2,6 +2,8 @@
 
 package viewer
 
+import "xdesk/server/internal/viewer/desktop"
+
 import "testing"
 
 func TestWinLocalShortcuts(t *testing.T) {
@@ -28,7 +30,7 @@ func TestWinLocalShortcuts(t *testing.T) {
 }
 
 func TestWinFullscreenHUDUsesDarkPalette(t *testing.T) {
-	prev := winViewerTheme.Swap(int32(themeLight))
+	prev := winViewerTheme.Swap(int32(desktop.ThemeLight))
 	defer winViewerTheme.Store(prev)
 	previousUI := winUI
 	defer func() { winUI = previousUI }()

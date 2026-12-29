@@ -1,38 +1,37 @@
-package viewer
+package desktop
 
 import (
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
 
-type viewerTheme int32
+type Theme int32
 
 const (
-	themeSystem viewerTheme = iota
-	themeLight
-	themeDark
+	ThemeSystem Theme = iota
+	ThemeLight
+	ThemeDark
 )
 
-func parseViewerTheme(value string) (viewerTheme, bool) {
+func ParseTheme(value string) (Theme, bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "system":
-		return themeSystem, true
+		return ThemeSystem, true
 	case "light":
-		return themeLight, true
+		return ThemeLight, true
 	case "dark":
-		return themeDark, true
+		return ThemeDark, true
 	default:
-		return themeSystem, false
+		return ThemeSystem, false
 	}
 }
 
-func watchViewerTheme(ctx context.Context, initial viewerTheme, apply func(viewerTheme)) {
-	if os.Getenv("XDESK_TAURI_IPC") == "" || os.Getenv("XDESK_TAURI_IPC_TOKEN") == "" {
+func WatchTheme(ctx context.Context, initial Theme, apply func(Theme)) {
+	if !Available() {
 		return
 	}
 	ticker := time.NewTicker(time.Second)
@@ -40,11 +39,11 @@ func watchViewerTheme(ctx context.Context, initial viewerTheme, apply func(viewe
 
 	last := initial
 	for {
-		resp, err := desktopRequest(ctx, "/viewer-theme", nil)
+		resp, err := request(ctx, "/viewer-theme", nil)
 		if err == nil {
 			var value string
 			if resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 64)).Decode(&value) == nil {
-				if theme, ok := parseViewerTheme(value); ok && theme != last {
+				if theme, ok := ParseTheme(value); ok && theme != last {
 					last = theme
 					apply(theme)
 				}

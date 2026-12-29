@@ -1,12 +1,8 @@
 package viewer
 
 import (
-	"context"
 	"fmt"
-	"maps"
 	"net"
-	"os"
-	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -41,73 +37,16 @@ func (s *Session) changeNativeStreamPrefs(quality string, fpsCap int) {
 	s.saveNativePreferences(patch)
 }
 
-// A native menu action must never wait for the desktop IPC server. Use one
-// writer only while changes are queued, merging rapid edits in input order.
-type nativePreferenceWrites struct {
-	mu      sync.Mutex
-	pending map[string]any
-	done    chan struct{}
-}
-
 func (s *Session) saveNativePreferences(patch map[string]any) {
-	if len(patch) == 0 || os.Getenv("XDESK_TAURI_IPC") == "" || os.Getenv("XDESK_TAURI_IPC_TOKEN") == "" {
-		return
-	}
-	w := &s.preferenceWrites
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.pending == nil {
-		w.pending = maps.Clone(patch)
-	} else {
-		maps.Copy(w.pending, patch)
-	}
-	if w.done == nil {
-		w.done = make(chan struct{})
-		go s.writeNativePreferences()
-	}
+	s.preferenceWrites.Save(s.cfg.DeviceID, patch, s.nativePreferenceFailure)
 }
 
-func (s *Session) writeNativePreferences() {
-	w := &s.preferenceWrites
-	for {
-		w.mu.Lock()
-		patch := w.pending
-		if patch == nil {
-			close(w.done)
-			w.done = nil
-			w.mu.Unlock()
-			return
-		}
-		w.pending = nil
-		w.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		response, err := desktopRequest(ctx, "/viewer-preferences", map[string]any{
-			"id": s.cfg.DeviceID, "scope": os.Getenv("XDESK_VIEWER_ACCOUNT_SCOPE"), "stream": patch,
-		})
-		if err == nil {
-			_ = response.Body.Close()
-		}
-		cancel()
-		if err != nil || response.StatusCode != 200 {
-			s.lifecycleMu.Lock()
-			sessionCtx := s.ctx
-			s.lifecycleMu.Unlock()
-			if sessionCtx != nil && sessionCtx.Err() == nil {
-				s.notifyTransientStatus(Localized("本次设置已应用，未保存到设备", "Settings applied for this session only"), 3*time.Second)
-			}
-		}
-	}
-}
-
-func (w *nativePreferenceWrites) drain() {
-	w.mu.Lock()
-	done := w.done
-	w.mu.Unlock()
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(600 * time.Millisecond):
-		}
+func (s *Session) nativePreferenceFailure() {
+	s.lifecycleMu.Lock()
+	sessionCtx := s.ctx
+	s.lifecycleMu.Unlock()
+	if sessionCtx != nil && sessionCtx.Err() == nil {
+		s.notifyTransientStatus(Localized("本次设置已应用，未保存到设备", "Settings applied for this session only"), 3*time.Second)
 	}
 }
 

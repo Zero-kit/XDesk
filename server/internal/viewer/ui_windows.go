@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"xdesk/server/internal/viewer/desktop"
 	"xdesk/server/internal/viewer/inputqueue"
 )
 
@@ -499,7 +500,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	winUI.mu.Lock()
 	winUI.mouseMode = s.cfg.SmartMouseMode
 	winUI.mu.Unlock()
-	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	initialTheme, _ := desktop.ParseTheme(os.Getenv("XDESK_THEME"))
 	winViewerTheme.Store(int32(initialTheme))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -571,7 +572,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	posX := (int32(sw) - winW) / 2
 	posY := (int32(sh) - winH) / 2
 	startMax := false
-	if st, ok := loadViewerWindowState(); ok {
+	if st, ok := desktop.LoadWindow(); ok {
 		winW = int32(st.Width)
 		winH = int32(st.Height)
 		startMax = st.Maximized
@@ -685,7 +686,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 
 	themeContext, stopTheme := context.WithCancel(context.Background())
 	defer stopTheme()
-	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
+	go desktop.WatchTheme(themeContext, initialTheme, func(theme desktop.Theme) {
 		winViewerTheme.Store(int32(theme))
 		procPostMessageW.Call(hwnd, wmAppThemeChanged, 0, 0)
 	})
@@ -830,9 +831,9 @@ func saveWinViewerGeometry(hwnd uintptr) {
 	}
 	maxed := isWinMaximized(hwnd)
 	if maxed {
-		if prev, ok := loadViewerWindowState(); ok {
+		if prev, ok := desktop.LoadWindow(); ok {
 			prev.Maximized = true
-			saveViewerWindowState(prev)
+			desktop.SaveWindow(prev)
 			return
 		}
 	}
@@ -841,7 +842,7 @@ func saveWinViewerGeometry(hwnd uintptr) {
 	w := int(rc.Right - rc.Left)
 	h := int(rc.Bottom - rc.Top)
 	if w >= 760 && h >= 460 {
-		saveViewerWindowState(viewerWindowState{
+		desktop.SaveWindow(desktop.WindowState{
 			X:         int(rc.Left),
 			Y:         int(rc.Top),
 			Width:     w,

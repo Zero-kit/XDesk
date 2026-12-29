@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"xdesk/server/internal/viewer/desktop"
 )
 
 var macViewTabs = struct {
@@ -93,7 +95,7 @@ func (s *Session) detachMacDisplay(id uint32) {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			if desktopWindowRequest("/display-window-open", payload) == 404 {
+			if desktop.WindowRequest("/display-window-open", payload) == 404 {
 				setMacDisplayViewing(s, id, false, true)
 				return
 			}

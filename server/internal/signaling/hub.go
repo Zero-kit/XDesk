@@ -316,12 +316,6 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authMgr.VerifyRequestToken(r)
-	if err != nil {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-		return
-	}
-
 	query := r.URL.Query()
 	role := query.Get("role")
 	if len(query["role"]) != 1 || (role != "host" && role != "controller") {
@@ -329,12 +323,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceID := query.Get("device_id")
-	if claims.HostDeviceID != "" && (role != "host" || len(query["device_id"]) != 1 || deviceID != claims.HostDeviceID) {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+	if role == "host" && (len(query["device_id"]) != 1 || deviceID == "") {
+		http.Error(w, `{"error":"device_id required for host"}`, http.StatusBadRequest)
 		return
 	}
-	if role == "host" && deviceID == "" {
-		http.Error(w, `{"error":"device_id required for host"}`, http.StatusBadRequest)
+	claims, err := h.authMgr.VerifyRequestToken(r, role)
+	if err != nil || (role == "host" && deviceID != claims.HostDeviceID) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
 	mobileHost := false
@@ -409,7 +404,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	h.registerPeer(p)
 	defer h.unregisterPeer(p)
 	// Close the race between checking the credential and publishing this peer.
-	if claims.HostDeviceID != "" && !h.store.HostGrantActive(claims.UserID, deviceID, claims.SessionID) {
+	if role == "host" && !h.store.HostGrantActive(claims.UserID, deviceID, claims.SessionID) {
 		_ = conn.Close()
 		return
 	}
@@ -569,33 +564,23 @@ func (h *Hub) readLoop(p *peer) {
 			}
 		case "device.heartbeat":
 			if p.role == "host" {
-				if strings.HasPrefix(p.sessionID, auth.HostGrantPrefix) {
-					msg.AllowRemote = nil // a host grant cannot change its own policy
-				}
+				// Only the account owner can change remote-control permission.
 				lanIP := strings.TrimSpace(msg.LANIP)
 				if net.ParseIP(lanIP) == nil {
 					lanIP = ""
 				}
-				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, msg.AllowRemote)
+				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, nil)
 				h.mu.Lock()
 				if room := h.rooms[p.userID]; room != nil && room.hosts[p.deviceID] == p {
 					h.metrics[p.userID+":"+p.deviceID] = HostMetrics{sampledAt: time.Now(), CPUPercent: validPercent(msg.CPUPercent), MemPercent: validPercent(msg.MemPercent)}
 				}
 				h.mu.Unlock()
 
-				allowSig := ""
-				if msg.AllowRemote != nil {
-					if *msg.AllowRemote {
-						allowSig = "1"
-					} else {
-						allowSig = "0"
-					}
-				}
 				codecSig := ""
 				if msg.Codecs != nil {
 					codecSig = *msg.Codecs
 				}
-				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, codecSig, lanIP, msg.Version, allowSig, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
+				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, codecSig, lanIP, msg.Version, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
 				if hbSig != p.lastHBSig {
 					p.lastHBSig = hbSig
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)

@@ -45,10 +45,16 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 		}
 	}
 
-	connect := func(endpoint string) *websocket.Conn {
+	connect := func(endpoint, hostToken string) *websocket.Conn {
 		t.Helper()
-		ticket := call("POST", "/api/auth/ws-ticket", token, nil, http.StatusOK)["ticket"].(string)
-		conn, _, err := websocket.DefaultDialer.Dial(endpoint+"&ticket="+ticket, nil)
+		header := http.Header{}
+		if hostToken == "" {
+			ticket := call("POST", "/api/auth/ws-ticket", token, nil, http.StatusOK)["ticket"].(string)
+			endpoint += "&ticket=" + ticket
+		} else {
+			header.Set("Authorization", "Bearer "+hostToken)
+		}
+		conn, _, err := websocket.DefaultDialer.Dial(endpoint, header)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,8 +84,8 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 	}
 
 	assertPresence(false, false)
-	observer := connect(stream.ControllerSignalURL(server.URL))
-	first := connect(controllerURL)
+	observer := connect(stream.ControllerSignalURL(server.URL), "")
+	first := connect(controllerURL, "")
 	assertPresence(false, true)
 	var message signaling.Message
 	if err := observer.ReadJSON(&message); err != nil || message.Type != "device.status" || message.DeviceID != "phone" {
@@ -89,12 +95,12 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 	device["allow_remote_control"] = true
 	call("POST", "/api/devices/register", token, device, http.StatusOK)
 	assertPresence(false, true)
-	host := connect(stream.HostSignalURL(server.URL, "phone"))
+	host := connect(stream.HostSignalURL(server.URL, "phone"), fixtureHostCredential(t, server.URL, token, "phone"))
 	assertPresence(true, true)
 	_ = host.Close()
 	assertPresence(false, true)
 
-	second := connect(controllerURL)
+	second := connect(controllerURL, "")
 	_ = first.Close()
 	assertPresence(false, true)
 	_ = second.Close()

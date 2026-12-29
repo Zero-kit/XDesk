@@ -96,7 +96,7 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。后续�
 | WS 退避探测 | `server/internal/viewer/native_handover.go` | `probeNativeDirect()` 在保留中转的同时建立候选连接，失败后从 8 秒开始指数退避，最长 128 秒 |
 | 硬件编码共享池 | `server/internal/hostagent/capture_pool.go` | 已有 `gpuPool` / `gpuGroup` / `gpuSubscriber` 跨会话共享输出基础 |
 | WS 心跳保活 | `server/internal/relay/ws_relay.go` | 已有心跳机制，可直接支撑空连接热备 |
-| TURN 临时凭证 | `server/internal/relay/turn.go` | 内置凭证绑定登录会话，有效期取 12 小时和登录凭据剩余寿命中的较短值。会话吊销后，已签发凭证的分配和续期请求会被拒绝 |
+| TURN 临时凭证 | `server/internal/relay/turn.go` | 内置凭证分别绑定控制端的登录会话或被控端的设备授权，有效期最长 12 小时。登录会话过期或设备授权撤销后，已签发凭证的分配和续期请求会被拒绝 |
 | 桌面 WS Relay 授权 | `server/internal/signaling/desktop_relay.go`、`server/internal/relay/ws_relay.go` | 会话归属和路由在同一临界区登记。关闭被控权限、替换被控端信令连接或结束会话时关闭对应中继 |
 
 ### 1.2 当前探测边界

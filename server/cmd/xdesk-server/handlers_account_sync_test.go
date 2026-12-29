@@ -33,14 +33,16 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 	const device = "/api/account/device-preferences/host-a"
 	request("GET", snapshot, "", nil, http.StatusUnauthorized)
 	request("POST", "/api/devices/register", a, map[string]any{"id": "host-a", "name": "Host A"}, 200)
+	request("POST", "/api/devices/host-a/host-credential", b, nil, http.StatusForbidden)
+	hostToken := fixtureHostCredential(t, ts.URL, a, "host-a")
 	hostURL := stream.HostSignalURL(ts.URL, "host-a")
 	if conn, response, err := websocket.DefaultDialer.Dial(hostURL, http.Header{"Authorization": {"Bearer " + b}}); err == nil {
 		_ = conn.Close()
 		t.Fatal("another account opened the device's host socket")
-	} else if response == nil || response.StatusCode != http.StatusNotFound {
-		t.Fatalf("unexpected response for an unknown device: %v %v", response, err)
+	} else if response == nil || response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unexpected response for an account credential: %v %v", response, err)
 	}
-	hostSocket, _, err := websocket.DefaultDialer.Dial(hostURL, http.Header{"Authorization": {"Bearer " + a}})
+	hostSocket, _, err := websocket.DefaultDialer.Dial(hostURL, http.Header{"Authorization": {"Bearer " + hostToken}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -354,16 +354,16 @@ func (r *WSRelay) DisconnectUser(userID, keepSessionID string) {
 }
 
 func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
-	claims, err := r.authMgr.VerifyRequestToken(req)
-	if err != nil {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+	query := req.URL.Query()
+	sessionID := strings.TrimSpace(query.Get("session_id"))
+	role := query.Get("role")
+	if sessionID == "" || len(query["role"]) != 1 || (role != "host" && role != "controller") {
+		http.Error(w, `{"error":"invalid_session_or_role"}`, http.StatusBadRequest)
 		return
 	}
-
-	sessionID := strings.TrimSpace(req.URL.Query().Get("session_id"))
-	role := strings.TrimSpace(req.URL.Query().Get("role"))
-	if sessionID == "" || (role != "host" && role != "controller") {
-		http.Error(w, `{"error":"invalid_session_or_role"}`, http.StatusBadRequest)
+	claims, err := r.authMgr.VerifyRequestToken(req, role)
+	if err != nil {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
 

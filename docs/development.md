@@ -27,6 +27,8 @@ Windows MSI 的 `ProductVersion` 为 `主版本.次版本.Android 构建号`，�
 
 分别在 `web` 和 `client` 目录运行 `npm ci`，再从 `client` 运行 `npx --no-install tauri build`。Tauri 调用 [build-desktop.mjs](../scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。桌面构建复用同一提交的 Web 产物。
 
+[FFmpeg 上游留存策略](https://github.com/FFmpeg-Builds/FFmpeg-Builds#release-retention-policy)只保留最近 14 个日构建，每个月最后一次构建保留两年。[当前固定版本](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)列出了所需的 Windows x64 LGPL 静态包。需要长期复现旧版本时，提前将原始 ZIP 归档到受控镜像。
+
 Windows CI 在 [config/windows-ffmpeg.json](../config/windows-ffmpeg.json) 固定 LGPL 归档的标签、文件名和 SHA-256。默认从 `https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download` 下载。在 GitHub Actions 仓库变量中设置 `XDESK_WINDOWS_FFMPEG_MIRROR` 可优先访问自托管镜像。填写不含凭据、查询或片段的 HTTPS 目录前缀，例如 `https://mirror.example.org/ffmpeg`，按 `<前缀>/<tag>/<asset>` 存放与上游完全相同的 ZIP 文件。发布前可使用相同的环境变量运行 [下载脚本](../scripts/fetch-windows-ffmpeg.py)。
 
 ```powershell

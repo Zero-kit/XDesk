@@ -38,13 +38,24 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	_ = st.CreateSession(store.Session{ID: "ses_a", UserID: "usr_a", TokenHash: auth.HashToken(tokA), CreatedAt: now, LastSeenAt: now})
 	_ = st.CreateSession(store.Session{ID: "ses_b", UserID: "usr_b", TokenHash: auth.HashToken(tokB), CreatedAt: now, LastSeenAt: now})
 
+	if _, err := st.UpsertDevice(store.Device{ID: "dev_a", UserID: "usr_a", Name: "Host", AllowRemoteControl: true}); err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := mgr.HostCredential("usr_a", "dev_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := mgr.VerifyHostCredential(hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wsRelay := NewWSRelay(mgr)
 	roomA, roomB := make(chan struct{}), make(chan struct{})
 	wsRelay.AuthorizeDesktop = func(user, authSession, relaySession, role string) <-chan struct{} {
 		if relaySession != "rel_1" {
 			return nil
 		}
-		if user == "usr_a" && authSession == "ses_a" {
+		if user == "usr_a" && ((role == "controller" && authSession == "ses_a") || (role == "host" && authSession == grant.SessionID)) {
 			return roomA
 		}
 		if user == "usr_b" && authSession == "ses_b" && role == "controller" {
@@ -61,7 +72,7 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	hdrA := http.Header{"Authorization": {"Bearer " + tokA}}
 	hdrB := http.Header{"Authorization": {"Bearer " + tokB}}
 
-	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=host", hdrA)
+	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=host", http.Header{"Authorization": {"Bearer " + hostKey}})
 	if err != nil {
 		t.Fatalf("host dial: %v", err)
 	}

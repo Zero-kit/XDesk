@@ -174,23 +174,26 @@ func (m *Manager) ConsumeWSTicket(ticket string) (Claims, error) {
 	return entry.claims, nil
 }
 
-// VerifyRequestToken authenticates a WebSocket upgrade request using either a
-// single-use ?ticket= parameter (browsers) or an Authorization: Bearer JWT header (Go clients).
-func (m *Manager) VerifyRequestToken(r *http.Request) (Claims, error) {
-	if ticket := r.URL.Query().Get("ticket"); ticket != "" {
-		return m.ConsumeWSTicket(ticket)
-	}
+// VerifyRequestToken binds each WebSocket role to its own credential type.
+// Only controllers can use a login JWT or a single-use browser ticket.
+func (m *Manager) VerifyRequestToken(r *http.Request, role string) (Claims, error) {
+	query := r.URL.Query()
 	token := ExtractBearer(r)
-	if token == "" {
-		return Claims{}, errors.New("unauthorized")
-	}
-	if IsHostCredential(token) {
-		if roles := r.URL.Query()["role"]; len(roles) != 1 || roles[0] != "host" {
-			return Claims{}, errors.New("host role required")
+	switch role {
+	case "host":
+		if query.Has("ticket") {
+			return Claims{}, errors.New("host credential required")
 		}
 		return m.VerifyHostCredential(token)
+	case "controller":
+		if ticket := query.Get("ticket"); ticket != "" {
+			return m.ConsumeWSTicket(ticket)
+		}
+		if token != "" && !IsHostCredential(token) {
+			return m.VerifyToken(token)
+		}
 	}
-	return m.VerifyToken(token)
+	return Claims{}, errors.New("unauthorized")
 }
 
 func (m *Manager) SignToken(c Claims) (string, error) {

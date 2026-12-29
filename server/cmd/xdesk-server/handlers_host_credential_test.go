@@ -8,9 +8,19 @@ import (
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
+	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/stream"
 )
+
+func fixtureHostCredential(t *testing.T, server, owner, device string) string {
+	t.Helper()
+	token, err := hostcredential.Exchange(t.Context(), server, device, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
 
 func TestIndependentHostCredential(t *testing.T) {
 	s, ts := setupTestServer(t)
@@ -62,21 +72,35 @@ func TestIndependentHostCredential(t *testing.T) {
 	request(200, "GET", "ice", device, nil)
 	user = request(200, "POST", "auth/login", "", login)["token"].(string)
 
-	dial := func(endpoint string, want int) *websocket.Conn {
+	dial := func(endpoint, credential string, want int) *websocket.Conn {
 		t.Helper()
-		conn, res, err := websocket.DefaultDialer.Dial(endpoint, http.Header{"Authorization": {"Bearer " + device}})
+		headers := http.Header{}
+		if credential != "" {
+			headers.Set("Authorization", "Bearer "+credential)
+		}
+		conn, res, err := websocket.DefaultDialer.Dial(endpoint, headers)
 		if res == nil || res.StatusCode != want {
-			t.Fatalf("dial %s: %v %v", endpoint, res, err)
+			t.Fatalf("dial: expected status %d, got %v %v", want, res, err)
 		}
 		if conn != nil {
 			t.Cleanup(func() { conn.Close() })
 		}
 		return conn
 	}
-	dial(stream.ControllerSignalURL(ts.URL), 401)
-	dial(stream.HostSignalURL(ts.URL, "b"), 401)
-	dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/relay?role=controller&session_id=test", 401)
-	host := dial(stream.HostSignalURL(ts.URL, "a"), 101)
+	for _, endpoint := range []string{
+		stream.HostSignalURL(ts.URL, "a"),
+		stream.RelayURL(ts.URL, "test", "host"),
+		stream.RelayURL(ts.URL, "hl_pf_test", "host"),
+	} {
+		dial(endpoint, user, http.StatusUnauthorized)
+		ticket := request(200, "POST", "auth/ws-ticket", user, nil)["ticket"].(string)
+		dial(endpoint+"&ticket="+ticket, "", http.StatusUnauthorized)
+		dial(endpoint+"&role=controller", device, http.StatusBadRequest)
+	}
+	dial(stream.ControllerSignalURL(ts.URL), device, 401)
+	dial(stream.HostSignalURL(ts.URL, "b"), device, 401)
+	dial(stream.RelayURL(ts.URL, "test", "controller"), device, 401)
+	host := dial(stream.HostSignalURL(ts.URL, "a"), device, 101)
 	host.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var msg signaling.Message
 	if err := host.ReadJSON(&msg); err != nil || msg.Type != "ws.ready" {

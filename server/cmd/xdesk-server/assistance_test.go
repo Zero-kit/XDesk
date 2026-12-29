@@ -85,7 +85,7 @@ func TestAssistanceCrossAccountSingleUse(t *testing.T) {
 	if c != nil {
 		_ = c.Close()
 	}
-	if err == nil || res == nil || res.StatusCode != http.StatusForbidden {
+	if err == nil || res == nil || res.StatusCode != http.StatusUnauthorized {
 		t.Fatal("helper authorized as host")
 	}
 	ctrl := dial(stream.RelayURL(srv.URL, session, "controller"), helper)

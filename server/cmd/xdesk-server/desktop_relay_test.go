@@ -55,7 +55,7 @@ func TestDesktopRelayUsesLiveSignalingRoute(t *testing.T) {
 func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *websocket.Dialer) {
 	t.Helper()
 	r := startDesktopRelay(t, hostURL, controllerURL, dialer)
-	status, _ := doJSON(t, "PATCH", hostURL+"/api/devices/relay-fixture-host", r.hostToken, map[string]bool{"allow_remote_control": false})
+	status, _ := doJSON(t, "PATCH", hostURL+"/api/devices/relay-fixture-host", r.controllerToken, map[string]bool{"allow_remote_control": false})
 	if status != http.StatusOK {
 		t.Fatalf("disable remote control: %d", status)
 	}
@@ -65,7 +65,7 @@ func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *w
 type desktopRelayFixture struct {
 	hostSignal, controllerSignal *websocket.Conn
 	host, controller             *relaywire.Conn
-	hostToken, controllerToken   string
+	controllerToken              string
 	user, parent                 string
 }
 
@@ -83,9 +83,12 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 	credentials["setup_token"] = testSetupToken
 	account := request("POST", "/api/auth/register", "", credentials)
 	delete(credentials, "setup_token")
-	hostToken := account["token"].(string)
+	owner := account["token"].(string)
 	controllerToken := request("POST", "/api/auth/login", "", credentials)["token"].(string)
-	request("POST", "/api/devices/register", hostToken, map[string]string{"id": "relay-fixture-host", "name": "Relay fixture"})
+	request("POST", "/api/devices/register", owner, map[string]string{"id": "relay-fixture-host", "name": "Relay fixture"})
+	hostToken := fixtureHostCredential(t, hostURL, owner, "relay-fixture-host")
+	request("POST", "/api/devices/register", owner, map[string]string{"id": "unrelated-host"})
+	otherHost := fixtureHostCredential(t, hostURL, owner, "unrelated-host")
 	base := "ws" + strings.TrimPrefix(hostURL, "http")
 	dial := func(endpoint, token string) *websocket.Conn {
 		t.Helper()
@@ -134,7 +137,7 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 			break
 		}
 	}
-	requireForbidden(controllerToken)
+	requireForbidden(otherHost)
 	host := dial(route+"host", hostToken)
 	hostCh := make(chan *relaywire.Conn, 1)
 	go func() { c, _ := relaywire.Connect(t.Context(), host, "desktop-fixture", true, ""); hostCh <- c }()
@@ -163,7 +166,7 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 	}
 	return desktopRelayFixture{
 		hostSignal: hostSignal, controllerSignal: controllerSignal, host: sender, controller: receiver,
-		hostToken: hostToken, controllerToken: controllerToken, user: account["user"].(map[string]any)["id"].(string), parent: parent,
+		controllerToken: controllerToken, user: account["user"].(map[string]any)["id"].(string), parent: parent,
 	}
 }
 

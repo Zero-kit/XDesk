@@ -48,7 +48,8 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("register device: %d", code)
 			}
-			signaling, _, err := websocket.DefaultDialer.DialContext(ctx, stream.HostSignalURL(ts.URL, device), http.Header{"Authorization": {"Bearer " + token}})
+			hostToken := fixtureHostCredential(t, ts.URL, token, device)
+			signaling, _, err := websocket.DefaultDialer.DialContext(ctx, stream.HostSignalURL(ts.URL, device), http.Header{"Authorization": {"Bearer " + hostToken}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +67,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 				<-hostDone
 			}()
 			var incoming = make(chan portforward.Signal, 16)
-			hostControl := portforward.NewHostSignaling(host, ts.URL, token, func(msg portforward.Signal) {
+			hostControl := portforward.NewHostSignaling(host, ts.URL, hostToken, func(msg portforward.Signal) {
 				select {
 				case incoming <- msg:
 				case <-ctx.Done():

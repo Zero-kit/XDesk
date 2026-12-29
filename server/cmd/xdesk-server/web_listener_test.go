@@ -85,8 +85,12 @@ func TestWebListenerSamePort(t *testing.T) {
 		t.Fatal(code)
 	}
 	dial := websocket.Dialer{TLSClientConfig: cfg, HandshakeTimeout: 2 * time.Second}
-	for _, endpoint := range []string{stream.HostSignalURL(base, "loopback_host"), stream.ControllerSignalURL("https://" + addr)} {
-		c, _, err := dial.Dial(endpoint, http.Header{"Authorization": {"Bearer " + token}})
+	hostToken := fixtureHostCredential(t, base, token, "loopback_host")
+	for _, peer := range []struct{ endpoint, credential string }{
+		{stream.HostSignalURL(base, "loopback_host"), hostToken},
+		{stream.ControllerSignalURL("https://" + addr), token},
+	} {
+		c, _, err := dial.Dial(peer.endpoint, http.Header{"Authorization": {"Bearer " + peer.credential}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -152,7 +152,8 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 
 	// 4. Connect host & controller WebSockets and verify relay
 	wsHdr := http.Header{"Authorization": {"Bearer " + token}}
-	hostWS, _, err := websocket.DefaultDialer.Dial(stream.HostSignalURL(ts.URL, "dev_win4080"), wsHdr)
+	hostToken := fixtureHostCredential(t, ts.URL, token, "dev_win4080")
+	hostWS, _, err := websocket.DefaultDialer.Dial(stream.HostSignalURL(ts.URL, "dev_win4080"), http.Header{"Authorization": {"Bearer " + hostToken}})
 	if err != nil {
 		t.Fatalf("host ws dial: %v", err)
 	}
@@ -770,7 +771,7 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 	defer server.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
-	allocate := func() error {
+	allocate := func(username, password string) error {
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(),
 			&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
 		if err != nil {
@@ -794,15 +795,36 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 		}
 		return err
 	}
-	if err := allocate(); err != nil {
+	if err := allocate(username, password); err != nil {
 		t.Fatal(err)
 	}
+	code, _ = doJSON(t, "POST", api.URL+"/api/devices/register", token, map[string]string{"id": "turn-host"})
+	if code != http.StatusOK {
+		t.Fatalf("register TURN host: %d", code)
+	}
+	host := fixtureHostCredential(t, api.URL, token, "turn-host")
+	code, hostICE := doJSON(t, "GET", api.URL+"/api/ice", host, nil)
+	if code != http.StatusOK {
+		t.Fatalf("issue host TURN credentials: %d", code)
+	}
+	hostCreds := hostICE["ice_servers"].([]any)[1].(map[string]any)
+	hostUser, hostPassword := hostCreds["username"].(string), hostCreds["credential"].(string)
 	code, _ = doJSON(t, "DELETE", api.URL+"/api/auth/sessions/"+sessions["current_session_id"].(string), token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("revoke TURN fixture: %d", code)
 	}
-	if err := allocate(); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
+	if err := allocate(username, password); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
 		t.Fatalf("expected a TURN allocation rejection after revocation, got %v", err)
+	}
+	if err := allocate(hostUser, hostPassword); err != nil {
+		t.Fatalf("independent host TURN allocation: %v", err)
+	}
+	code, _ = doJSON(t, "DELETE", api.URL+"/api/devices/turn-host/host-credential", host, nil)
+	if code != http.StatusOK {
+		t.Fatalf("revoke TURN host: %d", code)
+	}
+	if err := allocate(hostUser, hostPassword); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
+		t.Fatalf("expected TURN rejection after host revocation, got %v", err)
 	}
 }
 

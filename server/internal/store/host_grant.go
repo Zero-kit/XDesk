@@ -24,6 +24,14 @@ func (s *Store) HostGrantActive(user, device, id string) bool {
 	return err == nil && active
 }
 
+// A TURN username carries a signed session ID, not the device credential.
+func (s *Store) HostGrantSessionActive(id string) bool {
+	var active bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM host_grants g
+		JOIN devices d ON d.id=g.device_id WHERE g.id=? AND d.allow_remote_control=1)`, id).Scan(&active)
+	return err == nil && active
+}
+
 // A host may refresh its own metadata. Never create a deleted device or
 // overwrite account-controlled permissions, including on a concurrent revoke.
 func (s *Store) ReportHostDevice(d Device, grant string) (Device, error) {

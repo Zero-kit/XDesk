@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+
+	"xdesk/server/internal/stream"
 )
 
 type ClientConn struct {
@@ -23,20 +25,43 @@ type ClientConn struct {
 	onCtrl          func([]byte)
 	onDisconnect    func(error)
 	latestStreamID  atomic.Uint64
+	minStreamID     atomic.Uint64
+	perFrameStream  bool
 	videoCallbackMu sync.Mutex
 
-	activeMu   sync.Mutex
-	activeRecv quic.ReceiveStream
+	activeMu      sync.Mutex
+	activeRecv    quic.ReceiveStream
+	activeStreams map[uint64]quic.ReceiveStream
+	reorder       frameReorderQueue
 
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closedOnce sync.Once
 }
 
+// ClientOptions configures negotiated transport options prior to starting the
+// video accept loop so no early frames race with mode initialization.
+type ClientOptions struct {
+	PerFrameStream bool
+}
+
 func DialHappyEyeballs(
 	ctx context.Context,
 	endpoints []string,
 	certSHA256, authToken string,
+	onVideo func(frame []byte, codec string, hdr10 bool),
+	onAudio func(uint16, []byte),
+	onCtrl func([]byte),
+	onDisconnect func(error),
+) (*ClientConn, error) {
+	return DialHappyEyeballsWithOptions(ctx, endpoints, certSHA256, authToken, ClientOptions{}, onVideo, onAudio, onCtrl, onDisconnect)
+}
+
+func DialHappyEyeballsWithOptions(
+	ctx context.Context,
+	endpoints []string,
+	certSHA256, authToken string,
+	opts ClientOptions,
 	onVideo func(frame []byte, codec string, hdr10 bool),
 	onAudio func(uint16, []byte),
 	onCtrl func([]byte),
@@ -57,6 +82,7 @@ func DialHappyEyeballs(
 		ctx:          cCtx,
 		cancel:       cCancel,
 	}
+	cc.perFrameStream = opts.PerFrameStream
 	go cc.ctrlReadLoop()
 	go cc.acceptVideoLoop()
 	if onAudio != nil {
@@ -260,6 +286,39 @@ func (cc *ClientConn) acceptVideoLoop() {
 
 func (cc *ClientConn) activateVideoStream(stream quic.ReceiveStream) bool {
 	id := uint64(stream.StreamID())
+	if cc.perFrameStream {
+		cc.activeMu.Lock()
+		if cc.ctx.Err() != nil {
+			cc.activeMu.Unlock()
+			stream.CancelRead(0)
+			return false
+		}
+		latest := cc.latestStreamID.Load()
+		if latest > id+perFrameStreamWindow || id < cc.minStreamID.Load() {
+			cc.activeMu.Unlock()
+			stream.CancelRead(0)
+			return false
+		}
+		if cc.activeStreams == nil {
+			cc.activeStreams = make(map[uint64]quic.ReceiveStream)
+		}
+		cc.activeStreams[id] = stream
+		var toCancel []quic.ReceiveStream
+		if id > latest {
+			cc.latestStreamID.Store(id)
+			for prevID, prevStream := range cc.activeStreams {
+				if id > prevID+perFrameStreamWindow {
+					toCancel = append(toCancel, prevStream)
+					delete(cc.activeStreams, prevID)
+				}
+			}
+		}
+		cc.activeMu.Unlock()
+		for _, s := range toCancel {
+			s.CancelRead(0)
+		}
+		return true
+	}
 	cc.activeMu.Lock()
 	if cc.ctx.Err() != nil || (cc.activeRecv != nil && id <= cc.latestStreamID.Load()) {
 		cc.activeMu.Unlock()
@@ -276,13 +335,59 @@ func (cc *ClientConn) activateVideoStream(stream quic.ReceiveStream) bool {
 	return true
 }
 
+func (cc *ClientConn) cancelOlderStreams(id uint64) {
+	cc.activeMu.Lock()
+	if id > cc.minStreamID.Load() {
+		cc.minStreamID.Store(id)
+	}
+	var toCancel []quic.ReceiveStream
+	for prevID, prevStream := range cc.activeStreams {
+		if prevID < id {
+			toCancel = append(toCancel, prevStream)
+			delete(cc.activeStreams, prevID)
+		}
+	}
+	cc.activeMu.Unlock()
+	for _, s := range toCancel {
+		s.CancelRead(0)
+	}
+}
+
+func isVideoKeyframe(codecByte byte, frame []byte) bool {
+	switch codecByte &^ CodecFlagHDR10 {
+	case CodecH264:
+		return ContainsIDR(frame, false)
+	case CodecH265:
+		return ContainsIDR(frame, true)
+	case CodecAV1:
+		return stream.IsAV1Keyframe(frame)
+	default:
+		return false
+	}
+}
+
 func (cc *ClientConn) readVideoStream(id uint64, stream quic.ReceiveStream) {
+	defer func() {
+		if cc.perFrameStream {
+			cc.activeMu.Lock()
+			if cc.activeStreams[id] == stream {
+				delete(cc.activeStreams, id)
+			}
+			cc.activeMu.Unlock()
+		}
+	}()
 	for {
 		codecByte, frame, err := ReadFramed(stream, MaxVideoFrameSize)
 		if err != nil {
 			return
 		}
-		if cc.latestStreamID.Load() != id {
+		perFrame := cc.perFrameStream
+		if perFrame {
+			if id < cc.minStreamID.Load() || cc.latestStreamID.Load() > id+perFrameStreamWindow {
+				stream.CancelRead(0)
+				return
+			}
+		} else if cc.latestStreamID.Load() != id {
 			stream.CancelRead(0)
 			return
 		}
@@ -291,12 +396,48 @@ func (cc *ClientConn) readVideoStream(id uint64, stream quic.ReceiveStream) {
 			if codec == "" {
 				continue
 			}
+			if perFrame {
+				key := isVideoKeyframe(codecByte, frame)
+				cc.videoCallbackMu.Lock()
+				deliver, expired := cc.reorder.push(
+					reorderedFrame{id: id, data: frame, codec: codec, hdr10: hdr10, key: key},
+					time.Now(),
+					cc.cancelOlderStreams,
+					cc.onReorderTimeout,
+				)
+				for _, f := range deliver {
+					cc.onVideo(f.data, f.codec, f.hdr10)
+				}
+				cc.videoCallbackMu.Unlock()
+				if expired {
+					cc.requestRecoveryKeyframe()
+				}
+				continue
+			}
 			cc.videoCallbackMu.Lock()
 			if cc.latestStreamID.Load() == id {
 				cc.onVideo(frame, codec, hdr10)
 			}
 			cc.videoCallbackMu.Unlock()
 		}
+	}
+}
+
+func (cc *ClientConn) onReorderTimeout() {
+	if cc.ctx.Err() != nil {
+		return
+	}
+	cc.videoCallbackMu.Lock()
+	expired := cc.reorder.flushExpired(time.Now(), cc.cancelOlderStreams)
+	cc.videoCallbackMu.Unlock()
+	if expired {
+		cc.requestRecoveryKeyframe()
+	}
+}
+
+func (cc *ClientConn) requestRecoveryKeyframe() {
+	if cc.ctrlStream != nil && cc.ctx.Err() == nil {
+		_ = cc.SendCtrl([]byte(`{"type":"keyframe.req"}`))
 	}
 }
 
@@ -319,6 +460,7 @@ func (cc *ClientConn) handleDrop(err error) {
 	cc.closedOnce.Do(func() {
 		fired = true
 		cc.cancel()
+		cc.reorder.close()
 		_ = cc.conn.CloseWithError(0, "disconnected")
 	})
 	if fired && !alreadyClosed && err != nil && cc.onDisconnect != nil {
@@ -330,10 +472,15 @@ func (cc *ClientConn) handleDrop(err error) {
 func (cc *ClientConn) Close() {
 	cc.closedOnce.Do(func() {
 		cc.cancel()
+		cc.reorder.close()
 		cc.activeMu.Lock()
 		if cc.activeRecv != nil {
 			cc.activeRecv.CancelRead(0)
 			cc.activeRecv = nil
+		}
+		for id, s := range cc.activeStreams {
+			s.CancelRead(0)
+			delete(cc.activeStreams, id)
 		}
 		cc.activeMu.Unlock()
 		_ = cc.conn.CloseWithError(0, "closed")

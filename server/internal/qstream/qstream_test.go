@@ -5,7 +5,9 @@ import (
 	"context"
 	"net"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/stun/v3"
@@ -197,7 +199,8 @@ func TestAcceptAuthenticatedWithStalledCandidate(t *testing.T) {
 	defer host.CloseWithError(0, "")
 }
 
-func TestQUICHostViewerRoundTrip(t *testing.T) {
+func roundTripListener(t *testing.T) (context.Context, *quic.Listener, string, string) {
+	t.Helper()
 	cert, certHash, err := GeneratePinnedCert()
 	if err != nil {
 		t.Fatalf("GeneratePinnedCert: %v", err)
@@ -206,19 +209,37 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListenUDP: %v", err)
 	}
-	defer udpConn.Close()
+	t.Cleanup(func() { udpConn.Close() })
 
 	tr := &quic.Transport{Conn: udpConn}
-	defer tr.Close()
+	t.Cleanup(func() { tr.Close() })
 
 	ln, err := tr.Listen(ServerTLSConfig(cert), QUICConfig())
 	if err != nil {
 		t.Fatalf("tr.Listen: %v", err)
 	}
-	defer ln.Close()
+	t.Cleanup(func() { ln.Close() })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
+
+	addr := (&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: udpConn.LocalAddr().(*net.UDPAddr).Port}).String()
+	return ctx, ln, addr, certHash
+}
+
+func awaitHost(t *testing.T, ctx context.Context, accepted <-chan *HostConn) *HostConn {
+	t.Helper()
+	select {
+	case hc := <-accepted:
+		return hc
+	case <-ctx.Done():
+		t.Fatal("timeout waiting for QUIC host")
+		return nil
+	}
+}
+
+func TestQUICHostViewerRoundTrip(t *testing.T) {
+	ctx, ln, addr, certHash := roundTripListener(t)
 
 	hostCtrlCh := make(chan []byte, 8)
 	hostInputCh := make(chan []byte, 8)
@@ -240,7 +261,6 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 	audioCh := make(chan []byte, 2)
 	videoCh := make(chan []byte, 8)
 	clientCtrlCh := make(chan []byte, 8)
-	addr := (&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: udpConn.LocalAddr().(*net.UDPAddr).Port}).String()
 	cc, err := DialHappyEyeballs(
 		ctx,
 		[]string{"127.0.0.1:1", addr},
@@ -261,7 +281,7 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 	}
 	defer cc.Close()
 
-	hc := <-hostAccepted
+	hc := awaitHost(t, ctx, hostAccepted)
 	registered <- hc
 	defer hc.Close()
 
@@ -481,5 +501,235 @@ func TestReliableControlWaitsForQueueSpace(t *testing.T) {
 	}
 	if second := <-host.ctrlCh; string(second) != "second" {
 		t.Fatalf("second packet = %q", second)
+	}
+}
+
+func TestQUICPerFrameStreamRoundTrip(t *testing.T) {
+	ctx, ln, addr, certHash := roundTripListener(t)
+
+	hostAccepted := make(chan *HostConn, 1)
+	go func() {
+		hc, err := AcceptHost(ctx, ln, "per-frame-token", nil, nil, nil)
+		if err == nil {
+			hostAccepted <- hc
+		}
+	}()
+
+	videoCh := make(chan []byte, 16)
+	cc, err := DialHappyEyeballsWithOptions(
+		ctx,
+		[]string{addr},
+		certHash,
+		"per-frame-token",
+		ClientOptions{PerFrameStream: true},
+		func(frame []byte, _ string, _ bool) {
+			videoCh <- append([]byte(nil), frame...)
+		},
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("DialHappyEyeballsWithOptions: %v", err)
+	}
+	defer cc.Close()
+
+	hc := awaitHost(t, ctx, hostAccepted)
+	defer hc.Close()
+	hc.SetPerFrameStream(true)
+
+	frames := [][]byte{
+		{0x00, 0x00, 0x00, 0x01, 0x65, 0x01, 0xAA}, // IDR
+		{0x00, 0x00, 0x00, 0x01, 0x41, 0x02, 0xBB}, // P1
+		{0x00, 0x00, 0x00, 0x01, 0x41, 0x03, 0xCC}, // P2
+		{0x00, 0x00, 0x00, 0x01, 0x41, 0x04, 0xDD}, // P3
+		{0x00, 0x00, 0x00, 0x01, 0x41, 0x05, 0xEE}, // P4
+		{0x00, 0x00, 0x00, 0x01, 0x41, 0x06, 0xFF}, // P5
+	}
+	// Send all frames back-to-back without waiting so multiple per-frame
+	// uni-streams are in flight concurrently.
+	for i, f := range frames {
+		if err := hc.WriteVideoFrame(f, false); err != nil {
+			t.Fatalf("WriteVideoFrame[%d]: %v", i, err)
+		}
+		hc.streamMu.Lock()
+		stillOpen := hc.curStream != nil
+		hc.streamMu.Unlock()
+		if stillOpen {
+			t.Fatalf("frame %d left curStream open in per-frame mode", i)
+		}
+	}
+
+	for i, want := range frames {
+		select {
+		case got := <-videoCh:
+			if !bytes.Equal(got, want) {
+				t.Fatalf("frame %d delivered out of order: got %x, want %x", i, got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for frame %d/%d", i+1, len(frames))
+		}
+	}
+}
+
+func testFrame(seq uint64, key bool) reorderedFrame {
+	return reorderedFrame{id: 3 + seq*perFrameStreamStep, key: key}
+}
+
+func reorderScenario(t *testing.T) (push func(int, uint64, bool, ...uint64), poll func(int, bool)) {
+	t.Helper()
+	var q frameReorderQueue
+	t.Cleanup(q.close)
+	start := time.Unix(1000, 0)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	push = func(ms int, seq uint64, key bool, want ...uint64) {
+		t.Helper()
+		frames, expired := q.push(testFrame(seq, key), at(ms), nil, nil)
+		if expired || len(frames) != len(want) || len(q.pending) > perFrameMaxReorder {
+			t.Fatalf("after frame %d: delivered %v, want sequences %v, expired=%v pending=%d", seq, frames, want, expired, len(q.pending))
+		}
+		for i, n := range want {
+			if frames[i].id != testFrame(n, false).id {
+				t.Fatalf("after frame %d: delivered %v, want sequences %v", seq, frames, want)
+			}
+		}
+	}
+	poll = func(ms int, want bool) {
+		t.Helper()
+		var cancelled uint64
+		got := q.flushExpired(at(ms), func(id uint64) { cancelled = id })
+		if got != want || (cancelled != 0) != want {
+			t.Fatalf("at %dms: expired=%v, cancel before %d, want expiration=%v", ms, got, cancelled, want)
+		}
+	}
+	return push, poll
+}
+
+func TestFrameReorderQueueOutOfOrderPreemptionAndTimeout(t *testing.T) {
+	push, poll := reorderScenario(t)
+	push(0, 5, false)
+	push(1, 2, false)
+	push(2, 1, false)
+	push(3, 0, true, 0, 1, 2)
+	push(4, 4, false)
+	push(5, 3, false, 3, 4, 5)
+	push(10, 7, false) // missing 6
+	poll(30, false)
+	poll(60, true)
+	push(65, 8, false)
+	push(66, 10, false)
+	push(70, 9, true, 9, 10) // discard 8, keep 10
+	push(71, 12, false)
+	push(72, 11, false, 11, 12)
+}
+
+func TestFrameReorderQueueRecoveryDeltaBeforeIDR(t *testing.T) {
+	push, poll := reorderScenario(t)
+	push(0, 0, true, 0)
+	push(1, 2, false)
+	poll(50, true)
+	push(55, 4, false)
+	push(60, 3, true, 3, 4)
+	push(65, 5, false, 5)
+	poll(200, false)
+}
+
+func TestFrameReorderQueueKeyframeResetsGapTimer(t *testing.T) {
+	push, poll := reorderScenario(t)
+	push(0, 0, true, 0)
+	push(1, 2, false)
+	push(43, 5, false)
+	push(44, 3, true, 3) // P4 gets a full 45ms after this IDR.
+	poll(47, false)
+	poll(88, false)
+	push(88, 4, false, 4, 5)
+}
+
+func TestFrameReorderQueueBoundedRecovery(t *testing.T) {
+	push, poll := reorderScenario(t)
+	push(0, 0, true, 0)
+	push(1, 2, false)
+	poll(50, true)
+	for seq := uint64(4); seq <= 68; seq++ {
+		push(60, seq, false)
+	}
+	poll(200, false)
+	push(201, 60, true, 60, 61, 62, 63, 64, 65, 66, 67, 68)
+}
+
+func TestFrameReorderQueueTimerAndClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var q frameReorderQueue
+		var expirations atomic.Int32
+		onTimeout := func() {
+			if q.flushExpired(time.Now(), nil) {
+				expirations.Add(1)
+			}
+		}
+		gap := func(seq uint64) {
+			q.push(testFrame(seq, true), time.Now(), nil, onTimeout)
+			q.push(testFrame(seq+2, false), time.Now(), nil, onTimeout)
+		}
+		gap(0)
+		time.Sleep(perFrameReorderTimeout - time.Millisecond)
+		synctest.Wait()
+		if expirations.Load() != 0 {
+			t.Fatal("timer fired early")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if expirations.Load() != 1 {
+			t.Fatal("missing timer callback")
+		}
+		gap(3)
+		q.close()
+		time.Sleep(perFrameReorderTimeout)
+		synctest.Wait()
+		if expirations.Load() != 1 {
+			t.Fatal("closed queue expired again")
+		}
+	})
+}
+
+func TestPerFrameStreamRetentionAndEviction(t *testing.T) {
+	cc := &ClientConn{ctx: context.Background(), perFrameStream: true}
+
+	// Open 9 consecutive uni-streams (IDs 3, 7, ..., 35: 8 steps behind latest).
+	probes := make([]*videoReceiveProbe, 9)
+	for i := range probes {
+		probes[i] = &videoReceiveProbe{id: quic.StreamID(3 + i*4)}
+		if !cc.activateVideoStream(probes[i]) {
+			t.Fatalf("stream %d rejected", probes[i].id)
+		}
+	}
+	for i, p := range probes {
+		if p.cancelled {
+			t.Fatalf("in-flight stream %d (id=%d) was cancelled prematurely", i, p.id)
+		}
+	}
+
+	// Opening stream 39 (> 3 + 8*4 = 35) must cancel stream 3 but keep stream 7..35.
+	p10 := &videoReceiveProbe{id: 39}
+	if !cc.activateVideoStream(p10) {
+		t.Fatal("stream 39 rejected")
+	}
+	if !probes[0].cancelled {
+		t.Fatal("stream 3 was not cancelled when >8 streams behind")
+	}
+	for i := 1; i < len(probes); i++ {
+		if probes[i].cancelled {
+			t.Fatalf("stream %d (id=%d) cancelled too early", i, probes[i].id)
+		}
+	}
+
+	// A keyframe on stream 35 cancels all older streams (< 35) but keeps 35 and 39.
+	cc.cancelOlderStreams(35)
+	for i := 1; i < 8; i++ {
+		if !probes[i].cancelled {
+			t.Fatalf("stream %d (id=%d) not cancelled by keyframe on 35", i, probes[i].id)
+		}
+	}
+	if probes[8].cancelled || p10.cancelled {
+		t.Fatal("keyframe cancelled itself or a newer stream")
 	}
 }

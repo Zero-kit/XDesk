@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 )
 
 func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
@@ -18,9 +20,10 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 
 	var req struct {
-		AuthToken string `json:"auth_token"`
-		Opus      bool   `json:"opus_datagrams"`
-		Audio     bool   `json:"audio_enabled"`
+		AuthToken    string                    `json:"auth_token"`
+		Opus         bool                      `json:"opus_datagrams"`
+		Audio        bool                      `json:"audio_enabled"`
+		Capabilities stream.StreamCapabilities `json:"capabilities"`
 		videoPreferences
 	}
 	_ = json.Unmarshal(env.Payload, &req)
@@ -68,11 +71,18 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		cleanup()
 		return
 	}
+	negotiated := stream.NegotiateCapabilities(stream.StreamCapabilities{
+		ProtocolVersion: stream.StreamProtocolVersion,
+		PerFrameQUIC:    os.Getenv("XDESK_QUIC_PER_FRAME") == "1",
+		Chroma444Decode: true,
+		HDR10Decode:     true,
+	}, req.Capabilities)
 	ansPayload, _ := json.Marshal(map[string]any{
 		"endpoints":      endpoints,
 		"cert_sha256":    certHash,
 		"auth_token":     req.AuthToken,
 		"opus_datagrams": req.Opus,
+		"capabilities":   negotiated,
 	})
 	if !a.sendWS(signalingEnvelope{
 		Type:      "quic.answer",
@@ -136,6 +146,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	ps.quicConn = hc
+	hc.SetPerFrameStream(negotiated.PerFrameQUIC)
 	if !baselineRecovery {
 		hc.SetKeyframeRetry(ps.requestKeyframe)
 	}

@@ -1,4 +1,4 @@
-# XDesk P2P 与传输层演进设计文档
+# XDesk P2P 与传输层架构设计
 
 > 状态：已实现 WS 优先与后台直连升级、链路回退和会话授权。物理网络、硬件编码与各平台表现以真机回归为准。
 > 更新日期：2026-12-27
@@ -74,7 +74,7 @@ Windows 日志目录为 `%USERPROFILE%\.xdesk`，macOS 为 `~/.xdesk`。对照�
 
 ## 1. 背景与现状分析
 
-XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。下文记录设计背景和后续优化计划。
+XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。后续双轨传输与弱网恢复规划见[串流性能优化计划](stream-optimization-plan.md)。
 
 ### 1.1 已有可复用基础
 
@@ -211,21 +211,16 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。下文�
 
 ---
 
-## 4. 分阶段实施路线
+## 4. 后续演进方向
 
-| 阶段 | 核心工作内容 | 主要涉及文件 | 预估工作量 | 风险 |
-| --- | --- | --- | ---: | --- |
-| **P0** | 首帧分阶段埋点（`T0` 点击 → `T1` 信令 → `T2` ICE → `T3` QUIC Answer → `T4` 通道就绪 → `T5` 首关键帧 → `T6` 首帧渲染 → `T7` 后台升级）、直连率与中转流量基线 | `viewer/session_*.go`、`hostagent/agent_transport.go`、`web/src/hooks/useStreamConnection.ts` | 0.5~1 天 | 低 |
-| **P1** | ICE 异步长缓存（内置 1~2h，外部凭证遵循实际有效期）+ 控制端预缓存；`qstream.go` STUN 改为并发探测 + 统一总预算（250~300ms）；Pion 增加 `198.18.0.0/15` Fake IP 过滤；显式配置 `max-bundle` 与 `RTCPMuxPolicy: require` | `hostagent/ice_cache.go`、`qstream/qstream.go`、`hostagent/agent_transport.go`、`viewer/session_webrtc.go`、`useStreamConnection.ts` | 1~2 天 | 低 |
-| **P2a** | 拆分 `DesktopSession` 与 `TransportManager`；解除 `reservePeer()` 单槽位覆盖，实现候选通道独立生命周期；统一会话内 Codec 与单份编码输出复用（避开 `gpuProfile` 按 `kbps` 重复建组） | `hostagent/peer.go`、`hostagent/agent_transport.go`、`hostagent/capture_pool.go`、`viewer/session_transport.go` | 3~5 天 | 高 |
-| **P2b** | 动态 WS 拉起策略（设备+网络环境记忆 + 首帧最终超时）；提取 `decoderReady()` 至公共包实现原生端 IDR 原子切源 + `generation` + `VideoPresented()` 确认；WS 空连接热备（5~8s 观察期）与劣质自动回退 | `viewer/session_transport.go`、`viewer/session_abr.go`、`viewer/video_watch.go`、`hostagent/native_gpu.go` | 3~5 天 | 高 |
-| **P2c** | Web 端 `<canvas>` 与 `<video>` 双渲染表面叠加无感升级、DataChannel 输入无缝切换与 WS 延迟释放 | `web/src/hooks/useStreamConnection.ts` | 2~3 天 | 中 |
-| **P3a** | 升级 `quic-go` 版本，完成 QUIC 建连、弱网恢复与跨平台兼容性回归 | `server/go.mod`、`server/internal/qstream/*` | 1~2 天 | 中 |
-| **P3b** | 基于 `ReadNonQUICPacket` / `WriteTo` 实现 UDP 同端口复用、双栈候选交换、RTT 同步标准双端连通性检查（重点打通家宽 IPv6 与 IPv4 Cone NAT）与网络切换恢复 | `server/internal/qstream/*`、`hostagent/agent_transport.go`、`viewer/session_transport.go` | 4~7 天 | 中高 |
-| **P3c** | 基于 P0 实测数据评估额外 NAT 兼容能力（线性端口预测独立实验开关、用户显式可选 UPnP/NAT-PMP/PCP + CGNAT 校验） | `server/internal/qstream/*`、客户端设置项 | 按需 | 低 |
-| **P4** | 内置 TURN 补齐 IPv6 双栈、`TCP/3478` 与 `TLS/443`（入口 SNI/ALPN 分流，家宽自建支持自定义高位端口与精简端口段）；按需补充 Pion ICE-TCP | `server/internal/relay/turn.go`、服务端入口路由 | 按需 | 中 |
+已落地的底座能力（ICE 异步缓存、并发 STUN 探测、Fake-IP 过滤、WS 退避探测、`gpuPool` 与授权隔离）见第 1 节。以下事项属于后续演进，详细里程碑与传输双轨决策见[串流性能优化计划](stream-optimization-plan.md)：
 
-> 注：以上为研发工时粗估，跨平台（macOS/Windows/Web）与真实复杂网络（家宽/CGNAT/5G/企业网）回归测试需额外排期。
+| 阶段 | 核心工作内容 | 主要涉及位置 | 风险 |
+| --- | --- | --- | --- |
+| **P3a** | 升级 `quic-go` 版本，完成 QUIC 建连、弱网恢复与跨平台兼容性回归 | `server/go.mod`、`server/internal/qstream/*` | 中 |
+| **P3b** | 基于 `ReadNonQUICPacket` / `WriteTo` 实现 UDP 同端口复用、双栈候选交换、RTT 同步标准双端连通性检查（重点打通家宽 IPv6 与 IPv4 Cone NAT）与网络切换恢复 | `server/internal/qstream/*`、`hostagent/agent_transport.go`、`viewer/session_transport.go` | 中高 |
+| **P3c** | 基于实测基线数据评估额外 NAT 兼容能力（线性端口预测独立实验开关、用户显式可选 UPnP/NAT-PMP/PCP + CGNAT 校验） | `server/internal/qstream/*`、客户端设置项 | 低 |
+| **P4** | 内置 TURN 补齐 IPv6 双栈、`TCP/3478` 与 `TLS/443`（入口 SNI/ALPN 分流，家宽自建支持自定义高位端口与精简端口段）；按需补充 Pion ICE-TCP | `server/internal/relay/turn.go`、服务端入口路由 | 中 |
 
 ---
 

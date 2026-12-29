@@ -22,9 +22,10 @@ import (
 
 func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, offer *shareOffer) {
 	var req struct {
-		AuthToken string `json:"auth_token"`
-		Opus      bool   `json:"opus_datagrams"`
-		Audio     bool   `json:"audio_enabled"`
+		AuthToken    string                    `json:"auth_token"`
+		Opus         bool                      `json:"opus_datagrams"`
+		Audio        bool                      `json:"audio_enabled"`
+		Capabilities stream.StreamCapabilities `json:"capabilities"`
 	}
 	_ = json.Unmarshal(env.Payload, &req)
 	if req.AuthToken == "" {
@@ -57,11 +58,15 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 		})
 	}
 
+	negotiated := stream.NegotiateCapabilities(stream.StreamCapabilities{
+		ProtocolVersion: stream.StreamProtocolVersion,
+	}, req.Capabilities)
 	ansPayload, _ := json.Marshal(map[string]any{
 		"endpoints":      endpoints,
 		"cert_sha256":    certHash,
 		"auth_token":     req.AuthToken,
 		"opus_datagrams": req.Opus,
+		"capabilities":   negotiated,
 	})
 	h.sendWS(hostEnvelope{
 		Type:      "quic.answer",

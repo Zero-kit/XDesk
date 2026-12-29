@@ -108,12 +108,19 @@ try {
   assert.deepEqual(await comparison.locator("dt").allTextContents(), ["Reported build", "Previous target build"]);
   assert.deepEqual(await comparison.locator("dd").allTextContents(), ["48", "49"]);
   assert.equal((await page.getByRole("dialog").innerText()).match(/v1\.2\.3/g)?.length, 1);
-  for (const width of [320, 360]) {
+  // A wider system font can wrap just the longer label. Keep both build numbers aligned.
+  for (const [width, letterSpacing] of [[320, "normal"], [360, "normal"], [360, "0.075em"]]) {
     await page.setViewportSize({ width, height: 740 });
+    await comparison.evaluate((el, spacing) => { el.style.letterSpacing = spacing; }, letterSpacing);
     assert.deepEqual(await comparison.evaluate(el => {
-      const [reported, previous] = el.querySelectorAll("dd");
-      return { fits: el.scrollWidth <= el.clientWidth, stacked: previous.offsetTop > reported.offsetTop };
-    }), { fits: true, stacked: width === 320 });
+      const [reported, previous] = el.children;
+      const [current, target] = el.querySelectorAll("dd");
+      return {
+        fits: el.scrollWidth <= el.clientWidth,
+        stacked: previous.offsetTop > reported.offsetTop,
+        aligned: current.offsetTop === target.offsetTop,
+      };
+    }), { fits: true, stacked: width === 320, aligned: width === 360 });
   }
   phone.reported_build_code = 49;
   await button("Schedule the latest version").click();

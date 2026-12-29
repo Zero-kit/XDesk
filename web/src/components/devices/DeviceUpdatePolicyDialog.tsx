@@ -15,6 +15,7 @@ function RetryVersionComparison({ review, task }: { review: UpdateRetryReview; t
   const reported = deviceVersionLabel(review.version);
   const previous = deviceVersionLabel(task.target_version);
   const compareBuilds = reported === previous && review.buildCode > 0 && task.target_build_code > 0;
+  const showBuildNumbers = !compareBuilds && (review.buildCode > 0 || task.target_build_code > 0);
   const cells = [
     [tr(compareBuilds ? "updateTaskReportedBuild" : "updateTaskReportedVersion"), reported, review.buildCode],
     [tr(compareBuilds ? "updateTaskPreviousBuild" : "updateTaskPreviousTarget"), previous, task.target_build_code],
@@ -25,7 +26,7 @@ function RetryVersionComparison({ review, task }: { review: UpdateRetryReview; t
         {compareBuilds && <p className="border-b border-border bg-muted/50 px-3 py-2 text-sm font-medium">{reported}</p>}
         <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-px bg-border">
           {cells.map(([label, version, code]) => (
-            <div key={label} className="min-w-0 bg-muted px-3 py-2">
+            <div key={label} className={`grid min-w-0 grid-rows-subgrid gap-y-0 bg-muted px-3 py-2 ${showBuildNumbers ? "row-span-3" : "row-span-2"}`}>
               <dt className="text-muted-foreground">{label}</dt>
               <dd className="mt-1 text-sm font-medium">{compareBuilds ? code : version}</dd>
               {!compareBuilds && code > 0 && <dd className="text-muted-foreground">{tr("updateTaskBuildNumber", code)}</dd>}

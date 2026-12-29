@@ -1,4 +1,4 @@
-package hostagent
+package privacy
 
 import (
 	"encoding/json"
@@ -31,7 +31,7 @@ type privacyRecoveryState struct {
 
 var privacyRecovery privacyRecoveryState
 
-func EnablePrivacyRecovery() {
+func EnableRecovery() {
 	privacyRecovery.Lock()
 	privacyRecovery.enabled = true
 	privacyRecovery.Unlock()
@@ -167,8 +167,8 @@ func startPrivacyRecovery() (io.WriteCloser, error) {
 	return input, nil
 }
 
-// RunPrivacyRecoveryWorker waits for host exit, including a lost parent pipe.
-func RunPrivacyRecoveryWorker(in io.Reader, ready io.Writer) error {
+// RunRecoveryWorker waits for host exit, including a lost parent pipe.
+func RunRecoveryWorker(in io.Reader, ready io.Writer) error {
 	release, err := lockPrivacyRecovery()
 	if err != nil {
 		return err

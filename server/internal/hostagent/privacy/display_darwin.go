@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package hostagent
+package privacy
 
 /*
 #cgo LDFLAGS: -framework CoreGraphics
@@ -49,26 +49,22 @@ var (
 	privacyStopCh chan struct{}
 )
 
-func SleepSystem() error {
-	return startSleepCommand("pmset", "sleepnow")
-}
-
-func privacyDisplayState() (bool, bool) {
-	active := IsPrivacyBlackoutActive()
+func DisplayState() (bool, bool) {
+	active := Active()
 	return active, active
 }
 
-func IsPrivacyBlackoutActive() bool {
+func Active() bool {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	return privacyActive
 }
 
-// SetPrivacyBlackout blanks all active macOS physical displays at the hardware
+// Blackout blanks all active macOS physical displays at the hardware
 // gamma LUT stage so ScreenCaptureKit streaming and remote input continue working
 // uninterrupted, re-applying periodically so Night Shift/True Tone/HDR transitions
 // do not re-illuminate the screen, and restoring ColorSync settings on exit.
-func SetPrivacyBlackout(on bool) {
+func Blackout(on bool) {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	if privacyActive == on {

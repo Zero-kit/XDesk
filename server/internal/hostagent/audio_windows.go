@@ -1,9 +1,6 @@
 package hostagent
 
 import (
-	audioenc "xdesk/server/internal/hostagent/audio"
-	"xdesk/server/internal/wincom"
-
 	"context"
 	"errors"
 	"fmt"
@@ -13,13 +10,14 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	audioenc "xdesk/server/internal/hostagent/audio"
+	"xdesk/server/internal/wincom"
 )
 
 var (
-	clsidMMDeviceEnumerator = windows.GUID{Data1: 0xbcde0395, Data2: 0xe52f, Data3: 0x467c, Data4: [8]byte{0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}}
-	iidMMDeviceEnumerator   = windows.GUID{Data1: 0xa95664d2, Data2: 0x9614, Data3: 0x4f35, Data4: [8]byte{0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}}
-	iidAudioClient          = windows.GUID{Data1: 0x1cb9ad4c, Data2: 0xdbfa, Data3: 0x4c32, Data4: [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
-	iidAudioCaptureClient   = windows.GUID{Data1: 0xc8adbd64, Data2: 0xe71e, Data3: 0x48a0, Data4: [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
+	iidAudioClient        = windows.GUID{Data1: 0x1cb9ad4c, Data2: 0xdbfa, Data3: 0x4c32, Data4: [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
+	iidAudioCaptureClient = windows.GUID{Data1: 0xc8adbd64, Data2: 0xe71e, Data3: 0x48a0, Data4: [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
 )
 
 func mutedAudio(track SampleWriter) bool {
@@ -78,21 +76,6 @@ func checkLoopbackHR(method string, hr uintptr) error {
 	return wincom.CheckHR(method, hr)
 }
 
-func defaultRender(devices *wincom.Object) (*wincom.Object, string, error) {
-	// eRender, eConsole
-	dev, err := devices.GetObject("GetDefaultAudioEndpoint", 4, 0, 0)
-	if err != nil {
-		return nil, "", err
-	}
-	var id *uint16
-	if err = dev.Invoke("IMMDevice.GetId", 5, unsafe.Pointer(&id)); err != nil {
-		dev.Release()
-		return nil, "", err
-	}
-	defer wincom.TaskMemFree.Call(uintptr(unsafe.Pointer(id)))
-	return dev, windows.UTF16PtrToString(id), nil
-}
-
 func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -102,12 +85,12 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 	}
 	defer wincom.Uninitialize.Call()
 	var devices *wincom.Object
-	hr, _, _ = wincom.CreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, 1, uintptr(unsafe.Pointer(&iidMMDeviceEnumerator)), uintptr(unsafe.Pointer(&devices)))
+	hr, _, _ = wincom.CreateInstance.Call(uintptr(unsafe.Pointer(&audioenc.RenderEnumeratorClass)), 0, 1, uintptr(unsafe.Pointer(&audioenc.RenderEnumeratorIID)), uintptr(unsafe.Pointer(&devices)))
 	if err := wincom.CheckHR("CoCreateInstance(MMDeviceEnumerator)", hr); err != nil {
 		return err
 	}
 	defer devices.Release()
-	dev, id, err := defaultRender(devices)
+	dev, id, err := audioenc.DefaultRender(devices)
 	if err != nil {
 		return err
 	}
@@ -193,7 +176,7 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 			return nil
 		}
 		if !time.Now().Before(nextCheck) {
-			current, next, err := defaultRender(devices)
+			current, next, err := audioenc.DefaultRender(devices)
 			if err != nil {
 				return err
 			}
@@ -249,77 +232,4 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 		}
 	}
 	return nil
-}
-
-// IAudioEndpointVolume. Reopen the original endpoint by ID on disconnect.
-func endpointMute(id string, mute bool) (string, bool, error) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	hr, _, _ := wincom.InitializeEx.Call(0, 0)
-	if err := wincom.CheckHR("CoInitializeEx", hr); err != nil {
-		return "", false, err
-	}
-	defer wincom.Uninitialize.Call()
-	var devices *wincom.Object
-	hr, _, _ = wincom.CreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, 1, uintptr(unsafe.Pointer(&iidMMDeviceEnumerator)), uintptr(unsafe.Pointer(&devices)))
-	if err := wincom.CheckHR("MMDeviceEnumerator", hr); err != nil {
-		return "", false, err
-	}
-	defer devices.Release()
-	var dev *wincom.Object
-	var err error
-	if id == "" {
-		dev, id, err = defaultRender(devices)
-	} else {
-		ptr, e := windows.UTF16PtrFromString(id)
-		if e != nil {
-			return "", false, e
-		}
-		dev, err = devices.GetObject("GetDevice", 5, unsafe.Pointer(ptr))
-	}
-	if err != nil {
-		return "", false, err
-	}
-	defer dev.Release()
-	iid := windows.GUID{Data1: 0x5cdf2c82, Data2: 0x841e, Data3: 0x4546, Data4: [8]byte{0x97, 0x22, 0x0c, 0xf7, 0x40, 0x78, 0x22, 0x9a}}
-	vol, err := dev.GetObject("IAudioEndpointVolume", 3, unsafe.Pointer(&iid), 23, 0)
-	if err != nil {
-		return "", false, err
-	}
-	defer vol.Release()
-	var state int32
-	if err = vol.Invoke("GetMute", 15, unsafe.Pointer(&state)); err != nil {
-		return "", false, err
-	}
-	if (state != 0) == mute {
-		return id, false, nil
-	}
-	flag := 0
-	if mute {
-		if err := recordPrivacyUndo(privacyUndo{Kind: "windows-audio", Target: id}); err != nil {
-			return id, false, err
-		}
-		flag = 1
-	}
-	err = vol.Invoke("SetMute", 14, flag, 0)
-	if mute && err != nil {
-		var actualState int32
-		if readErr := vol.Invoke("GetMute", 15, unsafe.Pointer(&actualState)); readErr == nil && actualState == 0 {
-			clearPrivacyUndo(privacyUndo{Kind: "windows-audio", Target: id})
-		}
-	}
-	return id, err == nil, err
-}
-func muteOutput() (restoreMute, error) {
-	id, changed, err := endpointMute("", true)
-	if !changed {
-		return nil, err
-	}
-	return func() error {
-		if err := restoreWindowsPrivacyAudio(id); err != nil {
-			return err
-		}
-		clearPrivacyUndo(privacyUndo{Kind: "windows-audio", Target: id})
-		return nil
-	}, nil
 }

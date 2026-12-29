@@ -1,4 +1,4 @@
-package hostagent
+package privacy
 
 type privacyRect struct {
 	Left, Top, Right, Bottom int32

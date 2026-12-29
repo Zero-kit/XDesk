@@ -1,4 +1,4 @@
-package hostagent
+package privacy
 
 import (
 	"errors"

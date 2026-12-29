@@ -17,6 +17,7 @@ import (
 
 	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/hostagent"
+	"xdesk/server/internal/hostagent/privacy"
 	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
@@ -38,7 +39,7 @@ func main() {
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "-privacy-recovery-worker" {
-		if err := hostagent.RunPrivacyRecoveryWorker(os.Stdin, os.Stdout); err != nil {
+		if err := privacy.RunRecoveryWorker(os.Stdin, os.Stdout); err != nil {
 			log.Fatalf("[privacy] recovery worker: %v", err)
 		}
 		return
@@ -309,7 +310,7 @@ func main() {
 		return
 	}
 	defer release()
-	hostagent.EnablePrivacyRecovery()
+	privacy.EnableRecovery()
 	hostagent.RunWithDisplayEvents(func() {
 		if err := agent.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Fatalf("host agent exited with error: %v", err)

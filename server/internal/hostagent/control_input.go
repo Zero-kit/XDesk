@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"xdesk/server/internal/hostagent/privacy"
 	"xdesk/server/internal/stream"
 )
 
@@ -137,7 +138,7 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 			}
 			lastKey := ps.lastKeyMs.Load()
 			sample.RecentlyTyped = lastKey > 0 && now.UnixMilli()-lastKey < cursorIdleDelay.Milliseconds()
-			sample.PrivacyActive = IsPrivacyBlackoutActive()
+			sample.PrivacyActive = privacy.Active()
 			next, changed := detector.observe(sample, now.Sub(start).Milliseconds())
 			if changed || !synced {
 				bounds := sample.bounds

@@ -386,21 +386,6 @@ func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool)
 	return o, true
 }
 
-func muteOutput() (restoreMute, error) {
-	state, err := audioCommand("osascript", "-e", "output muted of (get volume settings)")
-	if err != nil {
-		return nil, err
-	}
-	return muteCommand(state, "true", "false", recordedMute(privacyUndo{Kind: "mac-audio"}, func(on bool) error {
-		flag := "false"
-		if on {
-			flag = "true"
-		}
-		_, err := audioCommand("osascript", "-e", "set volume output muted "+flag)
-		return err
-	}))
-}
-
 func InjectMouseRelative(dx, dy int) {
 	warnIfMacInputUntrusted()
 	macInputMu.Lock()

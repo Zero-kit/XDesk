@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package privacy
 
 import (
 	"log"
@@ -58,8 +58,6 @@ var (
 	procPrivacyUnhookEx       = privacyUser32.NewProc("UnhookWindowsHookEx")
 	procPrivacyCallNextHook   = privacyUser32.NewProc("CallNextHookEx")
 	procPrivacyGetStockObject = privacyGdi32.NewProc("GetStockObject")
-	powrprofDLL               = syscall.NewLazyDLL("powrprof.dll")
-	procSetSuspend            = powrprofDLL.NewProc("SetSuspendState")
 )
 
 const (
@@ -154,19 +152,7 @@ type privacyMouseLLHookStruct struct {
 	DwExtraInfo uintptr
 }
 
-// SleepSystem puts Windows into real S3/Modern Standby sleep (not hibernate).
-func SleepSystem() error {
-	if procSetSuspend.Find() != nil {
-		return syscall.Errno(127)
-	}
-	r, _, err := procSetSuspend.Call(0, 0, 0) // Hibernate=FALSE, Force=FALSE, DisableWakeEvent=FALSE
-	if r == 0 {
-		return err
-	}
-	return nil
-}
-
-func privacyDisplayState() (bool, bool) {
+func DisplayState() (bool, bool) {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	if privacyWorker == nil {
@@ -180,7 +166,7 @@ func privacyDisplayState() (bool, bool) {
 	}
 }
 
-func IsPrivacyBlackoutActive() bool {
+func Active() bool {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	return privacyActive
@@ -315,10 +301,10 @@ func privacyOverlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	return r
 }
 
-// SetPrivacyBlackout covers every local physical monitor with its own click-through,
+// Blackout covers every local physical monitor with its own click-through,
 // capture-excluded black overlay window (WDA_EXCLUDEFROMCAPTURE) and blocks local
 // physical keyboard/mouse input while allowing remote SendInput control uninterrupted.
-func SetPrivacyBlackout(on bool) {
+func Blackout(on bool) {
 	privacyMu.Lock()
 	if !on {
 		worker := privacyWorker
@@ -360,7 +346,7 @@ func SetPrivacyBlackout(on bool) {
 	case <-worker.done:
 	case <-time.After(3 * time.Second):
 		log.Print("[privacy] Windows overlay startup timed out")
-		SetPrivacyBlackout(false)
+		Blackout(false)
 	}
 }
 
@@ -389,7 +375,7 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 	}
 
 	winservice.WithInputDesktop(func() {
-		if !IsPrivacyBlackoutActive() {
+		if !Active() {
 			return
 		}
 		hInst, _, _ := procPrivacyGetModule.Call(0)
@@ -448,7 +434,7 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 			}
 			return complete
 		}
-		if !refresh() || !IsPrivacyBlackoutActive() {
+		if !refresh() || !Active() {
 			return
 		}
 

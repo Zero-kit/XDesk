@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/privacy"
 )
 
 func TestMuteRestoresOnlyOwnChange(t *testing.T) {
@@ -17,12 +19,12 @@ func TestMuteRestoresOnlyOwnChange(t *testing.T) {
 		state := initial
 		changes := 0
 		var m localMute
-		apply := func() (restoreMute, error) {
+		apply := func() (privacy.RestoreMute, error) {
 			current := "no"
 			if state {
 				current = "yes"
 			}
-			return muteCommand(current, "yes", "no", func(on bool) error { changes++; state = on; return nil })
+			return privacy.ApplyMute(current, "yes", "no", func(on bool) error { changes++; state = on; return nil })
 		}
 		m.begin(apply)
 		m.begin(apply)
@@ -35,7 +37,7 @@ func TestMuteRestoresOnlyOwnChange(t *testing.T) {
 			t.Fatalf("initial=%v state=%v changes=%d", initial, state, changes)
 		}
 	}
-	if _, err := muteCommand("unknown", "yes", "no", nil); err == nil {
+	if _, err := privacy.ApplyMute("unknown", "yes", "no", nil); err == nil {
 		t.Fatal("unknown mute state accepted")
 	}
 }
@@ -72,7 +74,7 @@ func TestNewPrivacySessionCancelsPendingUnmute(t *testing.T) {
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
 	a.scheduleMuteRestoreLocked(time.Hour)
-	a.mute.begin(func() (restoreMute, error) {
+	a.mute.begin(func() (privacy.RestoreMute, error) {
 		t.Fatal("new session should keep the existing mute and restore action")
 		return nil, nil
 	})

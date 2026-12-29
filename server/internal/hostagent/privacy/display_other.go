@@ -1,6 +1,6 @@
 //go:build !windows && !linux && (!darwin || !cgo)
 
-package hostagent
+package privacy
 
 import (
 	"errors"
@@ -14,25 +14,18 @@ var (
 	privacyActive bool
 )
 
-func SleepSystem() error {
-	if runtime.GOOS == "darwin" {
-		return exec.Command("pmset", "sleepnow").Start()
-	}
-	return exec.Command("systemctl", "suspend").Start()
-}
-
-func privacyDisplayState() (bool, bool) {
+func DisplayState() (bool, bool) {
 	// A display-sleep request doesn't guarantee persistent blackout.
-	return IsPrivacyBlackoutActive(), false
+	return Active(), false
 }
 
-func IsPrivacyBlackoutActive() bool {
+func Active() bool {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	return privacyActive
 }
 
-func SetPrivacyBlackout(on bool) {
+func Blackout(on bool) {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	if privacyActive == on {

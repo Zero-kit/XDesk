@@ -1,6 +1,6 @@
 //go:build linux
 
-package hostagent
+package privacy
 
 import (
 	"context"
@@ -27,17 +27,13 @@ var (
 	privacyRetrying    bool
 )
 
-func SleepSystem() error {
-	return startSleepCommand("systemctl", "suspend")
-}
-
-func privacyDisplayState() (bool, bool) {
+func DisplayState() (bool, bool) {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	return len(waylandMutterCrtcs) > 0 || len(blackoutOutputs) > 0, privacyActive && privacyCovered
 }
 
-func IsPrivacyBlackoutActive() bool {
+func Active() bool {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	return privacyActive
@@ -164,10 +160,10 @@ func restorePrivacyDisplay(undo privacyUndo) error {
 	}
 }
 
-// SetPrivacyBlackout blanks connected Linux monitors while keeping screen capture
+// Blackout blanks connected Linux monitors while keeping screen capture
 // and remote input running: GNOME Wayland uses Mutter SetCrtcGamma; X11 uses
 // xrandr --brightness 0 and restores each output's original brightness on exit.
-func SetPrivacyBlackout(on bool) {
+func Blackout(on bool) {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
 	if !on {

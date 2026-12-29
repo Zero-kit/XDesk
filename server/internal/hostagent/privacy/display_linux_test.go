@@ -1,4 +1,4 @@
-package hostagent
+package privacy
 
 import (
 	"errors"
@@ -28,7 +28,7 @@ fi
 	privacyActive = true
 	blackoutOutputs = map[string]string{"DP-1": "0.800", "DP-2": "0.650"}
 	privacyMu.Unlock()
-	SetPrivacyBlackout(false)
+	Blackout(false)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {

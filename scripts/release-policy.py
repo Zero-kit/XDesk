@@ -26,7 +26,8 @@ SENSITIVE = (
     "server/internal/relay/*", "server/internal/qstream/*", "server/internal/auth/*",
     ".github/workflows/publish-update-manifests.yml", "scripts/smoke-release-image.sh",
     "client/src-tauri/Info.plist", "client/src-tauri/build.rs", "client/src-tauri/capabilities/*",
-    "server/cmd/xdesk-server/*",
+    "server/cmd/xdesk-server/*", "server/cmd/xdesk-sign-update/*",
+    "server/internal/updatesig/*", "server/pkg/mobilecore/update_signature.go",
 )
 RELEASE_CONFIG = "config/release.json"
 

@@ -404,6 +404,7 @@
     <string name="connect_view_description">Follow the remote cursor with local input disabled</string>
     <string name="stream_connection_mode">Connection mode</string>
     <string name="update_package_mismatch">The APK package name, version or build number does not match the update.</string>
+    <string name="update_signature_invalid">The update signature or trusted key is missing or invalid. Installation cancelled.</string>
     <string name="update_checksum_mismatch">Downloaded APK checksum mismatch</string>
     <string name="show_password">Show password</string>
     <string name="hide_password">Hide password</string>

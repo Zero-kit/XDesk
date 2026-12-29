@@ -122,6 +122,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    env:
+      XDESK_UPDATE_PUBLIC_KEY: ${{ vars.XDESK_UPDATE_PUBLIC_KEY }}
+      XDESK_UPDATE_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash
@@ -387,6 +390,19 @@ jobs:
           print(f"Wrote {len(lines)} checksums to {out}")
           PY
 
+      - name: Sign installer digests with the release key
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          XDESK_UPDATE_SIGNING_KEY: ${{ secrets.XDESK_UPDATE_SIGNING_KEY }}
+        run: |
+          shopt -s nullglob
+          bundle=../client/src-tauri/target/release/bundle
+          cd server
+          go run ./cmd/xdesk-sign-update "$GITHUB_REF_NAME" "$XDESK_UPDATE_BUILD_ID" \
+            "$bundle"/nsis/*.exe "$bundle"/msi/*.msi "$bundle"/dmg/*.dmg \
+            "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
@@ -404,5 +420,5 @@ jobs:
           bundle=client/src-tauri/target/release/bundle
           installers=("$bundle"/nsis/*.exe "$bundle"/msi/*.msi "$bundle"/dmg/*.dmg
                       "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage)
-          bash scripts/upload-release-assets.sh "${installers[@]}"
+          bash scripts/upload-release-assets.sh "${installers[@]}" "${installers[@]/%/.ed25519}"
           bash scripts/upload-release-assets.sh "$bundle/SHA256SUMS-$TARGET_OS.txt"

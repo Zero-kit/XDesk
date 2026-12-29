@@ -41,7 +41,7 @@
 ## 3. 安全、性能与长连接稳定性红线
 - **安全与隐私边界**：
   - 本地 IPC 必须使用 OS CSPRNG 生成鉴权 Token 并绑定回环地址；本地文件授权严格限定窗口与目录作用域，防止路径穿越与符号链接逃逸。
-  - 客户端自更新强制校验下载源为官方 GitHub Release HTTPS 白名单，校验证书、最小体积、非 HTML 文件头、可执行文件魔数与 SHA-256 摘要，校验失败必须删除临时文件并终止安装。
+  - 客户端自更新强制校验下载源为官方 GitHub Release HTTPS 白名单，校验证书、最小体积、非 HTML 文件头、可执行文件魔数、SHA-256 摘要和[内置公钥 Ed25519 签名](update-channel-policy.md#客户端安装包签名)，校验失败必须删除临时文件并终止安装。
   - **严禁**将 Token、代理凭据、终端输入输出、剪贴板正文或用户敏感错误栈写入审计日志或普通日志文件。
   - 公网部署场景关注 `XDESK_TURN_DENY_PRIVATE` 防 SSRF 过滤。
 - **低延迟与弱网恢复**：
@@ -49,7 +49,7 @@
   - 全传输路径（QUIC 与所有 Pion/Web 端 WebRTC）必须过滤代理 Fake-IP（`198.18.0.0/15`）并保留 VPN/CGNAT（`100.64.0.0/10`）与 IPv6；WebRTC 显式开启 `max-bundle` 与 `rtcpMuxPolicy: require`。
 - **资源释放与有界日志**：
   - 关窗、断线、切屏、取消传输、进入仅观看模式时，必须释放按住的键鼠/手柄状态、定时器、事件监听、Goroutine、文件句柄与过期连接，杜绝泄漏与卡键。
-  - 客户端/更新器本地日志必须有体积上限与截断/轮转策略（如 `xdesk-update.log` 上限 512 KiB），防止长期运行无限膨胀。
+  - 客户端/更新器本地日志必须有体积上限与截断/轮转策略（如用户状态目录下 `update.log` 上限 512 KiB），防止长期运行无限膨胀。
 
 ## 4. 运维、升级与构建产物红线
 - **容器隔离与洁净构建**：
@@ -62,7 +62,7 @@
   - 共享 Web 前端产物在多平台矩阵中只构建一次并上传复用，避免多 OS 重复安装与编译。
 - **升级可靠性**：
   - SemVer 版本比较必须正确处理预发布后缀（如 `1.2.3-rc.1 < 1.2.3-rc.2 < 1.2.3`）。
-  - Android 更新器必须流式校验 APK SHA-256、检查 `canRequestPackageInstalls()` 未知来源权限，并在构建中（`isBuilding`）给出准确提示而非误报「已是最新」。
+  - Android 更新器必须验证内置公钥 Ed25519 签名并流式校验 APK SHA-256、检查 `canRequestPackageInstalls()` 未知来源权限，并在构建中（`isBuilding`）给出准确提示而非误报「已是最新」。
   - Windows 静默升级与 NSIS 钩子必须按安装目录路径精准结束自身 `ffmpeg.exe`，**严禁**全局 `taskkill /F /IM ffmpeg.exe` 误杀用户其他进程。
   - SQLite 建库、版本迁移和结构校验统一由服务端启动入口执行。新增结构写入 `server/internal/store/schema.sql`，并为仍支持升级的旧版本提供迁移。结构校验通过后，在同一事务中更新 `PRAGMA user_version`。缺失必需结构时列出名称并回滚，业务请求直接使用当前结构。
   - 部署与 Release Notes 文档必须包含完整端口（含 TURN UDP 端口段 `49152-49252`）及 SQLite WAL 安全备份命令。
@@ -82,7 +82,7 @@
   - **项目官网**：GitHub Pages 将 `site/index.html`、官网资源和两份更新清单一起部署，保持清单 URL 不变。官网从当次公开清单读取版本、安装包及校验值。纯官网改动可由 Pages 工作流单独发布。若需重跑旧版本的 Pages 部署，从含有当前官网的分支手动触发工作流，以保留首页和资源。
   - 渠道策略、静态更新清单及安装任务的目标设计见[设备更新管理](update-channel-policy.md)，实施状态以该专题为准。
   - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。预览标签位于 `dev` 的第一父提交链。`sync-config.py` 生成 MSI 的三段数字版本 `主版本.次版本.Android 构建号`，使同版本线的预览版与正式版按构建号升级。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，涉及 Windows 安装或更新的正式版在审批前验证两种安装包的覆盖安装。Windows Installer 比较产品版本时只使用前三段。MSI 使用的 Tauri WiX 模板随固定 CLI 版本维护，并校验成品动作表中停服、旧包移除、文件安装及恢复的顺序。
-  - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
+  - **桌面端先传安装包和签名、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
   - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。
   - **macOS 打包**：GitHub Actions 使用 `macos-26` ARM64 runner。客户端和两个 Go sidecar 共用 Tauri 配置中的最低系统版本（macOS 12.3）。打包后校验应用签名、二进制架构和 Mach-O 最低系统版本。
   - **前端单次构建跨平台复用**：`build-client.yml` 由 `build-web` 统一产出前端静态产物并注入同一 `XDESK_BUILD_ID`，再分发给 Windows / macOS / Linux 矩阵，确保三端产物与构建号一致。

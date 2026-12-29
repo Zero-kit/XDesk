@@ -403,6 +403,7 @@
     <string name="connect_view_description">跟随远端光标，禁用本地输入</string>
     <string name="stream_connection_mode">连接模式</string>
     <string name="update_package_mismatch">APK 的包名、版本或构建号与更新信息不符。</string>
+    <string name="update_signature_invalid">更新签名或受信公钥缺失或无效，已取消安装。</string>
     <string name="update_checksum_mismatch">安装包校验失败，请重试</string>
     <string name="show_password">显示密码</string>
     <string name="hide_password">隐藏密码</string>

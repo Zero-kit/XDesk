@@ -148,12 +148,32 @@ pub(super) fn update_log(message: &str) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let path = std::env::temp_dir().join("xdesk-update.log");
+    let state = crate::host_manager::HostProcessManager::state_dir();
+    if !state.is_absolute() { return; }
+    let mut dirs = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dirs.mode(0o700);
+    }
+    if dirs.recursive(true).create(&state).is_err()
+        || !fs::symlink_metadata(&state).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let path = state.join("update.log");
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        return;
+    }
     let truncate = fs::metadata(&path)
         .map(|m| m.len() > MAX_UPDATE_LOG_BYTES)
         .unwrap_or(false);
     let mut opts = fs::OpenOptions::new();
     opts.create(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
     if truncate {
         opts.truncate(true);
     } else {

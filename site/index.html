@@ -1043,7 +1043,7 @@ XDESK_TURN_DENY_PRIVATE=true \\
       zh: [
         ["XDesk 和 RustDesk / Parsec / Moonlight 的定位有什么区别？", "XDesk 面向自托管的个人和小团队。登录账号即可查看设备。单个 Go 程序内置 Web 控制台、信令、SQLite 和 TURN。Web 与桌面端可独立使用双栏文件管理和多标签终端。串流支持 FPS 智能鼠标，兼容设备可用 4:4:4 提升文字清晰度。"],
         ["没有公网 IP 或在公司严格防火墙下能连吗？", "如果两端都能通过 TCP 访问服务端并建立 WebSocket 连接，可使用单端口 WS 中转。反向代理需支持 WebSocket 升级。浏览器中转解码需要支持 WebCodecs 的安全上下文。"],
-        ["macOS 更新客户端后需要重新勾「屏幕录制」权限吗？", "使用固定证书（例如本地固定签名证书 XDesk Local Sign）签名打包即可在覆盖升级后保持 macOS TCC 屏幕录制与辅助功能权限不失效。"],
+        ["macOS 更新客户端后需要重新勾「屏幕录制」权限吗？", "更新后请检查系统设置中的屏幕录制与辅助功能授权。签名身份变化时，macOS 可能要求重新授权。"],
         ["Windows 锁屏界面或弹出 UAC 权限框时能远程点吗？", "可以。在被控 Windows 客户端的「本机被控设置」中启用「Windows 系统服务模式」，即可在锁屏与 UAC 安全桌面下正常采集画面并注入键鼠。"],
         ["无显示器的主机（Mac mini / 无头 Windows）怎么用？", "macOS 原生支持按需创建虚拟显示器；Windows 安装 VirtualDrivers VDD 驱动后即可在无物理屏时自动创建虚拟屏，或随时给现有主屏添加一块无线副屏。"],
         ["官方会收集我的任何设备或连接数据吗？", "不会。服务端完全自托管在你自己的 VPS / NAS 上，SQLite 数据库仅保存在本地挂载卷中；客户端更新仅向静态 GitHub Pages 清单拉取版本号元数据。"]
@@ -1051,7 +1051,7 @@ XDESK_TURN_DENY_PRIVATE=true \\
       en: [
         ["How does XDesk differ from RustDesk, Parsec, or Moonlight?", "Individuals and small teams can self-host XDesk and sign in to see their devices. One Go binary bundles the web console, signaling, SQLite and TURN. Browser and desktop clients offer standalone file management and multi-tab terminals. Streams support FPS smart mouse and sharper 4:4:4 text on compatible devices."],
         ["Does it work behind strict corporate firewalls without UDP?", "A single-port WS relay can work if both endpoints can open WebSockets to the server over TCP. Reverse proxies must support WebSocket upgrades. Browser relay decoding requires WebCodecs in a secure context."],
-        ["Do macOS Screen Recording permissions persist across updates?", "Yes—signing local/personal macOS builds with a fixed certificate preserves macOS TCC Screen Recording and Accessibility grants across upgrades."],
+        ["Do macOS Screen Recording permissions persist across updates?", "Check Screen Recording and Accessibility in System Settings after upgrading. macOS may request permission again if the signing identity changed."],
         ["Can I interact with Windows UAC prompts and the lock screen?", "Yes. Enable Windows Service Mode in Host Settings to capture and control secure desktops and lock screens."],
         ["What about headless hosts without a physical monitor?", "macOS creates native virtual displays on demand; Windows supports VirtualDrivers VDD for both headless fallback and wireless secondary displays."],
         ["Does XDesk collect telemetry or route traffic through third-party servers?", "No. Everything runs on your own server and SQLite volume. Update checks only fetch static JSON catalogs from GitHub Pages."]

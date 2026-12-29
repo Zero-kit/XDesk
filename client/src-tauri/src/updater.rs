@@ -6,7 +6,7 @@ mod verify;
 
 use self::http::{get_response, get_text, update_log};
 pub use self::install::launch_silent_installer;
-use self::verify::verify_release_sha256;
+use self::verify::verify_release_signature;
 pub(crate) use self::verify::compute_file_sha256;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -218,7 +218,8 @@ pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> 
             "linux"
         };
         let checksum_name = format!("SHA256SUMS-{platform}.txt");
-        if let Some(asset) = info.assets.iter_mut().find(|asset| asset.name == checksum_name) {
+        let checksum_url = format!("https://github.com/{GITHUB_REPO}/releases/download/{}/{checksum_name}", info.tag_name);
+        if let Some(asset) = info.assets.iter_mut().find(|asset| asset.name == checksum_name && asset.download_url == checksum_url) {
             asset.build_id = match get_text("desktop build identity", &asset.download_url, 4, 8) {
                 Ok(text) => text
                     .lines()
@@ -295,6 +296,7 @@ pub fn current_update_digest(url: &str, preview: bool) -> Result<String, String>
             .find(|asset| {
                 let default_arch = if cfg!(target_os = "macos") { "aarch64" } else { "x86_64" };
                 asset.download_url == url
+                    && url == format!("https://github.com/{GITHUB_REPO}/releases/download/{}/{}", release.tag_name, asset.name)
                     && is_desktop_installer(&asset.name, std::env::consts::OS)
                     && installer_matches_arch(&asset.name, release.arch, default_arch)
             })
@@ -472,7 +474,7 @@ where
         }
     }
 
-    verify_release_sha256(clean_base, &dest)?;
+    verify_release_signature(clean, &dest)?;
 
     Ok(DownloadedInstaller { directory, path: dest })
 }

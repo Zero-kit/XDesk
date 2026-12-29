@@ -249,6 +249,9 @@ class AppUpdater(context: Context) {
                 sha256DigestPattern.matches(fresh.apkDigest)) { msgText(R.string.check_failed) }
         }
         confirmCandidate()
+        // Authenticate the expected digest before accepting a cached or newly
+        // downloaded APK. Both paths separately hash the actual file bytes.
+        withContext(Dispatchers.IO) { verifyApkSignature(candidate) }
         val file = downloadApk(context, candidate.downloadUrl, candidate.latestVersion, candidate.apkDigest, onVerifying, onProgress).getOrThrow()
         withContext(Dispatchers.IO) {
             val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
@@ -262,6 +265,21 @@ class AppUpdater(context: Context) {
         }
         check(getUpdateChannel(context) == channel) { msgText(R.string.check_failed) }
         file
+    }
+
+    private fun verifyApkSignature(candidate: AppUpdateInfo) {
+        val failure = msgText(R.string.update_signature_invalid)
+        check(BuildConfig.UPDATE_PUBLIC_KEY.isNotEmpty()) { failure }
+        val signature = openApkDownload(candidate.downloadUrl + ".ed25519").use { resp ->
+            check(resp.isSuccessful) { failure }
+            val source = resp.body?.source() ?: error(failure)
+            check(!source.request(128)) { failure }
+            source.readUtf8()
+        }
+        check(com.xdesk.core.mobilecore.Mobilecore.verifyApkSignature(
+            BuildConfig.UPDATE_PUBLIC_KEY, "v${candidate.latestVersion}", candidate.assetName,
+            candidate.latestBuildCode.toLong(), candidate.apkDigest.removePrefix("sha256:"), signature
+        )) { failure }
     }
 
     private fun openApkDownload(downloadUrl: String): Response {

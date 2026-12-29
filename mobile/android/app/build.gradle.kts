@@ -34,6 +34,8 @@ android {
         targetSdk = 37
         versionCode = releaseConfig["androidVersionCode"] as Int
         versionName = releaseConfig["version"] as String
+        val updatePublicKey = System.getenv("XDESK_UPDATE_PUBLIC_KEY").orEmpty()
+        buildConfigField("String", "UPDATE_PUBLIC_KEY", groovy.json.JsonOutput.toJson(updatePublicKey))
         buildConfigField("String", "GITHUB_REPO", groovy.json.JsonOutput.toJson(releaseConfig["githubRepo"]))
 
         buildConfigField("String", "DEFAULT_SERVER_URL", groovy.json.JsonOutput.toJson(defaultServerUrl))

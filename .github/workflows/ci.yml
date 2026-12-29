@@ -120,7 +120,7 @@ jobs:
           cd server
           export XDESK_MEDIA_LIBRARY="$RUNNER_TEMP/media/libxdesk_media.so"
           XDESK_TEST_X11=1 xvfb-run -a -s "-screen 0 320x240x24 -nolisten tcp -noreset" \
-            go test ./internal/hostagent -run '^TestMedia(X11|Wayland|Rejects)' -count=1
+            go test ./internal/hostagent/... -run '^TestMedia(X11|Wayland|Rejects)' -count=1
 
       - name: Check workflows and unused Go code across build targets
         run: |

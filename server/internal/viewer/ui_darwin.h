@@ -60,8 +60,6 @@ extern void xdeskViewerOnKey(int vk, int down);
 extern void xdeskViewerInputFocus(int focused);
 extern void xdeskViewerOnPrefs(char *quality, int fps);
 extern void xdeskViewerOnMouseMode(int mode);
-extern void xdeskViewerOnTransportMode(char *mode);
-void xdesk_viewer_set_transport_mode(const char *mode);
 extern void xdeskViewerOnShortcut(char *combo);
 extern char *xdeskViewerRemoteShortcuts(void);
 extern void xdeskViewerHidden(int hidden);

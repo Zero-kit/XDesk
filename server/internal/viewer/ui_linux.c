@@ -644,14 +644,8 @@ static int process_window_events(SDL_Window *win, LinuxGamepadSlot *gamepads, in
                         xdeskLinuxToggleChroma();
                         continue;
                     }
-                    if (key == SDL_SCANCODE_M) {
-                        if (mod & KMOD_SHIFT) {
-                            if (targets->management_tab >= 0) xdeskLinuxManageDisplay(0);
-                        } else {
-                            const char *modes[3] = {"auto", "turn", "ws-relay"};
-                            g_state.transport_idx = (g_state.transport_idx + 1) % 3;
-                            xdeskLinuxOnTransportMode((char *)modes[g_state.transport_idx]);
-                        }
+                    if (key == SDL_SCANCODE_M && (mod & KMOD_SHIFT)) {
+                        if (targets->management_tab >= 0) xdeskLinuxManageDisplay(0);
                         continue;
                     }
                     if (key == SDL_SCANCODE_D) {
@@ -778,7 +772,7 @@ static int draw_video_frame(SDL_Renderer *ren, const LinuxVideoTexture *video, i
     return rendered;
 }
 
-void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels) {
+void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels) {
     pthread_mutex_lock(&g_state.mu);
     if (close_requested) {
         pthread_mutex_unlock(&g_state.mu);
@@ -795,12 +789,6 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     if (title) {
         snprintf(g_state.base_title, sizeof(g_state.base_title), "%s", title);
     }
-    if (transport_mode && strcmp(transport_mode, "turn") == 0) {
-        g_state.transport_idx = 1;
-    } else if (transport_mode && strcmp(transport_mode, "ws-relay") == 0) {
-        g_state.transport_idx = 2;
-    }
-
     pthread_mutex_unlock(&g_state.mu);
 
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");

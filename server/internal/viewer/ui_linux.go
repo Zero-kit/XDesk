@@ -155,14 +155,6 @@ func xdeskLinuxToggleChroma() {
 	}
 }
 
-//export xdeskLinuxOnTransportMode
-func xdeskLinuxOnTransportMode(mode *C.char) {
-	s := currentLinuxViewerSession()
-	if s != nil {
-		go s.SetTransportMode(C.GoString(mode))
-	}
-}
-
 //export xdeskLinuxNextDisplay
 func xdeskLinuxNextDisplay() {
 	s := currentLinuxViewerSession()
@@ -573,8 +565,6 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
-	cMode := C.CString(s.cfg.TransportMode)
-	defer C.free(unsafe.Pointer(cMode))
 
 	if img, _, err := image.Decode(bytes.NewReader(linuxViewerIconPNG)); err == nil {
 		b := img.Bounds()
@@ -626,7 +616,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	defer C.free(unsafe.Pointer(resumeControl))
 	viewPixels := linuxViewButtonPixels()
 	defer context.AfterFunc(ctx, func() { C.xdesk_linux_close() })()
-	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls, viewOnly, viewLabel,
+	C.xdesk_linux_run(cTitle, clip, audio, tools, controls, viewOnly, viewLabel,
 		enableView, resumeControl, (*C.uint8_t)(unsafe.Pointer(&viewPixels[0])))
 }
 

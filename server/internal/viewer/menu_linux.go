@@ -32,7 +32,7 @@ func linuxDarkMenu() int {
 }
 
 func linuxControlsHint(s *Session) string {
-	hint := Localized("Ctrl+Alt+O 会话 · Ctrl+Alt+A 声音 · Ctrl+Alt+M 连接 · Ctrl+Shift+I 性能", "Ctrl+Alt+O Session · Ctrl+Alt+A Audio · Ctrl+Alt+M Transport · Ctrl+Shift+I Stats")
+	hint := Localized("Ctrl+Alt+O 会话 · Ctrl+Alt+A 声音 · Ctrl+Shift+I 性能", "Ctrl+Alt+O Session · Ctrl+Alt+A Audio · Ctrl+Shift+I Stats")
 	if s.fixedScreenShare() {
 		return hint
 	}

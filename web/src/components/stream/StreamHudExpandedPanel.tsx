@@ -53,7 +53,6 @@ interface StreamHudExpandedPanelProps {
   quality: {
     chroma444: boolean;
     chromaPending: boolean;
-    transportModePref: ControllerPreferences["transportMode"];
     activeDisplay?: RemoteDisplay;
     applied: {
       quality: ControllerPreferences["quality"] | null;
@@ -61,7 +60,6 @@ interface StreamHudExpandedPanelProps {
       bitrate: number;
     } | null;
     onToggleChroma444: () => void;
-    onTransportPrefChange: (next: ControllerPreferences["transportMode"]) => void;
     onQualityChange: (q: ControllerPreferences["quality"]) => void;
     onFpsCapChange: (f: ControllerPreferences["fpsCap"]) => void;
   };
@@ -107,11 +105,9 @@ export function StreamHudExpandedPanel({
   quality: {
     chroma444,
     chromaPending,
-    transportModePref,
     activeDisplay,
     applied,
     onToggleChroma444,
-    onTransportPrefChange,
     onQualityChange,
     onFpsCapChange,
   },
@@ -332,19 +328,6 @@ export function StreamHudExpandedPanel({
         )}
       </div>
       <div className="hud-options pt-2 border-t border-border/60">
-        <div className="flex items-center gap-2">
-          {tr("connectLabel")}
-          <SegmentedControl
-            ariaLabel={tr("connectionMode")}
-            value={transportModePref}
-            onChange={onTransportPrefChange}
-            options={[
-              { value: "auto", label: tr("autoLabel") },
-              { value: "turn", label: "TURN" },
-              { value: "ws-relay", label: tr("wsRelay") },
-            ]}
-          />
-        </div>
         {!viewOnly && (
           <div className="flex items-center gap-2">
             {tr("mouse")}

@@ -142,7 +142,7 @@ Linux 被控端按桌面环境准备采集依赖。
 - **Windows 系统键捕获**　查看器获得焦点且允许控制时，可以把 Win 键和 Alt+Tab 等系统组合键发送给主机。控制通道积压到队列上限时，本机会恢复处理当次系统键，并清除远端按住的输入。
 - **设备详情**　Web、桌面和 Android 都可以点设备名称查看完整 ID、系统、显卡、显示规格及备注。远程更新超时后，从「更新渠道 → 重试更新」确认旧安装器已退出，再核对设备上报的版本。
 - **远端快捷键**　Web 点「发送组合键」，Windows 和 macOS 查看器打开「操作」，Linux 按 `Ctrl+Alt+O`，Android 展开串流工具栏的「常用快捷键」。可用操作随被控端系统和权限变化。普通组合键会保留已经按住的修饰键，Wayland 上需先授予键盘控制权限。Android 的「显示与工具」可以刷新画面或将当前视频帧保存为 PNG。
-- **Linux 原生查看器**　`Ctrl+Alt+O` 打开会话菜单，可按权限操作隐私黑屏、电源、刷新画面、重新连接、本地截图、剪贴板、光标和 Cmd / Ctrl 键互换。`Ctrl+Alt+M` 切换连接模式，`Ctrl+Alt+D` 切换显示器，`Ctrl+Alt+Shift+M` 管理显示器（仅 Windows 主机），没有可用操作时会在串流窗口内提示。`Ctrl+Alt+C` 切换 4:4:4 文字模式，`Ctrl+Alt+1/2/3` 切换画质。
+- **Linux 原生查看器**　`Ctrl+Alt+O` 打开会话菜单，可按权限操作隐私黑屏、电源、刷新画面、重新连接、本地截图、剪贴板、光标和 Cmd / Ctrl 键互换。连接模式在连接前选择，`Ctrl+Alt+D` 切换显示器，`Ctrl+Alt+Shift+M` 管理显示器（仅 Windows 主机），没有可用操作时会在串流窗口内提示。`Ctrl+Alt+C` 切换 4:4:4 文字模式，`Ctrl+Alt+1/2/3` 切换画质。
 - **静态降帧检查**　Windows 和 macOS 原生采集、Linux X11 的 FFmpeg 采集在画面静止时目标约为 `1 FPS`，Windows FFmpeg 硬编完全静止时可能为 `0 FPS`。时钟、光标闪烁或移动窗口会触发更新。
 - **Windows 显卡编码路径**：在「本机被控设置 → 视频编码偏好」可指定优先 AMD AMF / NVIDIA NVENC / Intel QSV。查看 `%APPDATA%\.xdesk\host.log` 中的 `[capture] active pipeline=` 确认实际路径。运行 `xdesk-gpu-check.exe`（加 `-hevc` 或 `-audio`）可单独压测原生 GPU 编码与 WASAPI 音频采集。音频诊断按实际解码样本计算峰值，支持总时长最多 120 毫秒的 Opus 包。
 - **剪贴板**　Windows 和 macOS 查看器在「操作 → 剪贴板同步」中设置本次会话的同步范围，Linux 在会话菜单的「输入设置 → 剪贴板」中调整。桌面主机支持文本和 PNG 图片（上限 4 MiB）。Linux 在 Wayland 下优先成对使用 `wl-copy` 和 `wl-paste`，缺少任一工具时读写都使用可用的 `xclip`。Web 自动同步下的 `Ctrl/Cmd+V` 和触屏软键盘的「粘贴」会等主机确认写入。写入失败、等待超过 6 秒或页面失焦时取消粘贴，避免误用旧内容。浏览器权限受限时可尝试 HTTPS。

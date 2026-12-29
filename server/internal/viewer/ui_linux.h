@@ -18,7 +18,7 @@ void xdesk_linux_set_stream_hint(const uint8_t *rgba);
 #define XD_VIEW_W 34
 #define XD_VIEW_H 26
 
-void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels);
+void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels);
 void xdesk_linux_close(void);
 enum { XD_CODEC_H264, XD_CODEC_HEVC, XD_CODEC_AV1 };
 int xdesk_linux_supports_av1(void);
@@ -61,7 +61,6 @@ extern void xdeskLinuxOnPrefs(char *quality, int fps);
 extern void xdeskLinuxOnMouseMode(int mode);
 extern void xdeskLinuxSyncClipboardImage(void);
 extern void xdeskLinuxToggleChroma(void);
-extern void xdeskLinuxOnTransportMode(char *mode);
 extern void xdeskLinuxOpenTool(int index);
 extern void xdeskLinuxNextDisplay(void);
 extern void xdeskLinuxOnAudio(int on);

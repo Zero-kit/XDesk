@@ -25,7 +25,6 @@ typedef struct {
     int video_h;
     int win_w;
     int win_h;
-    int transport_idx; // 0=auto, 1=turn, 2=ws-relay
 
     char base_title[256];
     int view_only;

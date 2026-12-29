@@ -100,20 +100,6 @@ func xdeskViewerOnPrefs(quality *C.char, fps C.int) {
 	}
 }
 
-//export xdeskViewerOnTransportMode
-func xdeskViewerOnTransportMode(mode *C.char) {
-	s := currentMacViewerSession()
-	if s != nil {
-		go s.SetTransportMode(C.GoString(mode))
-	}
-}
-
-func SetNativeTransportMode(mode string) {
-	m := C.CString(mode)
-	defer C.free(unsafe.Pointer(m))
-	C.xdesk_viewer_set_transport_mode(m)
-}
-
 func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
 	q, p := C.CString(quality), C.CString(pipeline)
 	defer C.free(unsafe.Pointer(q))
@@ -453,7 +439,6 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	if s.audio.on() {
 		audio = 1
 	}
-	SetNativeTransportMode(s.cfg.TransportMode)
 	if st, ok := loadViewerWindowState(); ok {
 		hasPos := C.int(0)
 		if st.HasPos {

@@ -101,8 +101,6 @@ interface StreamHudBarProps {
     pointerLocked: boolean;
   };
   quality: {
-    transportModePref: ControllerPreferences["transportMode"];
-    onTransportPrefChange: (next: ControllerPreferences["transportMode"]) => void;
     chroma444: boolean;
     chromaPending: boolean;
     onToggleChroma444: () => void;
@@ -195,8 +193,6 @@ export function StreamHudBar({
     pointerLocked,
   },
   quality: {
-    transportModePref,
-    onTransportPrefChange,
     chroma444,
     chromaPending,
     onToggleChroma444,
@@ -706,11 +702,9 @@ export function StreamHudBar({
               quality={{
                 chroma444,
                 chromaPending,
-                transportModePref,
                 activeDisplay,
                 applied,
                 onToggleChroma444,
-                onTransportPrefChange,
                 onQualityChange,
                 onFpsCapChange,
               }}

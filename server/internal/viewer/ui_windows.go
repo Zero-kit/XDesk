@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -137,9 +136,6 @@ const (
 	cmdFPS60           = 1101
 	cmdFPS120          = 1102
 	cmdFPS144          = 1103
-	cmdTransAuto       = 1201
-	cmdTransTurn       = 1202
-	cmdTransWS         = 1203
 	cmdNextDisplay     = 1301
 	cmdToggleAudio     = 1401
 	cmdSyncClip        = 1402
@@ -264,7 +260,6 @@ type winUIState struct {
 	quality           string
 	fps               int
 	maxFPS            int
-	transport         string
 	hiddenDisplays    map[uint32]bool
 	detachedDisplays  map[uint32]bool
 	displayTabs       []DisplayTab
@@ -301,7 +296,6 @@ type kbdLLHookStruct struct {
 
 var (
 	winUI = &winUIState{
-		transport:   "auto",
 		cursorShape: "default",
 	}
 	winWndProcOnce  sync.Once
@@ -523,17 +517,11 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 		procSetProcessDPIAware.Call()
 	}
 
-	normTransport := strings.ToLower(strings.TrimSpace(s.cfg.TransportMode))
-	if normTransport != "turn" && normTransport != "ws-relay" {
-		normTransport = "auto"
-	}
-
 	winUI.mu.Lock()
 	winUI.sess = s
 	winUI.baseTitle = title
 	winUI.quality = s.cfg.Quality
 	winUI.fps = s.cfg.FPSCap
-	winUI.transport = normTransport
 	winUI.audioOn = s.audio.on()
 	winUI.mu.Unlock()
 

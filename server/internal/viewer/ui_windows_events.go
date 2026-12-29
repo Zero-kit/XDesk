@@ -61,24 +61,6 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		s.changeNativeStreamPrefs("", 120)
 	case cmdFPS144:
 		s.changeNativeStreamPrefs("", 144)
-	case cmdTransAuto:
-		winUI.mu.Lock()
-		winUI.transport = "auto"
-		winUI.mu.Unlock()
-		refreshWinTitleAndBar()
-		go s.SetTransportMode("auto")
-	case cmdTransTurn:
-		winUI.mu.Lock()
-		winUI.transport = "turn"
-		winUI.mu.Unlock()
-		refreshWinTitleAndBar()
-		go s.SetTransportMode("turn")
-	case cmdTransWS:
-		winUI.mu.Lock()
-		winUI.transport = "ws-relay"
-		winUI.mu.Unlock()
-		refreshWinTitleAndBar()
-		go s.SetTransportMode("ws-relay")
 	case cmdNextDisplay:
 		cycleWinDisplay(s)
 	case cmdToggleAudio:

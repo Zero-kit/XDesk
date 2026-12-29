@@ -593,7 +593,6 @@ export function App() {
           iceServers={iceServers}
           prefs={preferencesForDevice(streamTarget.id, prefs)}
           onDevicePrefsChange={stream => { updateDevicePreference(streamTarget.id, { stream }); }}
-          onTransportPrefChange={transportMode => handlePrefsChange({ ...prefs, transportMode })}
           onDisconnect={() => {
             if (streamDeviceId) {
               if (window.parent !== window) {

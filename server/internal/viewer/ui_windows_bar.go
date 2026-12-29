@@ -77,7 +77,7 @@ const (
 	barHitNone = iota
 	barHitDisplay
 	barHitExtend
-	barHitTransport
+	barHitStatus
 	barHitQualEco
 	barHitQualBal
 	barHitQualOrg
@@ -817,10 +817,10 @@ func paintWinToolbar(hwnd uintptr) {
 		}
 		rc := winRect{Left: lx, Top: pillY, Right: lx + pillW, Bottom: pillY + pillH}
 		fill := cPillBg
-		if hoverID == barHitTransport {
+		if hoverID == barHitStatus {
 			fill = cPillHover
 		}
-		drawWinRoundBox(memDC, pressedWinRect(hwnd, barHitTransport, rc), rad, winControlColor(hwnd, barHitTransport, fill), cPillBorder, true)
+		drawWinRoundBox(memDC, pressedWinRect(hwnd, barHitStatus, rc), rad, winControlColor(hwnd, barHitStatus, fill), cPillBorder, true)
 
 		// Status dot
 		dotCol := cGrayDot
@@ -837,9 +837,9 @@ func paintWinToolbar(hwnd uintptr) {
 
 		procSelectObject.Call(memDC, fontReg)
 		chevRC := winRect{Left: rc.Right - sc(18), Top: rc.Top, Right: rc.Right - sc(4), Bottom: rc.Bottom}
-		drawWinText(memDC, "▾", chevRC, cTextMuted, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		drawWinText(memDC, "ⓘ", chevRC, cTextMuted, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 
-		item := barItem{id: barHitTransport, rect: rc}
+		item := barItem{id: barHitStatus, rect: rc, tip: Localized("性能监控面板", "Performance panel")}
 		if textW > txtRC.Right-txtRC.Left {
 			item.tip = hudStr
 		}
@@ -878,7 +878,6 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 	for id, isHidden := range winUI.detachedDisplays {
 		hidden[id] = isHidden
 	}
-	tr := winUI.transport
 	quality, fps, maxFPS := winUI.quality, winUI.fps, winUI.maxFPS
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
@@ -972,12 +971,8 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 		} else if choice > 0 {
 			restoreWinDisplay(s, tabs[choice-1].ID)
 		}
-	case barHitTransport:
-		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
-			{Label: Localized("自动 (优先直连)", "Auto (prefer direct)"), Cmd: cmdTransAuto, Checked: tr == "auto"},
-			{Label: Localized("TURN 中继 (UDP)", "TURN relay (UDP)"), Cmd: cmdTransTurn, Checked: tr == "turn"},
-			{Label: Localized("WS 中转 (单端口)", "WS relay (single port)"), Cmd: cmdTransWS, Checked: tr == "ws-relay"},
-		})
+	case barHitStatus:
+		handleWinCommand(hwnd, cmdMetricsHUD)
 	case barHitVideoPrefs:
 		if s == nil || s.fixedScreenShare() {
 			return

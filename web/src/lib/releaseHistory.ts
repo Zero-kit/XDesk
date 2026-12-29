@@ -1,6 +1,4 @@
-import { compareSemver } from "./semver.ts";
-
-const releaseTag = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+import { compareSemver, isVersion } from "./semver.ts";
 
 export function normalizeReleaseSource(source: string): string | null {
   try {
@@ -22,7 +20,8 @@ export function splitExternalReleaseTags(
   previews: boolean,
 ): { newer: string[]; older: string[] } {
   const unique = new Set(tags.filter((tag): tag is string =>
-    typeof tag === "string" && releaseTag.test(tag) && !known.has(tag) && (previews || !tag.includes("-")),
+    isVersion(tag) && tag.startsWith("v") && tag === tag.trim() && !tag.includes("+") &&
+    !known.has(tag) && (previews || !tag.includes("-")),
   ));
   const newer: string[] = [];
   const older: string[] = [];

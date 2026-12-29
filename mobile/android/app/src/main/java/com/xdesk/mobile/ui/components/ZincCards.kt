@@ -24,14 +24,20 @@ internal fun ZincErrorBanner(text: String) {
 }
 
 @Composable
-internal fun ZincCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun ZincCardSurface(content: @Composable () -> Unit) {
     val colors = XDeskColors
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         color = colors.surface,
         border = BorderStroke(1.dp, colors.border),
-    ) {
+        content = content,
+    )
+}
+
+@Composable
+internal fun ZincCard(content: @Composable ColumnScope.() -> Unit) {
+    ZincCardSurface {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

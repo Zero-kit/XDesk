@@ -476,3 +476,16 @@ where
 
     Ok(DownloadedInstaller { directory, path: dest })
 }
+
+#[test]
+fn shared_version_ordering() {
+    for line in include_str!("../../../config/testdata/semver.tsv").lines() {
+        let mut fields = line.split('\t');
+        let a = semver::Version::parse(fields.next().unwrap());
+        let b = semver::Version::parse(fields.next().unwrap()).unwrap();
+        match fields.next().unwrap() {
+            "invalid" => assert!(a.is_err(), "{line}"),
+            expected => assert_eq!(a.unwrap().cmp_precedence(&b) as i8, expected.parse::<i8>().unwrap(), "{line}"),
+        }
+    }
+}

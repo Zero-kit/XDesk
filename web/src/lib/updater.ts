@@ -5,7 +5,7 @@ import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from ".
 import { desktopChecksumManifest, newerDesktopBuild } from "./desktopBuild.ts";
 import { APP_VERSION, GITHUB_REPO } from "./product.ts";
 export { compareSemver } from "./semver.ts";
-import { compareSemver } from "./semver.ts";
+import { compareSemver, isVersion } from "./semver.ts";
 
 const APP_BUILD_TIME =
   typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
@@ -154,7 +154,7 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
         }
         const manifest = await res.json() as UpdateManifest;
         const latest = manifest.schema === 1 && Array.isArray(manifest.releases)
-          ? manifest.releases.filter(release => !release.draft && release.tag_name && (channel === "preview" || !release.tag_name.includes("-")))
+          ? manifest.releases.filter(release => !release.draft && isVersion(release.tag_name) && (channel === "preview" || !release.tag_name.includes("-")))
             .sort((a, b) => compareSemver(b.tag_name!, a.tag_name!))[0]
           : undefined;
         if (!latest) throw new Error(tr("checkFailed"));
@@ -173,7 +173,7 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
 
   const isServerCheck = Boolean(currentVersionOverride);
   const currentVersion = normalizeVersion(currentVersionOverride || APP_VERSION);
-  if (!rel.tag_name?.trim()) throw new Error(tr("checkFailed"));
+  if (!isVersion(rel.tag_name) || !isVersion(currentVersionOverride || APP_VERSION)) throw new Error(tr("checkFailed"));
   const latestVersion = normalizeVersion(rel.tag_name);
   const releaseUrl =
     rel.release_url || rel.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`;

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"golang.org/x/mod/semver"
@@ -313,9 +314,18 @@ func taskAuditDetail(task *UpdateTask, status string) string {
 	return fmt.Sprintf("%s · %s · %s", task.ID, task.Version, status)
 }
 
+// ValidUpdateTag requires a v-prefixed version with all three core fields.
+// x/mod also accepts abbreviated versions such as v1 and v1.2.
+func ValidUpdateTag(v string) bool {
+	core, _, _ := strings.Cut(v, "-")
+	core, _, _ = strings.Cut(core, "+")
+	return strings.Count(core, ".") == 2 && semver.IsValid(v)
+}
+
 func satisfiesUpdateTarget(task *UpdateTask, report TaskReport) bool {
 	local, desired := "v"+report.Version, "v"+task.Version
-	return semver.IsValid(local) && semver.Compare(local, desired) >= 0 && report.BuildCode >= task.BuildCode
+	return ValidUpdateTag(local) && ValidUpdateTag(desired) &&
+		semver.Compare(local, desired) >= 0 && report.BuildCode >= task.BuildCode
 }
 
 func validTaskReport(task *UpdateTask, report TaskReport) bool {

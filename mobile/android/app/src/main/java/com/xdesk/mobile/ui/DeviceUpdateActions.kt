@@ -33,6 +33,6 @@ internal fun reviewTimedOutUpdate(
         (current.buildCode > 0 && report.reportedBuildCode <= 0)) return null
     return UpdateRetryReview(
         taskId, report.revision, report.epoch, report.reportedVersion, report.reportedBuildCode,
-        compareSemver(report.reportedVersion, current.version) >= 0 && report.reportedBuildCode >= current.buildCode,
+        (compareSemver(report.reportedVersion, current.version) ?: -1) >= 0 && report.reportedBuildCode >= current.buildCode,
     )
 }

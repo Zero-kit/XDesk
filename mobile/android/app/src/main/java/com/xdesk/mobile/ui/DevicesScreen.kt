@@ -184,7 +184,7 @@ fun DevicesScreen(
         if (serverVersion.isBlank()) emptyList()
         else devices.filter { d ->
             d.canManageDesktop(localDeviceId) && d.id in eligible &&
-                d.version.isNotBlank() && compareSemver(serverVersion, d.version) > 0
+                d.version.isNotBlank() && (compareSemver(serverVersion, d.version) ?: -1) > 0
         }
     }
     suspend fun scheduleQuickUpdate(id: String): RemoteUpdateTask? {

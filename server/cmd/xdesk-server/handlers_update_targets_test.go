@@ -32,6 +32,13 @@ func TestResolveUpdateTargetVersionedAndroidPlatform(t *testing.T) {
 	}
 }
 
+func TestResolveUpdateTargetSkipsIncompleteVersion(t *testing.T) {
+	catalog := releaseCatalog{Schema: 1, Releases: []catalogRelease{{Tag: "v2.0"}, androidTestRelease()}}
+	if target, ok := resolveUpdateTarget(catalog, "stable", "android", ""); !ok || target.Version != "1.2.3" {
+		t.Fatalf("incomplete tag masked valid release: %+v, ok=%v", target, ok)
+	}
+}
+
 func TestResolveUpdateTargetRejectsInvalidAndroidAssets(t *testing.T) {
 	r := androidTestRelease()
 	if _, ok := resolveUpdateTarget(releaseCatalog{Schema: 1, Releases: []catalogRelease{r, r}}, "stable", "Android", ""); ok {

@@ -194,7 +194,7 @@ func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer st
 	var release catalogRelease
 	duplicate := false
 	for _, candidate := range catalog.Releases {
-		if candidate.Draft || !semver.IsValid(candidate.Tag) ||
+		if candidate.Draft || !store.ValidUpdateTag(candidate.Tag) ||
 			(channel != "preview" && (candidate.Preview || semver.Prerelease(candidate.Tag) != "")) {
 			continue
 		}

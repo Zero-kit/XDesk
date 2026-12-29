@@ -11,6 +11,16 @@ import com.xdesk.mobile.BuildConfig
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class AppUpdaterTest {
+    @Test
+    fun sharedVersionOrdering() {
+        java.io.File("../../../config/testdata/semver.tsv").forEachLine { line ->
+            val (a, b, expected) = line.split('\t')
+            assertEquals(line, expected.toIntOrNull(), compareSemver(a, b))
+            assertEquals(line, expected.toIntOrNull()?.let { -it }, compareSemver(b, a))
+        }
+        assertEquals(1, compareSemver("v0.5.6", "0.5.6-rc.2"))
+    }
+
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
@@ -83,13 +93,6 @@ class AppUpdaterTest {
         assertFalse(apk.matchesApkSha256(expected))
         apk.delete()
         assertFalse(apk.matchesApkSha256(expected))
-    }
-
-    @Test
-    fun comparesPrereleaseVersionsUsingTheSharedOrder() {
-        assertTrue(compareSemver("0.5.6-rc.1", "0.5.5") > 0)
-        assertTrue(compareSemver("v0.5.6", "0.5.6-rc.2") > 0)
-        assertTrue(compareSemver("0.5.6-rc.2", "0.5.6-rc.10") < 0)
     }
 
     @Test

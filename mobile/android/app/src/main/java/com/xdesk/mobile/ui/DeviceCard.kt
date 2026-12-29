@@ -1,6 +1,7 @@
 package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincCardSurface
 import com.xdesk.mobile.ui.components.ZincStatusPill
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincButtonVariant
@@ -158,7 +159,7 @@ internal fun ZincDeviceCard(
     val canRemoteManage = canConnect && !isMobileDevice
     val canPreview = visible && canRemoteManage && !device.privacyActive
     val isOutdated = remember(serverVersion, device.version) {
-        serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
+        serverVersion.isNotBlank() && device.version.isNotBlank() && (compareSemver(serverVersion, device.version) ?: -1) > 0
     }
 
     var showLauncher by remember(device.id, canRemoteManage) { mutableStateOf(false) }
@@ -229,12 +230,7 @@ internal fun ZincDeviceCard(
         }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
-    ) {
+    ZincCardSurface {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

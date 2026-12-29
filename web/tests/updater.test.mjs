@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { compareSemver } from "../src/lib/semver.ts";
@@ -6,14 +7,13 @@ import { localPlatform } from "../src/lib/platform.ts";
 import { checkForUpdates } from "../src/lib/updater.ts";
 
 test("compareSemver orders core and prerelease versions properly", () => {
-  assert.equal(compareSemver("1.2.3", "1.2.3-rc.1"), 1);
-  assert.equal(compareSemver("1.2.3-rc.1", "1.2.3"), -1);
-  assert.equal(compareSemver("1.2.3-rc.2", "1.2.3-rc.1"), 1);
-  assert.equal(compareSemver("1.2.3-rc.10", "1.2.3-rc.2"), 1);
-  assert.equal(compareSemver("1.2.3-rc.1", "1.2.3-rc.1"), 0);
+  const cases = readFileSync(new URL("../../config/testdata/semver.tsv", import.meta.url), "utf8");
+  for (const line of cases.trim().split(/\r?\n/)) {
+    const [a, b, expected] = line.split("\t");
+    assert.equal(compareSemver(a, b), Number(expected), line);
+    assert.equal(compareSemver(b, a), expected === "0" ? 0 : -Number(expected), line);
+  }
   assert.equal(compareSemver("v1.2.4", "1.2.3"), 1);
-  assert.equal(compareSemver("1.2.3-alpha.1", "1.2.3-beta.1"), -1);
-  assert.equal(compareSemver("1.2.3-1", "1.2.3-alpha"), -1);
 });
 
 test("desktop update waits for the matching platform checksum manifest", async (t) => {
@@ -72,6 +72,7 @@ test("update checks ignore drafts in stable and preview manifests", async (t) =>
       schema: 1,
       releases: [
         { tag_name: "v999.0.0", draft: true },
+        { tag_name: "v999.0.0foo" },
         { tag_name: "v998.0.0-rc.2", draft: true },
         { tag_name: "v3.0.0-rc.1" },
         { tag_name: "v2.0.0" },

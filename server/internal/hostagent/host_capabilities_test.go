@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/stream"
 )
 
@@ -91,6 +93,8 @@ func TestConfirmedChromaFromSPS(t *testing.T) {
 
 func TestUnsupportedGamepadNotifiesOnce(t *testing.T) {
 	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4)}
+	var router gamepad.Router
+	ps.pads = router.Bind(t.Context(), func() bool { return true }, func(raw []byte) bool { return ps.sendControl(ps.rootCtx, raw, false, false) })
 	for i := range 3 {
 		p := stream.GamepadState{Index: 0, Buttons: uint16(i)}.Encode(uint32(i + 1))
 		ps.handleInputPacket(p[:])

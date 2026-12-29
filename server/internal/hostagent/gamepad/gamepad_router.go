@@ -1,6 +1,9 @@
-package hostagent
+// Package gamepad owns virtual controller slots, platform drivers and feedback.
+// The agent retains peer lifetime, input authorization and sequence checks.
+package gamepad
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -13,48 +16,68 @@ import (
 // A controller index is local to its connection. The OS has a shared pool
 // of virtual controllers. Keep ownership until reset, including while idle,
 // so a game's delayed force-feedback replies reach the correct player.
-type hostPad interface {
-	write(stream.GamepadState) string
-	close()
+type Device interface {
+	Write(stream.GamepadState) string
+	Close()
 }
+
+// Client identifies one transport independently of its signaling ID.
+// The caller serializes Route and Release with the session input lock.
+type Client struct {
+	ctx             context.Context
+	active          func() bool
+	send            func([]byte) bool
+	router          *Router
+	unavailablePads [4]string
+	gamepadNotice   string
+}
+
+func (r *Router) Bind(ctx context.Context, active func() bool, send func([]byte) bool) *Client {
+	return &Client{ctx: ctx, active: active, send: send, router: r}
+}
+func (c *Client) Context() context.Context { return c.ctx }
+func (c *Client) Release(index int) {
+	if index < 0 || index >= len(c.unavailablePads) {
+		return
+	}
+	c.unavailablePads[index] = ""
+	c.router.release(c, index)
+}
+
 type padBinding struct {
-	peer   *peerSession
+	peer   *Client
 	local  int
-	device hostPad
+	device Device
 
 	// Motor updates must never wait for the network on a driver thread.
 	feedback sync.Mutex
 	motors   [2]uint8
 	wake     chan struct{}
 }
-type padRouter struct {
+type Router struct {
 	mu      sync.Mutex
 	slots   [4]atomic.Pointer[padBinding]
-	open    func(*peerSession, int) (hostPad, string)
+	Open    func(*Client, int) (Device, string)
 	stopped bool
 }
 
-func (ps *peerSession) routeGamepad(pad stream.GamepadState) {
-	var notice string
-	if ps.pads == nil {
-		if pad != (stream.GamepadState{Index: pad.Index}) {
-			notice = "gamepad_unsupported"
-		}
-	} else {
-		notice = ps.pads.write(ps, pad)
+func (ps *Client) Route(pad stream.GamepadState) {
+	if pad.Index < 0 || pad.Index >= len(ps.unavailablePads) {
+		return
 	}
+	notice := ps.router.write(ps, pad)
 	if notice != "" && notice != ps.gamepadNotice {
 		payload, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": notice})
-		if ps.sendControl(ps.rootCtx, payload, false, false) {
+		if ps.send(payload) {
 			ps.gamepadNotice = notice
 		}
 	}
 }
 
-func (r *padRouter) write(ps *peerSession, pad stream.GamepadState) string {
+func (r *Router) write(ps *Client, pad stream.GamepadState) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped || ps.rootCtx.Err() != nil || ps.standby.Load() || ps.probing.Load() {
+	if r.stopped || ps.ctx.Err() != nil || !ps.active() {
 		return ""
 	}
 	if failed := ps.unavailablePads[pad.Index]; failed != "" {
@@ -70,7 +93,7 @@ func (r *padRouter) write(ps *peerSession, pad stream.GamepadState) string {
 			continue
 		}
 		if binding.peer == ps && binding.local == pad.Index {
-			return binding.device.write(pad)
+			return binding.device.Write(pad)
 		}
 	}
 	if pad == (stream.GamepadState{Index: pad.Index}) {
@@ -79,10 +102,10 @@ func (r *padRouter) write(ps *peerSession, pad stream.GamepadState) string {
 	if unused < 0 {
 		return "gamepad_full"
 	}
-	if r.open == nil {
+	if r.Open == nil {
 		return "gamepad_unsupported"
 	}
-	device, notice := r.open(ps, unused)
+	device, notice := r.Open(ps, unused)
 	// Failed opens are retried only after the next explicit reset. In
 	// particular a missing HID entitlement must not trigger a probe per frame.
 	if device == nil {
@@ -90,23 +113,23 @@ func (r *padRouter) write(ps *peerSession, pad stream.GamepadState) string {
 		return notice
 	}
 	r.slots[unused].Store(&padBinding{peer: ps, local: pad.Index, device: device})
-	if failure := device.write(pad); failure != "" {
+	if failure := device.Write(pad); failure != "" {
 		r.slots[unused].Store(nil)
-		device.close()
+		device.Close()
 		ps.unavailablePads[pad.Index] = failure
 		return failure
 	}
 	return notice
 }
 
-func (r *padRouter) rumble(index int, large, small uint8) {
+func (r *Router) Rumble(index int, large, small uint8) {
 	if index < 0 || index >= len(r.slots) {
 		return
 	}
 	r.rumbleBound(index, r.slots[index].Load(), large, small)
 }
 
-func (r *padRouter) rumbleBound(index int, b *padBinding, large, small uint8) {
+func (r *Router) rumbleBound(index int, b *padBinding, large, small uint8) {
 	if b == nil || index < 0 || index >= len(r.slots) || r.slots[index].Load() != b {
 		return
 	}
@@ -132,7 +155,7 @@ func (r *padRouter) rumbleBound(index int, b *padBinding, large, small uint8) {
 
 // The receiver cuts power after 800 ms without a refresh, even if a stop
 // gets lost. Refresh only while a motor is actually running.
-func (r *padRouter) play(index int, b *padBinding) {
+func (r *Router) play(index int, b *padBinding) {
 	ps := b.peer
 	var timer *time.Timer
 	for {
@@ -140,8 +163,8 @@ func (r *padRouter) play(index int, b *padBinding) {
 		level := b.motors
 		wake := b.wake
 		stopping := level == [2]uint8{}
-		portal := ps.portal.Load()
-		if ps.rootCtx.Err() != nil || ps.standby.Load() || ps.probing.Load() || ps.headless || (portal != nil && !portal.desktopGranted) || r.slots[index].Load() != b {
+
+		if ps.ctx.Err() != nil || !ps.active() || r.slots[index].Load() != b {
 			b.wake = nil
 			b.feedback.Unlock()
 			return
@@ -153,7 +176,7 @@ func (r *padRouter) play(index int, b *padBinding) {
 			Large uint8  `json:"large"`
 			Small uint8  `json:"small"`
 		}{"gp.rumble", b.local, level[0], level[1]})
-		ps.sendControl(ps.rootCtx, payload, false, false)
+		ps.send(payload)
 		if stopping {
 			b.feedback.Lock()
 			if b.motors == level {
@@ -171,7 +194,7 @@ func (r *padRouter) play(index int, b *padBinding) {
 			timer.Reset(250 * time.Millisecond)
 		}
 		select {
-		case <-ps.rootCtx.Done():
+		case <-ps.ctx.Done():
 			return
 		case <-wake:
 		case <-timer.C:
@@ -179,25 +202,25 @@ func (r *padRouter) play(index int, b *padBinding) {
 	}
 }
 
-func (r *padRouter) release(ps *peerSession, local int) {
+func (r *Router) release(ps *Client, local int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := range r.slots {
 		if b := r.slots[i].Load(); b != nil && b.peer == ps && b.local == local {
 			r.slots[i].Store(nil)
-			b.device.close()
+			b.device.Close()
 			return
 		}
 	}
 }
 
-func (r *padRouter) closeAll() {
+func (r *Router) CloseAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = true
 	for i := range r.slots {
 		if b := r.slots[i].Swap(nil); b != nil {
-			b.device.close()
+			b.device.Close()
 		}
 	}
 }

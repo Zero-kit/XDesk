@@ -1,6 +1,6 @@
 //go:build linux && uinputtest
 
-package hostagent
+package gamepad
 
 import (
 	"bytes"
@@ -56,11 +56,11 @@ func TestLinuxGamepadEvdevLoop(t *testing.T) {
 		t.Fatal("no event node for the newly created virtual device")
 	}
 	defer game.Close()
-	session := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 8)}
-	var router padRouter
+	var router Router
+	session, replies := testClient(t, &router)
 	router.slots[0].Store(&padBinding{peer: session, local: 2, device: &fakeHostPad{}})
-	defer router.closeAll()
-	pads := &linuxGamepads{rumble: router.rumble}
+	defer router.CloseAll()
+	pads := &linuxGamepads{rumble: router.Rumble}
 	pads.slots[0].file = f
 	defer func() { pads.Lock(); pads.releaseLocked(0); pads.Unlock() }()
 	readerDone := make(chan struct{})
@@ -82,7 +82,7 @@ func TestLinuxGamepadEvdevLoop(t *testing.T) {
 	}
 	for i, want := range [][2]uint8{{0x88, 0x33}, {0, 0}} {
 		select {
-		case pkt := <-session.relayCtrlCh:
+		case pkt := <-replies:
 			var reply struct {
 				Type         string
 				I            int

@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package hostagent
+package gamepad
 
 import "C"
 
@@ -41,7 +41,7 @@ type macMotor struct {
 	level, cutoff byte
 }
 
-func newMacHIDPad(router *padRouter, index int) *macHIDPad {
+func newMacHIDPad(router *Router, index int) *macHIDPad {
 	return &macHIDPad{router: router, index: index, motors: [2]macMotor{{cutoff: 2}, {cutoff: 2}}}
 }
 

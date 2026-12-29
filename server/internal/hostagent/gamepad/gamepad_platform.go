@@ -1,6 +1,6 @@
 //go:build windows || linux
 
-package hostagent
+package gamepad
 
 import "xdesk/server/internal/stream"
 
@@ -9,7 +9,7 @@ type platformPad struct {
 	release func(int)
 }
 
-func (p platformPad) write(s stream.GamepadState) string {
+func (p platformPad) Write(s stream.GamepadState) string {
 	return injectGamepadState(p.index, s.Buttons, s.LT, s.RT, s.LX, s.LY, s.RX, s.RY)
 }
-func (p platformPad) close() { p.release(p.index) }
+func (p platformPad) Close() { p.release(p.index) }

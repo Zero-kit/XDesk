@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 
@@ -96,9 +97,7 @@ type peerSession struct {
 	pointerMu           sync.Mutex // serialize a positioned button event with input-rt motion
 	gamepadMu           sync.Mutex
 	gamepadSeq          [4]uint32
-	pads                *padRouter
-	gamepadNotice       string
-	unavailablePads     [4]string
+	pads                *gamepad.Client
 	activeGamepads      atomic.Uint32
 	lastKeyMs           atomic.Int64
 }
@@ -125,9 +124,8 @@ func (ps *peerSession) resetGamepadSlotsLocked(seq uint32, force bool) {
 			continue
 		}
 		ps.activeGamepads.And(^(uint32(1) << i))
-		ps.unavailablePads[i] = ""
 		if ps.pads != nil {
-			ps.pads.release(ps, i)
+			ps.pads.Release(i)
 		}
 	}
 }

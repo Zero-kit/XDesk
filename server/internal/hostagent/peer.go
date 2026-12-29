@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"log"
 	"time"
+
 	"xdesk/server/internal/hostagent/consent"
+	"xdesk/server/internal/hostagent/gamepad"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -169,7 +171,10 @@ func (a *Agent) connectPeerWithApproval(slot *peerSlot, env signalingEnvelope, a
 }
 
 func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
-	ps.pads = &a.gamepads
+	ps.pads = a.gamepads.Bind(ps.rootCtx, func() bool {
+		portal := ps.portal.Load()
+		return !ps.headless && !ps.standby.Load() && !ps.probing.Load() && !ps.assistance() && (portal == nil || portal.desktopGranted)
+	}, func(raw []byte) bool { return ps.sendControl(ps.rootCtx, raw, false, false) })
 	if isLinuxWayland() {
 		ps.portal.Store(blockedPortalInput)
 	}
@@ -283,7 +288,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	if shouldCleanup {
 		a.restoreOutputLocked()
 		a.inputs.resetIdle()
-		ReleaseGamepads()
+		gamepad.ReleaseAll()
 		if a.cfg.LockOnDisconnect {
 			a.scheduleLockOnDisconnect()
 		}

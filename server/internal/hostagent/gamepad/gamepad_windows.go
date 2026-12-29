@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package gamepad
 
 import (
 	"log"
@@ -51,8 +51,8 @@ var (
 	lastRumbleState [4][2]uint8
 )
 
-// SetGamepadRumbleHandler registers a callback invoked when a virtual controller receives vibration feedback.
-func SetGamepadRumbleHandler(fn func(index int, large, small uint8)) {
+// SetRumbleHandler registers a callback invoked when a virtual controller receives vibration feedback.
+func SetRumbleHandler(fn func(index int, large, small uint8)) {
 	rumbleMu.Lock()
 	rumbleHandler = fn
 	rumbleMu.Unlock()
@@ -193,7 +193,7 @@ func injectGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry 
 	return ""
 }
 
-func (*Agent) openGamepad(_ *peerSession, index int) (hostPad, string) {
+func (*Router) OpenDevice(index int) (Device, string) {
 	return platformPad{index: index, release: releaseWinGamepad}, ""
 }
 func releaseWinGamepad(index int) {
@@ -219,8 +219,8 @@ func releaseWinGamepadLocked(idx int) {
 	}
 }
 
-// ReleaseGamepads disconnects all virtual controllers on session teardown.
-func ReleaseGamepads() {
+// ReleaseAll disconnects all virtual controllers on session teardown.
+func ReleaseAll() {
 	gamepadMu.Lock()
 	defer gamepadMu.Unlock()
 	if vigemClient == 0 {

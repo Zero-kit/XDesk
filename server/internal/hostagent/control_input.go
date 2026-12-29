@@ -193,7 +193,9 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 		} else {
 			ps.activeGamepads.Or(1 << pad.Index)
 		}
-		ps.routeGamepad(pad)
+		if ps.pads != nil {
+			ps.pads.Route(pad)
+		}
 		return
 	}
 	if m, ok := stream.DecodeBinaryInput(raw); ok {

@@ -1,6 +1,6 @@
 //go:build linux
 
-package hostagent
+package gamepad
 
 import (
 	"log"
@@ -87,7 +87,7 @@ var (
 )
 
 // The handler enqueues feedback on the pad router. It must not block or reenter.
-func SetGamepadRumbleHandler(fn func(index int, large, small uint8)) {
+func SetRumbleHandler(fn func(index int, large, small uint8)) {
 	uinputPads.Lock()
 	uinputPads.rumble = fn
 	uinputPads.Unlock()
@@ -312,7 +312,7 @@ func (pads *linuxGamepads) closeLocked(index int) {
 	}
 }
 
-func ReleaseGamepads() {
+func ReleaseAll() {
 	uinputPads.Lock()
 	defer uinputPads.Unlock()
 	for i := range uinputPads.slots {
@@ -334,6 +334,6 @@ func releaseLinuxGamepad(index int) {
 	uinputPads.Unlock()
 }
 
-func (*Agent) openGamepad(_ *peerSession, index int) (hostPad, string) {
+func (*Router) OpenDevice(index int) (Device, string) {
 	return platformPad{index: index, release: releaseLinuxGamepad}, ""
 }

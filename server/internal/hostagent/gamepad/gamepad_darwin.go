@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package hostagent
+package gamepad
 
 /*
 #cgo LDFLAGS: -framework IOKit -framework CoreFoundation -framework Foundation -framework Security
@@ -10,8 +10,6 @@ import "C"
 
 import (
 	"encoding/binary"
-	"encoding/json"
-	"os"
 	"runtime/cgo"
 	"sync"
 	"time"
@@ -59,12 +57,12 @@ func macHIDReport(s stream.GamepadState) [13]byte {
 }
 
 type macHIDPad struct {
-	// Device writes and close are serialized by padRouter.mu. Keep the
+	// Device writes and close are serialized by Router.mu. Keep the
 	// feedback lock out of IOKit calls, which can invoke our report blocks.
 	device unsafe.Pointer
 	token  cgo.Handle
 	active bool
-	router *padRouter
+	router *Router
 	index  int
 
 	mu     sync.Mutex
@@ -74,7 +72,7 @@ type macHIDPad struct {
 	timer  *time.Timer
 }
 
-func (p *macHIDPad) write(s stream.GamepadState) string {
+func (p *macHIDPad) Write(s stream.GamepadState) string {
 	if p.device == nil {
 		return "gamepad_mac_hid"
 	}
@@ -92,9 +90,9 @@ func (p *macHIDPad) write(s stream.GamepadState) string {
 	return ""
 }
 
-func (p *macHIDPad) close() {
+func (p *macHIDPad) Close() {
 	if p.device != nil && p.active {
-		p.write(stream.GamepadState{})
+		p.Write(stream.GamepadState{})
 	}
 	p.shutdown()
 }
@@ -117,34 +115,15 @@ func (p *macHIDPad) shutdown() {
 	}
 }
 
-// Only the host can opt into keyboard emulation. Never derive this choice
-// from a remote preference or automatically map on virtual-device failure.
-func macGamepadMapping(path string) bool {
-	if path == "" {
-		return false
-	}
-	data, err := os.ReadFile(path)
-	var cfg struct {
-		Enabled bool `json:"mac_gamepad_mapping"`
-	}
-	return err == nil && json.Unmarshal(data, &cfg) == nil && cfg.Enabled
-}
-
 // VirtualGamepadEntitled checks only this process's entitlement. It never
 // creates a virtual device, prompts for permission or loads a user setting.
 func VirtualGamepadEntitled() bool { return C.xdesk_pad_entitled() != 0 }
 
-func (a *Agent) openGamepad(ps *peerSession, index int) (hostPad, string) {
-	if macGamepadMapping(a.cfg.SessionSettings) {
-		if !macPadMappingTrusted() {
-			return nil, "gamepad_mac_access"
-		}
-		return newMappedPad(ps, &a.inputs, InjectMouseRelative), "gamepad_mac_mapped"
-	}
+func (r *Router) OpenDevice(index int) (Device, string) {
 	if !VirtualGamepadEntitled() {
 		return nil, "gamepad_mac_permission"
 	}
-	p := newMacHIDPad(&a.gamepads, index)
+	p := newMacHIDPad(r, index)
 	h := cgo.NewHandle(p)
 	p.token = h
 	p.device = C.xdesk_pad_open(C.int(index), (*C.uint8_t)(unsafe.Pointer(&padHIDDescriptor[0])), C.int(len(padHIDDescriptor)), C.uintptr_t(h))
@@ -156,5 +135,5 @@ func (a *Agent) openGamepad(ps *peerSession, index int) (hostPad, string) {
 }
 
 // IOKit owns a callback per virtual device, bound directly to the router.
-func SetGamepadRumbleHandler(func(int, uint8, uint8)) {}
-func ReleaseGamepads()                                {} // Each padBinding owns and cancels its device.
+func SetRumbleHandler(func(int, uint8, uint8)) {}
+func ReleaseAll()                              {} // Each padBinding owns and cancels its device.

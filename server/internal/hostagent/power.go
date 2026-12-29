@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"xdesk/server/internal/hostagent/gamepad"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -156,7 +158,7 @@ func (a *Agent) prepareDevicePower() bool {
 	a.restoreOutput()
 	cleanup.Wait()
 	a.inputs.resetIdle()
-	ReleaseGamepads()
+	gamepad.ReleaseAll()
 	return true
 }
 

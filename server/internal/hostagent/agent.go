@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/consent"
+	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/hostagent/hostnet"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
@@ -64,7 +65,7 @@ type Agent struct {
 	codecs        atomic.Uint32
 	inputs        heldInputs
 	typedText     textInjectionQueue
-	gamepads      padRouter
+	gamepads      gamepad.Router
 	cfg           Config
 	token         string
 	ice           hostnet.ICECache
@@ -107,7 +108,7 @@ func NewAgent(cfg Config) *Agent {
 		inputs: heldInputs{send: heldControl.inject},
 		peers:  make(map[string]*peerSlot),
 	}
-	a.gamepads.open = a.openGamepad
+	a.gamepads.Open = a.openGamepad
 	return a
 }
 
@@ -127,11 +128,11 @@ func sanitizeID(s string) string {
 func (a *Agent) Run(ctx context.Context) error {
 	stopLocal := a.startSessionMonitor()
 	defer stopLocal()
-	SetGamepadRumbleHandler(a.gamepads.rumble)
+	gamepad.SetRumbleHandler(a.gamepads.Rumble)
 	defer func() {
-		SetGamepadRumbleHandler(nil)
-		a.gamepads.closeAll()
-		ReleaseGamepads()
+		gamepad.SetRumbleHandler(nil)
+		a.gamepads.CloseAll()
+		gamepad.ReleaseAll()
 	}()
 	privacyOwner.Store(a)
 	defer func() {

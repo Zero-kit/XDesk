@@ -1,12 +1,10 @@
 //go:build darwin && cgo
 
-package hostagent
+package gamepad
 
 import (
 	"encoding/binary"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"runtime/cgo"
 	"sync"
 	"testing"
@@ -76,62 +74,14 @@ func TestMacHIDGamepadReport(t *testing.T) {
 	}
 }
 
-func TestMacMappingExplicitAndIsolated(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	for _, tc := range []struct {
-		body    string
-		enabled bool
-	}{{"{}", false}, {"{", false}, {"{\"mac_gamepad_mapping\":true}", true}} {
-		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if macGamepadMapping(path) != tc.enabled {
-			t.Fatal("unexpected mapping choice", tc)
-		}
-	}
-	ps := &peerSession{rootCtx: t.Context()}
-	var events []heldControl
-	h := &heldInputs{send: func(c heldControl, _ bool) { events = append(events, c) }}
-	moved := make(chan [2]int, 1)
-	pad := newMappedPad(ps, h, func(dx, dy int) {
-		select {
-		case moved <- [2]int{dx, dy}:
-		default:
-		}
-	})
-	defer pad.close()
-	h.set(ps, heldControl{vk: 'W'}, true)
-	pad.write(stream.GamepadState{LY: 30000, RX: 32767, RT: 255, Buttons: 0x1000})
-	select {
-	case delta := <-moved:
-		if delta[0] <= 0 || delta[1] != 0 {
-			t.Fatal(delta)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("no held-stick movement")
-	}
-	pad.write(stream.GamepadState{LY: 11000})
-	if pad.stop != nil || pad.down != 1<<16 || len(events) != 5 {
-		t.Fatal("trigger or A release, movement hysteresis", pad.down, events)
-	}
-	pad.close()
-	if len(events) != 5 {
-		t.Fatal("released a keyboard-owned key")
-	}
-	h.release(ps)
-	if len(events) != 6 || events[5].vk != 'W' {
-		t.Fatal(events)
-	}
-}
-
 // Feed simulated reports into the actual protocol and router, never create
 // virtual devices or require a signed host for these tests.
 func TestMacHIDGamepadHaptics(t *testing.T) {
-	router := &padRouter{}
-	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 32)}
+	router := &Router{}
+	ps, replies := testClient(t, router)
 	p := newMacHIDPad(router, 2)
 	router.slots[2].Store(&padBinding{device: p, local: 1, peer: ps})
-	defer router.closeAll()
+	defer router.CloseAll()
 	var feature [macFeatureSize]byte
 	if !p.feature(&feature) || feature != [macFeatureSize]byte{5, 16, 0, 0, 2, 5, 16, 0, 0, 2} {
 		t.Fatal("invalid rumble feature", feature)
@@ -151,7 +101,7 @@ func TestMacHIDGamepadHaptics(t *testing.T) {
 	expect := func(large, small int) {
 		t.Helper()
 		select {
-		case raw := <-ps.relayCtrlCh:
+		case raw := <-replies:
 			var msg struct {
 				Type            string
 				I, Large, Small int
@@ -181,9 +131,9 @@ func TestMacHIDGamepadHaptics(t *testing.T) {
 }
 
 func TestMacHIDGamepadCutoffAndReassignment(t *testing.T) {
-	router := &padRouter{}
+	router := &Router{}
 	p := newMacHIDPad(router, 1)
-	defer p.close()
+	defer p.Close()
 	if !p.setReport(false, []byte{3, 100, 3, 50}) {
 		t.Fatal("play")
 	}
@@ -208,9 +158,10 @@ func TestMacHIDGamepadCutoffAndReassignment(t *testing.T) {
 	}
 	p.mu.Unlock()
 	replacement := newMacHIDPad(router, 1)
-	owner := &padBinding{peer: &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4)}, device: replacement}
+	client, _ := testClient(t, router)
+	owner := &padBinding{peer: client, device: replacement}
 	router.slots[1].Store(owner)
-	defer router.closeAll()
+	defer router.CloseAll()
 	p.setReport(false, []byte{3, 100, 3, 100})
 	owner.feedback.Lock()
 	if owner.motors != [2]byte{} || owner.wake != nil {
@@ -220,7 +171,7 @@ func TestMacHIDGamepadCutoffAndReassignment(t *testing.T) {
 }
 
 func TestMacHIDGamepadCancelWhileReporting(t *testing.T) {
-	p := newMacHIDPad(&padRouter{}, 0)
+	p := newMacHIDPad(&Router{}, 0)
 	var wg sync.WaitGroup
 	for range 3 {
 		wg.Add(1)
@@ -234,7 +185,7 @@ func TestMacHIDGamepadCancelWhileReporting(t *testing.T) {
 			}
 		}()
 	}
-	p.close()
+	p.Close()
 	wg.Wait()
 	if p.timer != nil || p.last != [2]byte{} || p.feature(&[macFeatureSize]byte{}) || p.setReport(false, []byte{3, 100, 3, 100}) {
 		t.Fatal("feedback survived cancellation")
@@ -242,8 +193,8 @@ func TestMacHIDGamepadCancelWhileReporting(t *testing.T) {
 }
 
 func TestMacHIDGamepadReportBridge(t *testing.T) {
-	p := newMacHIDPad(&padRouter{}, 0)
-	defer p.close()
+	p := newMacHIDPad(&Router{}, 0)
+	defer p.Close()
 	token := uintptr(cgo.NewHandle(p))
 	defer xdeskPadReleased(token)
 	var buf [macFeatureSize + 1]byte
@@ -264,7 +215,7 @@ func TestMacHIDGamepadReportBridge(t *testing.T) {
 	if xdeskPadSet(token, 0, &report[0], macOutputSize) != 1 || p.last != [2]byte{255, 51} {
 		t.Fatal("output callback rejected a valid report")
 	}
-	p.close()
+	p.Close()
 	if xdeskPadSet(token, 0, &report[0], macOutputSize) != 0 || xdeskPadFeature(token, &buf[0], macFeatureSize) != 0 {
 		t.Fatal("in-flight report survived close")
 	}
@@ -274,7 +225,7 @@ func TestMacHIDGamepadPermissionNotice(t *testing.T) {
 	if VirtualGamepadEntitled() {
 		t.Skip("never create a virtual device on a signed test host")
 	}
-	device, notice := (&Agent{}).openGamepad(&peerSession{rootCtx: t.Context()}, 0)
+	device, notice := (&Router{}).OpenDevice(0)
 	if device != nil || notice != "gamepad_mac_permission" {
 		t.Fatalf("entitlement missing, got %T and %q", device, notice)
 	}

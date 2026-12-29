@@ -1,6 +1,6 @@
 //go:build linux
 
-package hostagent
+package gamepad
 
 import (
 	"errors"

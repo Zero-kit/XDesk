@@ -5,6 +5,8 @@ package viewer
 import (
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/viewer/inputqueue"
 )
 
 func syncWinClipboardText(s *Session, text string) {
@@ -230,7 +232,7 @@ func applyWinVideoCursor() {
 	}
 }
 
-func handleWinWheel(s *Session, keys *nativeInputQueue, bar, wParam, lParam uintptr, horizontal bool) {
+func handleWinWheel(s *Session, keys *inputqueue.Queue, bar, wParam, lParam uintptr, horizontal bool) {
 	if s == nil || keys == nil || winBarWheel(bar, lParam) {
 		return
 	}
@@ -242,7 +244,7 @@ func handleWinWheel(s *Session, keys *nativeInputQueue, bar, wParam, lParam uint
 	if horizontal {
 		dx, dy = delta, 0
 	}
-	keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(dx, dy, valid) }})
+	keys.Pointer(func(valid func() bool) { s.sendMouseWheelIf(dx, dy, valid) })
 }
 
 func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -352,7 +354,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 					nx, ny := normalizedWinMouse(hwnd, lParam)
 					fields["has_xy"], fields["x"], fields["y"] = true, nx, ny
 				}
-				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendControlPacketIf(fields, valid) }})
+				keys.Pointer(func(valid func() bool) { s.sendControlPacketIf(fields, valid) })
 			}
 		}
 		return 0
@@ -363,7 +365,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		winUI.mu.Unlock()
 		if stolen && !locked && s != nil {
 			if keys != nil {
-				keys.invalidate()
+				keys.Invalidate()
 			}
 			s.resetInputAsync()
 		}
@@ -577,7 +579,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		applyWinCursorLock(hwnd, false)
 		if s != nil {
 			if keys != nil {
-				keys.invalidate()
+				keys.Invalidate()
 			}
 			s.gamepadBlurred.Store(true)
 			s.resetInputAsync()
@@ -643,7 +645,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		}
 		isMod := vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C
 		if keys != nil && vk > 0 && vk != 0xE5 && (!isRepeat || !isMod) {
-			keys.enqueue(vk, true)
+			keys.Key(vk, true)
 		}
 		return 0
 	case wmKeyUp, wmSysKeyUp:
@@ -659,7 +661,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			}
 		}
 		if keys != nil && vk > 0 && vk != 0xE5 {
-			keys.enqueue(vk, false)
+			keys.Key(vk, false)
 		}
 		return 0
 	case wmDropFiles:

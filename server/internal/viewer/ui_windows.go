@@ -11,6 +11,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/viewer/inputqueue"
 )
 
 var (
@@ -273,7 +275,7 @@ type winUIState struct {
 	remoteCursor      bool
 	hiddenCursor      bool
 	captureSysKeys    bool
-	keyQueue          *nativeInputQueue
+	keyQueue          *inputqueue.Queue
 	fsBarHwnd         uintptr
 	showMetrics       bool
 	metricsHwnd       uintptr
@@ -654,12 +656,12 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	winUI.rawMouseReady = registered != 0
 	winUI.videoHwnd = videoHwnd
 	winUI.renderer = renderer
-	keys := newNativeInputQueue(64)
+	keys := inputqueue.New(64)
 	winUI.keyQueue = keys
 	winUI.mu.Unlock()
 	keyCtx, stopKeys := context.WithCancel(ctx)
 	defer stopKeys()
-	go keys.run(keyCtx, s.sendKeyIf, s.ResetInput)
+	go keys.Run(keyCtx, s.sendKeyIf, s.ResetInput)
 
 	// Install WH_KEYBOARD_LL (13) so Win / Alt+Tab / Alt+Esc / Ctrl+Esc stay inside the remote session when focused.
 	kbHook, _, _ := procSetWindowsHookExW.Call(13, winKBHookCB, hInst, 0)

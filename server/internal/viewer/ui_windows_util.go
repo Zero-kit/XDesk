@@ -301,7 +301,7 @@ func winLowLevelKeyHook(nCode, wParam, lParam uintptr) uintptr {
 						(vk == 0x1B && (altDown || keyDown(0x11))) // Alt+Esc / Ctrl+Esc
 					if intercept {
 						down := wParam == wmKeyDown || wParam == wmSysKeyDown
-						if keys.enqueue(vk, down) {
+						if keys.Key(vk, down) {
 							return 1
 						}
 					}

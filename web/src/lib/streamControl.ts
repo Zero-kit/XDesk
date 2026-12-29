@@ -52,6 +52,15 @@ interface StreamControlPacket extends ControlMessages {
   target_kbps?: number;
   encoder_kbps?: number;
   video_send_kbps?: number;
+  encode_p50_ms?: number;
+  encode_p95_ms?: number;
+  queue_p50_ms?: number;
+  queue_p95_ms?: number;
+  send_p50_ms?: number;
+  send_p95_ms?: number;
+  keyframe_count?: number;
+  keyframe_avg_kb?: number;
+  keyframe_max_kb?: number;
   bitrate_kbps?: number;
   pipeline?: string;
   error?: string;
@@ -90,6 +99,15 @@ export interface StreamRates {
   capture?: number;
   send?: number;
   videoSendKbps?: number;
+  encodeP50Ms?: number;
+  encodeP95Ms?: number;
+  queueP50Ms?: number;
+  queueP95Ms?: number;
+  sendP50Ms?: number;
+  sendP95Ms?: number;
+  keyframeCount?: number;
+  keyframeAvgKB?: number;
+  keyframeMaxKB?: number;
   audioFailed?: boolean;
   av1Overloaded?: boolean;
 }
@@ -157,8 +175,20 @@ export async function dispatchControlMessage(
       ctx.onPrivacyState(pkt.enabled, pkt.complete, pkt.id);
     } else if (pkt.type === "stream.metrics") {
       ctx.reportRates({
-        capture: pkt.capture_fps, send: pkt.send_fps, videoSendKbps: pkt.video_send_kbps,
-        audioFailed: pkt.audio_failed, av1Overloaded: pkt.av1_overloaded === true,
+        capture: pkt.capture_fps,
+        send: pkt.send_fps,
+        videoSendKbps: pkt.video_send_kbps,
+        encodeP50Ms: pkt.encode_p50_ms,
+        encodeP95Ms: pkt.encode_p95_ms,
+        queueP50Ms: pkt.queue_p50_ms,
+        queueP95Ms: pkt.queue_p95_ms,
+        sendP50Ms: pkt.send_p50_ms,
+        sendP95Ms: pkt.send_p95_ms,
+        keyframeCount: pkt.keyframe_count,
+        keyframeAvgKB: pkt.keyframe_avg_kb,
+        keyframeMaxKB: pkt.keyframe_max_kb,
+        audioFailed: pkt.audio_failed,
+        av1Overloaded: pkt.av1_overloaded === true,
       });
     } else if (pkt.type === "stream.state") {
       ctx.setCanSendCAD(pkt.can_send_cad === true);

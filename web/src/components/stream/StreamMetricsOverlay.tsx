@@ -53,6 +53,7 @@ interface StreamMetricsOverlayProps {
   expanded: boolean;
   onToggleExpanded: () => void;
   transportMode: "p2p" | "ws-relay";
+  firstFrameMs?: number;
   stats: StreamStats;
   codecNote?: string;
   fpsHistory: number[];
@@ -85,6 +86,7 @@ export function StreamMetricsOverlay({
   expanded,
   onToggleExpanded,
   transportMode,
+  firstFrameMs,
   stats,
   codecNote,
   fpsHistory,
@@ -322,6 +324,50 @@ export function StreamMetricsOverlay({
                 {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
                 {rates.send !== undefined ? `${rates.send}` : "—"} FPS
               </span>
+              {rates.encodeP50Ms != null && (
+                <>
+                  <span className="text-muted-foreground">{tr("hostEncodeLatency")}</span>
+                  <span>
+                    {rates.encodeP50Ms.toFixed(1)} / {(rates.encodeP95Ms ?? rates.encodeP50Ms).toFixed(1)} ms
+                  </span>
+                </>
+              )}
+              {rates.sendP50Ms != null && (
+                <>
+                  <span className="text-muted-foreground">{tr("hostSendLatency")}</span>
+                  <span>
+                    {rates.sendP50Ms.toFixed(1)} / {(rates.sendP95Ms ?? rates.sendP50Ms).toFixed(1)} ms
+                  </span>
+                </>
+              )}
+              {firstFrameMs != null && <>
+                <span className="text-muted-foreground">{tr("routeFirstFrame")}</span>
+                <span>{firstFrameMs} ms</span>
+              </>}
+              {transportMode === "p2p" && <>
+                {stats.jitterMs != null && <><span className="text-muted-foreground">{tr("jitterWait")}</span><span>{stats.jitterMs.toFixed(1)} ms</span></>}
+                {stats.decodeMs != null && <><span className="text-muted-foreground">{tr("rtcDecode")}</span><span>{stats.decodeMs.toFixed(1)} ms</span></>}
+                {stats.freezes != null && stats.frozenSeconds != null && <>
+                  <span className="text-muted-foreground">{tr("rtcFreezes")}</span>
+                  <span>{stats.freezes} / {stats.frozenSeconds.toFixed(1)} s</span>
+                </>}
+              </>}
+              {stats.decodeP50Ms != null && (
+                <>
+                  <span className="text-muted-foreground">{tr("decodePresentLatency")}</span>
+                  <span>
+                    {stats.decodeP50Ms.toFixed(1)} / {(stats.decodeP95Ms ?? stats.decodeP50Ms).toFixed(1)} ms
+                  </span>
+                </>
+              )}
+              {rates.keyframeCount != null && rates.keyframeCount > 0 && (
+                <>
+                  <span className="text-muted-foreground">{tr("keyframeStats")}</span>
+                  <span>
+                    {rates.keyframeCount}/s · {(rates.keyframeAvgKB ?? 0).toFixed(0)} KB
+                  </span>
+                </>
+              )}
               <span className="text-muted-foreground">{tr("audioBitrate")}</span>
               <span>{audioOn ? (stats.audioKbps != null ? `${stats.audioKbps.toFixed(1)} kbps` : "—") : tr("muted")}</span>
               {codecNote && !fixedProfile && (

@@ -23,7 +23,7 @@ interface StreamStageOverlayProps {
   videoRef: RefObject<HTMLVideoElement>;
   canvasRef: RefObject<HTMLCanvasElement>;
   canvasKey?: number;
-  onVideoLoadedData: () => void;
+  recovering: boolean;
   onRetry: () => void;
   onDisconnect: () => void;
 }
@@ -43,7 +43,7 @@ export function StreamStageOverlay({
   videoRef,
   canvasRef,
   canvasKey,
-  onVideoLoadedData,
+  recovering,
   onRetry,
   onDisconnect,
 }: StreamStageOverlayProps) {
@@ -112,7 +112,6 @@ export function StreamStageOverlay({
           className={`${mediaClassName} ${transportMode === "ws-relay" ? "" : "opacity-0"}`} />
         <video
           ref={videoRef}
-          onLoadedData={transportMode === "p2p" ? onVideoLoadedData : undefined}
           autoPlay
           playsInline
           muted={transportMode === "ws-relay" || !audioOn}
@@ -154,6 +153,11 @@ export function StreamStageOverlay({
         )}
       </div>
 
+      {recovering && connState === "connected" && (
+        <span role="status" className="pointer-events-none absolute left-1/2 top-12 -translate-x-1/2 rounded-md border border-hud-border bg-hud-surface px-3 py-1.5 text-xs text-hud-text">
+          {tr("recoveringVideo")}
+        </span>
+      )}
       {connState !== "connected" && (
         <div
           className="dark absolute inset-0 z-10 flex items-center justify-center bg-stream-background p-6 cursor-default"

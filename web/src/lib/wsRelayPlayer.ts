@@ -15,6 +15,8 @@ interface WSRelayStats {
   rttMs: number | null;
   rttFresh: boolean;
   decodeBacklog: boolean;
+  decodeP50Ms?: number | null;
+  decodeP95Ms?: number | null;
 }
 
 interface WSRelayPlayerOptions {
@@ -66,6 +68,8 @@ export class WSRelayPlayer {
   private lastPingAck = -1;
   private decodeBacklog = false;
   private activeCodecLabel = "";
+  private pendingDecodeAt: number | null = null;
+  private decodeSamples: number[] = [];
 
   constructor(private opts: WSRelayPlayerOptions) {
     this.audio = new WSRelayAudioOutput(opts.audioEnabled, opts.onAudioBlocked, opts.onAudioGestureWait);
@@ -125,6 +129,12 @@ export class WSRelayPlayer {
     if (event === "presented") {
       this.failedCodec = "";
       this.frameCount++;
+      if (this.pendingDecodeAt !== null) {
+        const dt = Math.max(0, performance.now() - this.pendingDecodeAt);
+        this.pendingDecodeAt = null;
+        this.decodeSamples.push(dt);
+        if (this.decodeSamples.length > 64) this.decodeSamples.shift();
+      }
       this.opts.onFrame?.();
       if (!this.firstFrameFired) {
         this.firstFrameFired = true;
@@ -358,12 +368,22 @@ export class WSRelayPlayer {
       this.audioBytes = 0;
       this.frameCount = 0;
       this.byteCount = 0;
+      let decodeP50Ms: number | null = null;
+      let decodeP95Ms: number | null = null;
+      if (this.decodeSamples.length > 0) {
+        const sorted = [...this.decodeSamples].sort((a, b) => a - b);
+        const pct = (p: number) => Math.round(sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil((p * sorted.length) / 100) - 1))] * 10) / 10;
+        decodeP50Ms = pct(50);
+        decodeP95Ms = pct(95);
+      }
       this.opts.onStats?.({
         fps,
         videoKbps,
         audioKbps,
         codec: this.activeCodecLabel,
         decodeBacklog: this.decodeBacklog,
+        decodeP50Ms,
+        decodeP95Ms,
         rttFresh: this.lastPingAck !== sampledAck,
         // Pings run every two seconds. Discard stale RTT after three intervals.
         rttMs: this.delay.recent(now),
@@ -379,6 +399,7 @@ export class WSRelayPlayer {
 
   private handleVideoFrame(bytes: Uint8Array<ArrayBuffer>): void {
     if (bytes.length <= RelayVideoHeader) return;
+    if (this.pendingDecodeAt === null) this.pendingDecodeAt = performance.now();
     this.activeCodecLabel = bytes[1] & RelayAV1Flag ? "AV1" : bytes[1] & RelayHEVCFlag ? "H.265" : "H.264";
     if (this.videoWorker) {
       // The full binary WebSocket message is exclusively owned here. Move

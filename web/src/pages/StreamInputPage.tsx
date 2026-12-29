@@ -154,137 +154,92 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
         </div>
       </Card>
 
-      {/* Card 2: Strictly separated by Desktop vs Web capabilities */}
-      {mode === "desktop" ? (
-        <Card className="flex flex-col gap-4">
-          <header>
-            <h2 className="section-title">{tr("smartMouseNativeInputDesktop")}</h2>
-            <p className="text-[13px] text-muted-foreground">
-              {tr("nativeInputHelp")}
-            </p>
-          </header>
+      <Card className="flex flex-col gap-4">
+        <header>
+          <h2 className="section-title">{mode === "desktop" ? tr("smartMouseNativeInputDesktop") : tr("browserMouseShortcuts")}</h2>
+          <p className="text-[13px] text-muted-foreground">
+            {mode === "desktop" ? tr("nativeInputHelp") : tr("browserInputHelp")}
+          </p>
+        </header>
 
-          <div className="divide-y divide-border border-t border-border">
-            <SettingRow
-              title={tr("smartMouseMode")}
-              wideControl
-              description={tr("smartMouseDesktopHelp")}
-              control={
-                <SegmentedControl
-                  ariaLabel={tr("smartMouseMode")}
-                  value={prefs.smartMouseMode}
-                  onChange={(v) => update("smartMouseMode", v)}
-                  options={[
-                    { value: "auto", label: tr("autoRecommended") },
-                    { value: "relative", label: tr("forceRelative") },
-                    { value: "absolute", label: tr("forceAbsolute") },
-                  ]}
-                />
-              }
-            />
-
-            <SettingRow
-              title={tr("swapCmdCtrlAcrossPlatforms")}
-              description={tr("swapKeysHelp")}
-              control={
-                <SegmentedControl
-                  ariaLabel={tr("swapCmdCtrlAcrossPlatforms")}
-                  value={prefs.cmdCtrlSwap}
-                  onChange={(v) => update("cmdCtrlSwap", v)}
-                  options={[
-                    { value: "auto", label: tr("autoLabel") },
-                    { value: "on", label: tr("swap") },
-                    { value: "off", label: tr("keepOriginal") },
-                  ]}
-                />
-              }
-            />
-          </div>
-        </Card>
-      ) : (
-        <Card className="flex flex-col gap-4">
-          <header>
-            <h2 className="section-title">{tr("browserMouseShortcuts")}</h2>
-            <p className="text-[13px] text-muted-foreground">
-              {tr("browserInputHelp")}
-            </p>
-          </header>
-
-          <div className="divide-y divide-border border-t border-border">
-            <SettingRow
-              title={tr("smartMouseMode")}
-              wideControl
-              description={tr("smartMouseHelp")}
-              control={
-                <SegmentedControl
-                  ariaLabel={tr("smartMouseMode")}
-                  value={prefs.smartMouseMode}
-                  onChange={(v) => update("smartMouseMode", v)}
-                  options={[
-                    { value: "auto", label: tr("autoRecommended") },
-                    { value: "relative", label: tr("forceRelative") },
-                    { value: "absolute", label: tr("forceAbsolute") },
-                  ]}
-                />
-              }
-            />
-            <SettingRow
-              title={tr("rawInputUnadjustedmovement")}
-              description={tr("rawInputHelp")}
-              control={
-                <Switch
-                  checked={prefs.unadjustedMovement}
-                  onChange={(v) => update("unadjustedMovement", v)}
-                  label={tr("rawInput")}
-                />
-              }
-            />
-            <SettingRow
-              title={tr("batchHighRateInput")}
-              description={tr("highRateInputHelp")}
-              control={
-                <SegmentedControl
-                  ariaLabel={tr("batchHighRateInput")}
-                  value={prefs.pollingAggregationMs}
-                  onChange={(v) => update("pollingAggregationMs", v)}
-                  options={[
-                    { value: 2, label: "2ms", mono: true },
-                    { value: 3, label: "3ms", mono: true },
-                    { value: 4, label: "4ms", mono: true },
-                  ]}
-                />
-              }
-            />
-            <SettingRow
-              title={tr("fullScreenKeyCaptureKeyboardLock")}
-              description={tr("keyboardLockHelp")}
-              control={
-                <Switch
-                  checked={prefs.keyboardLock}
-                  onChange={(v) => update("keyboardLock", v)}
-                  label={tr("fullScreenKeyCapture")}
-                />
-              }
-            />
-            <SettingRow
-              title={tr("swapCmdCtrlAcrossPlatforms")}
-              description={tr("swapKeysHelp")}
-              control={
-                <SegmentedControl
-                  ariaLabel={tr("swapCmdCtrlAcrossPlatforms")}
-                  value={prefs.cmdCtrlSwap}
-                  onChange={(v) => update("cmdCtrlSwap", v)}
-                  options={[
-                    { value: "auto", label: tr("autoLabel") },
-                    { value: "on", label: tr("swap") },
-                    { value: "off", label: tr("keepOriginal") },
-                  ]}
-                />
-              }
-            />
-          </div>
-        </Card>
-      )}
+        <div className="divide-y divide-border border-t border-border">
+          <SettingRow
+            title={tr("smartMouseMode")}
+            wideControl
+            description={mode === "desktop" ? tr("smartMouseDesktopHelp") : tr("smartMouseHelp")}
+            control={
+              <SegmentedControl
+                ariaLabel={tr("smartMouseMode")}
+                value={prefs.smartMouseMode}
+                onChange={(v) => update("smartMouseMode", v)}
+                options={[
+                  { value: "auto", label: tr("autoRecommended") },
+                  { value: "relative", label: tr("forceRelative") },
+                  { value: "absolute", label: tr("forceAbsolute") },
+                ]}
+              />
+            }
+          />
+          {mode !== "desktop" && (
+            <>
+              <SettingRow
+                title={tr("rawInputUnadjustedmovement")}
+                description={tr("rawInputHelp")}
+                control={
+                  <Switch
+                    checked={prefs.unadjustedMovement}
+                    onChange={(v) => update("unadjustedMovement", v)}
+                    label={tr("rawInput")}
+                  />
+                }
+              />
+              <SettingRow
+                title={tr("batchHighRateInput")}
+                description={tr("highRateInputHelp")}
+                control={
+                  <SegmentedControl
+                    ariaLabel={tr("batchHighRateInput")}
+                    value={prefs.pollingAggregationMs}
+                    onChange={(v) => update("pollingAggregationMs", v)}
+                    options={[
+                      { value: 2, label: "2ms", mono: true },
+                      { value: 3, label: "3ms", mono: true },
+                      { value: 4, label: "4ms", mono: true },
+                    ]}
+                  />
+                }
+              />
+              <SettingRow
+                title={tr("fullScreenKeyCaptureKeyboardLock")}
+                description={tr("keyboardLockHelp")}
+                control={
+                  <Switch
+                    checked={prefs.keyboardLock}
+                    onChange={(v) => update("keyboardLock", v)}
+                    label={tr("fullScreenKeyCapture")}
+                  />
+                }
+              />
+            </>
+          )}
+          <SettingRow
+            title={tr("swapCmdCtrlAcrossPlatforms")}
+            description={tr("swapKeysHelp")}
+            control={
+              <SegmentedControl
+                ariaLabel={tr("swapCmdCtrlAcrossPlatforms")}
+                value={prefs.cmdCtrlSwap}
+                onChange={(v) => update("cmdCtrlSwap", v)}
+                options={[
+                  { value: "auto", label: tr("autoLabel") },
+                  { value: "on", label: tr("swap") },
+                  { value: "off", label: tr("keepOriginal") },
+                ]}
+              />
+            }
+          />
+        </div>
+      </Card>
 
       {/* Card 3: 声音与剪贴板 */}
       <Card className="flex flex-col gap-4">

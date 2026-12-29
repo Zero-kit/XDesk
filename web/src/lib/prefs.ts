@@ -116,7 +116,7 @@ export const RESTRICTED_HOST_CONFIG: LocalHostConfig = {
   port_forward: { ...DEFAULT_HOST_CONFIG.port_forward, enabled: false },
 };
 
-export const cloudControllerFields = {
+const cloudControllerFields = {
   quality: "quality",
   abrEnabled: "abr_enabled",
   fpsCap: "fps_cap",

@@ -175,6 +175,10 @@
     .stat-box { border: 1px solid var(--border); border-radius: 10px; background: var(--card); padding: 14px 16px; text-align: left; display: flex; flex-direction: column; gap: 2px; }
     .stat-val { font-size: 17px; font-weight: 700; font-family: var(--font-mono); letter-spacing: -0.02em; }
     .stat-lbl { font-size: 12px; color: var(--muted-fg); }
+    .matrix-panel > summary { cursor: pointer; font-size: 18px; font-weight: 600; }
+    .matrix-panel[open] > summary { margin-bottom: 18px; }
+    .measurement { margin: 16px auto 0; max-width: 860px; font-size: 13px; line-height: 1.7; color: var(--muted-fg); }
+    .measurement a { white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
 
     .section { padding: 52px 0; border-top: 1px solid var(--border); }
     .section-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
@@ -184,6 +188,7 @@
     .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
     .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
     .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .card[hidden] { display: none; }
     .card {
       border: 1px solid var(--border); border-radius: 10px; background: var(--card);
       padding: 20px; display: flex; flex-direction: column; gap: 10px; transition: border-color 160ms;
@@ -195,8 +200,6 @@
     }
     .card h3 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
     .card p { font-size: 13.5px; color: var(--muted-fg); line-height: 1.62; }
-    .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
-    .mini-tag { font-size: 11px; font-family: var(--font-mono); padding: 2px 7px; border-radius: 5px; background: var(--muted); border: 1px solid var(--border); color: var(--muted-fg); }
 
     /* Showcase */
     .preview-shell { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--card); box-shadow: var(--shadow-md); }
@@ -404,10 +407,10 @@
         <div class="container">
           <div class="hero-pill">
             <span class="dot"></span>
-            <span data-i18n="heroBadge">AGPL-3.0 开源 · 单容器零外部依赖</span>
+            <span data-i18n="heroBadge">个人自托管远程桌面 · AGPL-3.0 开源</span>
           </div>
-          <h1 data-i18n="heroTitle">登录账号，连接你的每一台电脑</h1>
-          <p data-i18n="heroSubtitle">自托管跨平台远程桌面，支持硬件编解码、自动选路、多屏扩展、FPS 智能鼠标和独立远程工具。</p>
+          <h1 data-i18n="heroTitle">一个服务端，连接自己的所有电脑</h1>
+          <p data-i18n="heroSubtitle">在自己的服务器上部署 XDesk。电脑授权一次，之后登录同一账号，打开浏览器就能远控。</p>
           <div class="hero-cta">
             <button id="hero-dl-btn" onclick="openRecommendedDownload()" class="btn btn-primary">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
@@ -423,18 +426,19 @@
               <span class="stat-lbl" data-i18n="stat1">macOS / Win / Linux / Web / Android</span>
             </div>
             <div class="stat-box">
-              <span class="stat-val">H.264 · 4:4:4</span>
-              <span class="stat-lbl" data-i18n="stat2">原生硬解 + 锐利文字 + 自适应码率</span>
+              <span class="stat-val">1 × TCP</span>
+              <span class="stat-lbl" data-i18n="stat2">极简部署只需一个 TCP 端口</span>
             </div>
             <div class="stat-box">
-              <span class="stat-val">QUIC · RTC · WS</span>
-              <span class="stat-lbl" data-i18n="stat3">自动选路 + 内置 TURN 中继</span>
+              <span class="stat-val">Web</span>
+              <span class="stat-lbl" data-i18n="stat3">浏览器直接访问桌面</span>
             </div>
             <div class="stat-box">
-              <span class="stat-val" data-i18n="stat4Val">512 MiB 续传</span>
-              <span class="stat-lbl" data-i18n="stat4">独立双栏文件管理 + 多标签终端</span>
+              <span class="stat-val" data-i18n="stat4Val">同一账号</span>
+              <span class="stat-lbl" data-i18n="stat4">本机确认后即可互控</span>
             </div>
           </div>
+
         </div>
       </section>
 
@@ -449,7 +453,7 @@
             <div class="segmented" role="tablist">
               <button class="seg-btn active" data-preview="wall" onclick="setPreview('wall')" data-i18n="tabWall">设备墙</button>
               <button class="seg-btn" data-preview="hud" onclick="setPreview('hud')" data-i18n="tabHud">串流 HUD</button>
-              <button class="seg-btn" data-preview="tools" onclick="setPreview('tools')" data-i18n="tabTools">无头工具窗</button>
+              <button class="seg-btn" data-preview="tools" onclick="setPreview('tools')" data-i18n="tabTools">文件与终端</button>
               <button class="seg-btn" data-preview="arch" onclick="setPreview('arch')" data-i18n="tabArch">传输架构</button>
             </div>
           </div>
@@ -465,7 +469,7 @@
             </div>
             <div style="padding:12px 16px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted-fg);">
               <span data-i18n="wallNote">按分组筛选电脑与移动设备，使用 Ctrl / ⌘ + K 快速查找。桌面预览按需加载，主机开启隐私模式时自动隐藏。</span>
-              <span style="font-family:var(--font-mono);">shadcn/ui Zinc</span>
+              <span style="font-family:var(--font-mono);">XDesk Web</span>
             </div>
           </div>
 
@@ -480,46 +484,25 @@
         <div class="container">
           <div class="section-head">
             <div>
-              <h2 class="section-title" data-i18n="featHeading">核心能力</h2>
-              <p class="section-sub" data-i18n="featSub">支持桌面原生串流、浏览器访问和 Android 控制，可按主机设置权限。</p>
+              <h2 class="section-title" data-i18n="featHeading">用自己的电脑远程办公</h2>
+              <p class="section-sub" data-i18n="featSub">服务端由你管理，控制端只需浏览器。</p>
             </div>
           </div>
-          <div class="grid-3">
+          <div class="grid-3" id="everyday-access">
             <div class="card">
-              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg></div>
-              <h3 data-i18n="f1Title">桌面、浏览器和 Android</h3>
-              <p data-i18n="f1Desc">桌面客户端优先打开原生查看器，浏览器可直接连接。Android 可控制电脑或共享手机屏幕。观看手机共享时优先尝试直连。</p>
-              <div class="tag-row"><span class="mini-tag">VideoToolbox</span><span class="mini-tag">D3D11 / MFT</span><span class="mini-tag">MediaCodec</span></div>
+              <div class="card-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M2 7h20M8 21h8m-4-4v4"/></svg></div>
+              <h3 data-i18n="f1Title">从浏览器打开桌面</h3>
+              <p data-i18n="f1Desc">在控制端用浏览器登录，选一台在线电脑。被控电脑需安装桌面端，允许同一账号访问并授予系统权限。</p>
             </div>
             <div class="card">
-              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" x2="12.01" y1="20" y2="20"/></svg></div>
-              <h3 data-i18n="f2Title">高清晰度与弱网自适应</h3>
-              <p data-i18n="f2Desc">按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。兼容的 Windows 主机可通过 QUIC 或 WS 向 Windows、macOS 和 Android 原生客户端发送 HDR10 画面（实验性）。</p>
-              <div class="tag-row"><span class="mini-tag">H.265 / AV1</span><span class="mini-tag">4:4:4</span><span class="mini-tag">ABR / FEC</span></div>
+              <div class="card-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h2M7 17.5h2"/></svg></div>
+              <h3 data-i18n="f2Title">只开放一个端口</h3>
+              <p data-i18n="f2Desc">在自己的服务器或 NAS 上部署。两台设备无法直连时，可以通过自己的服务器中继，极简模式只需一个 TCP 端口。</p>
             </div>
             <div class="card">
-              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg></div>
-              <h3 data-i18n="f3Title">FPS 智能鼠标与手柄</h3>
-              <p data-i18n="f3Desc">在 FPS 瞄准与桌面定位之间自动或手动切换。Windows 和 Linux 主机可按玩家回传手柄震动。Mac 可用键鼠映射，获授权的安装包还支持虚拟手柄。</p>
-              <div class="tag-row"><span class="mini-tag">Binary Input</span><span class="mini-tag">Local Cursor</span><span class="mini-tag">Gamepad</span></div>
-            </div>
-            <div class="card">
-              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="12" x="3" y="4" rx="2"/><path d="M7 20h10"/><path d="M12 16v4"/></svg></div>
-              <h3 data-i18n="f4Title">多屏同显与无线副屏</h3>
-              <p data-i18n="f4Desc">Windows 和 macOS 主机可切换多个显示器或将画面拆分到不同窗口。可按需创建虚拟副屏，Windows 需要兼容驱动。Linux 主机当前只采集单个画面。</p>
-              <div class="tag-row"><span class="mini-tag">macOS Virtual</span><span class="mini-tag">Windows VDD</span><span class="mini-tag">Detached</span></div>
-            </div>
-            <div class="card">
-              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></div>
-              <h3 data-i18n="f5Title">独立远程工具</h3>
-              <p data-i18n="f5Desc">Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP / UDP 端口转发仅限桌面客户端。</p>
-              <div class="tag-row"><span class="mini-tag">Dual-Pane Files</span><span class="mini-tag">Multi-Tab PTY</span><span class="mini-tag">Launcher</span></div>
-            </div>
-            <div class="card">
-              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg></div>
-              <h3 data-i18n="f6Title">自托管与审计</h3>
-              <p data-i18n="f6Desc">单个 Go 程序内置 Web 控制台、SQLite 与 TURN。支持仅观看、隐私黑屏、断开锁屏和审计日志导出。主机反馈隐私操作结果，部分生效时请核实屏幕和静音状态。</p>
-              <div class="tag-row"><span class="mini-tag">View-Only</span><span class="mini-tag">Blackout</span><span class="mini-tag">Audit Logs</span></div>
+              <div class="card-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m1 4 2 2 4-4"/></svg></div>
+              <h3 data-i18n="f3Title">出门前试一次重连</h3>
+              <p data-i18n="f3Desc">在家中电脑开启被控和自启。重启后用另一台设备确认画面和键鼠都可用。升级前先检查旧设备是否需要本机授权。</p>
             </div>
           </div>
         </div>
@@ -527,10 +510,10 @@
 
       <!-- Feature Matrix -->
       <section class="section">
-        <div class="container">
+        <details class="container matrix-panel">
+          <summary data-i18n="matrixHeading">跨端功能矩阵</summary>
           <div class="section-head">
             <div>
-              <h2 class="section-title" data-i18n="matrixHeading">跨端功能矩阵</h2>
               <p class="section-sub" data-i18n="matrixSub">各端功能一览，桌面设备墙默认优先启动原生查看器</p>
             </div>
             <input id="matrix-filter" type="search" oninput="renderMatrix()"
@@ -542,7 +525,7 @@
               <tbody id="matrix-body"></tbody>
             </table>
           </div>
-        </div>
+        </details>
       </section>
 
       <!-- Security & Governance -->
@@ -558,13 +541,13 @@
         </div>
       </section>
 
-      <!-- 30s Self-host -->
+      <!-- Self-host -->
       <section class="section">
         <div class="container">
           <div class="section-head">
             <div>
-              <h2 class="section-title" data-i18n="deployHeading">30 秒完成自建</h2>
-              <p class="section-sub" data-i18n="deploySub">选择 Docker Compose、Docker 命令或 Linux 二进制。首次启动会离线生成自签名证书。</p>
+              <h2 class="section-title" data-i18n="deployHeading">部署自己的 XDesk 服务端</h2>
+              <p class="section-sub" data-i18n="deploySub">服务端与客户端选用同一版本。若示例显示 VERSION，请替换为安装包版本号（去掉 v）。启动后核对证书指纹，使用本机日志中的 [setup] 令牌初始化管理员。</p>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <div class="segmented">
@@ -574,6 +557,14 @@
               </div>
               <button class="btn btn-secondary btn-sm" onclick="navigate('docs', 'deploy')" data-i18n="readFullDocs">完整部署文档 →</button>
             </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:16px">
+            <div class="segmented">
+              <button class="seg-btn active" data-network="minimal" data-i18n="modeMinimal" onclick="setNetwork('minimal')">极简</button>
+              <button class="seg-btn" data-network="standard" data-i18n="modeStandard" onclick="setNetwork('standard')">标准</button>
+            </div>
+            <button class="btn btn-ghost btn-sm" data-i18n="modeAdvanced" onclick="navigate('docs','deploy')">高级网络与证书 →</button>
+            <span class="section-sub" id="network-note"></span>
           </div>
           <div class="grid-2" style="align-items:start;">
             <div class="code-card">
@@ -590,6 +581,10 @@
               </table>
             </div>
           </div>
+          <p class="measurement">
+            <span data-i18n="idleMeasured">0.6.4-dev.3 本机实测 · 空闲服务端 RSS 中位数 10.59 MiB（10.59–18.17 MiB）。M1 Pro，空库，关闭 TURN，采样 60 秒。双机延迟、帧率和长稳待测。</span>
+            <a href="./assets/server-idle-dev3.json" data-i18n="idleData">查看原始数据</a>
+          </p>
         </div>
       </section>
 
@@ -657,15 +652,15 @@
         <div class="grid-2" id="dl-grid"></div>
 
         <div class="grid-2" style="margin-top:16px;">
-          <div class="card">
+          <div class="card" hidden>
             <h3 data-i18n="dlDockerTitle">服务端 Docker 镜像</h3>
-            <p data-i18n="dlDockerDesc">多架构镜像（linux/amd64 与 linux/arm64），稳定版使用 :latest，预览版使用 :dev。</p>
+            <p data-i18n="dlDockerDesc">支持 linux/amd64 和 linux/arm64。下方命令固定到所选版本，请安装同版客户端。</p>
             <div class="code-card" style="margin-top:4px;">
               <div class="code-head">
                 <span>Docker Pull</span>
                 <button class="code-copy" data-i18n="copy">复制</button>
               </div>
-              <pre id="docker-pull-cmd">docker pull ghcr.io/zero-kit/xdesk-server:latest</pre>
+              <pre id="docker-pull-cmd"></pre>
             </div>
           </div>
 
@@ -718,39 +713,41 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         pageTitle: "XDesk — 开源自建跨平台远程桌面",
         navHome: "首页", navDownload: "下载中心", navDocs: "文档中心",
         tipLight: "浅色", tipDark: "深色", tipSystem: "跟随系统",
-        heroBadge: "AGPL-3.0 开源 · 单容器零外部依赖",
-        heroTitle: "登录账号，连接你的每一台电脑",
-        heroSubtitle: "自托管跨平台远程桌面，支持硬件编解码、自动选路、多屏扩展、FPS 智能鼠标和独立远程工具。",
+        heroBadge: "个人自托管远程桌面 · AGPL-3.0 开源",
+        heroTitle: "一个服务端，连接自己的所有电脑",
+        heroSubtitle: "在自己的服务器上部署 XDesk。电脑授权一次，之后登录同一账号，打开浏览器就能远控。",
         heroDeploy: "两台设备怎么连接",
         stat1Val: "5 个平台", stat1: "macOS / Win / Linux / Web / Android",
-        stat2: "原生硬解 + 锐利文字 + 自适应码率",
-        stat3: "自动选路 + 内置 TURN 中继",
-        stat4Val: "512 MiB 续传", stat4: "独立双栏文件管理 + 多标签终端",
-        tabWall: "设备墙", tabHud: "串流 HUD", tabTools: "无头工具窗", tabArch: "传输架构",
+        stat2: "极简部署只需一个 TCP 端口",
+        stat3: "浏览器直接访问桌面",
+        stat4Val: "同一账号", stat4: "本机确认后即可互控",
+        idleMeasured: "0.6.4-dev.3 本机实测 · 空闲服务端 RSS 中位数 10.59 MiB（10.59–18.17 MiB）。M1 Pro，空库，关闭 TURN，采样 60 秒。双机延迟、帧率和长稳待测。",
+        idleData: "查看原始数据",
+        tabWall: "设备墙", tabHud: "串流 HUD", tabTools: "文件与终端", tabArch: "传输架构",
         capWall: "XDesk · 设备墙示例", capHud: "XDesk · 全屏串流性能浮层 (HUD)",
         capTools: "XDesk · 独立双栏文件与多标签终端", capArch: "XDesk · 串流自动选路",
         wallNote: "按分组筛选电脑与移动设备，使用 Ctrl / ⌘ + K 快速查找。桌面预览按需加载，主机开启隐私模式时自动隐藏。",
-        featHeading: "核心能力", featSub: "支持桌面原生串流、浏览器访问和 Android 控制，可按主机设置权限。",
-        f1Title: "桌面、浏览器和 Android", f1Desc: "桌面客户端优先打开原生查看器，浏览器可直接连接。Android 可控制电脑或共享手机屏幕。观看手机共享时优先尝试直连。",
-        f2Title: "高清晰度与弱网自适应", f2Desc: "按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。兼容的 Windows 主机可通过 QUIC 或 WS 向 Windows、macOS 和 Android 原生客户端发送 HDR10 画面（实验性）。",
-        f3Title: "FPS 智能鼠标与手柄", f3Desc: "在 FPS 瞄准与桌面定位之间自动或手动切换。Windows 和 Linux 主机可按玩家回传手柄震动。Mac 可用键鼠映射，获授权的安装包还支持虚拟手柄。",
-        f4Title: "多屏同显与无线副屏", f4Desc: "Windows 和 macOS 主机可切换多个显示器或将画面拆分到不同窗口。可按需创建虚拟副屏，Windows 需要兼容驱动。Linux 主机当前只采集单个画面。",
-        f5Title: "独立远程工具", f5Desc: "Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP / UDP 端口转发仅限桌面客户端。",
-        f6Title: "自托管与审计", f6Desc: "单个 Go 程序内置 Web 控制台、SQLite 与 TURN。支持仅观看、隐私黑屏、断开锁屏和审计日志导出。主机反馈隐私操作结果，部分生效时请核实屏幕和静音状态。",
+        featHeading: "用自己的电脑远程办公", featSub: "服务端由你管理，控制端只需浏览器。",
+        f1Title: "从浏览器打开桌面", f1Desc: "在控制端用浏览器登录，选一台在线电脑。被控电脑需安装桌面端，允许同一账号访问并授予系统权限。",
+        f2Title: "只开放一个端口", f2Desc: "在自己的服务器或 NAS 上部署。两台设备无法直连时，可以通过自己的服务器中继，极简模式只需一个 TCP 端口。",
+        f3Title: "出门前试一次重连", f3Desc: "在家中电脑开启被控和自启。重启后用另一台设备确认画面和键鼠都可用。升级前先检查旧设备是否需要本机授权。",
         matrixHeading: "跨端功能矩阵", matrixSub: "各端功能一览，桌面设备墙默认优先启动原生查看器",
         matrixSearch: "筛选功能（如 终端 / 副屏 / 仅观看）...", noMatch: "无匹配项",
         secHeading: "安全与更新治理", secSub: "自托管数据完全掌握在自己手里，不依赖任何第三方中转服务器",
-        deployHeading: "30 秒完成自建", deploySub: "选择 Docker Compose、Docker 命令或 Linux 二进制。首次启动会离线生成自签名证书。",
+        modeMinimal: "极简", modeStandard: "标准", modeAdvanced: "高级网络与证书 →",
+        minimalNote: "只需 TCP 8080。直连不可用时，经你的服务器中转。",
+        standardNote: "自动尝试直连，额外启用 UDP 和内置 STUN/TURN。",
+        deployHeading: "部署自己的 XDesk 服务端", deploySub: "服务端与客户端选用同一版本。若示例显示 VERSION，请替换为安装包版本号（去掉 v）。启动后核对证书指纹，使用本机日志中的 [setup] 令牌初始化管理员。",
         tabBinary: "单二进制", readFullDocs: "完整部署文档 →", copy: "复制", copied: "已复制到剪贴板", copyFailed: "剪贴板不可用，请手动复制",
         changelogHeading: "近期版本动态", changelogSub: "查看已公开版本的更新说明",
         allReleases: "全部 Releases →",
         faqHeading: "常见问题", faqSub: "自托管部署、权限授权与传输模式的高频疑问",
         dlTitle: "下载中心", dlSub: "选择稳定版或预览版，按平台获取安装包",
         stableChannel: "稳定版 (Stable)", previewChannel: "预览版 (Preview)", allPlatforms: "全部平台",
-        dlDockerTitle: "服务端 Docker 镜像", dlDockerDesc: "多架构镜像（linux/amd64 与 linux/arm64），稳定版使用 :latest，预览版使用 :dev。",
+        dlDockerTitle: "服务端 Docker 镜像", dlDockerDesc: "支持 linux/amd64 和 linux/arm64。下方命令固定到所选版本，请安装同版客户端。",
         shaTitle: "SHA-256 本地校验命令", shaDesc: "客户端应用内更新已自动校验 SHA-256；手动下载安装包后可用以下命令核对：",
         downloadBtn: "下载", copySha: "SHA-256",
-        noPlatformBuild: "当前版本未提供该平台的安装包，请切换版本渠道或查看所有平台。", sourceLive: "实时清单", sourceLoading: "正在加载版本", sourceUnavailable: "暂时无法获取版本，请查看 GitHub Releases",
+        noPlatformBuild: "当前版本未提供该平台的安装包，请联系管理员获取配套安装包。", sourceLive: "实时清单", sourceLoading: "正在加载版本", sourceUnavailable: "暂时无法获取版本，请查看 GitHub Releases",
         dlFor: (os, ver) => `下载 ${os} 版${ver ? ` (${ver})` : ""}`,
         dlLatest: (ver) => `下载最新版${ver ? ` (${ver})` : ""}`,
       },
@@ -758,39 +755,41 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         pageTitle: "XDesk — Self-Hosted Cross-Platform Remote Desktop",
         navHome: "Home", navDownload: "Downloads", navDocs: "Docs",
         tipLight: "Light", tipDark: "Dark", tipSystem: "System",
-        heroBadge: "AGPL-3.0 Open Source · Single Container",
-        heroTitle: "Sign in once. Reach every machine.",
-        heroSubtitle: "Self-hosted remote desktop with hardware acceleration, automatic routing, multiple displays, FPS smart mouse and standalone remote tools.",
+        heroBadge: "Self-hosted remote desktop · AGPL-3.0",
+        heroTitle: "One server for all your computers.",
+        heroSubtitle: "Host XDesk yourself. Approve each computer once, then sign in to the same account from a browser to connect.",
         heroDeploy: "Connect Two Devices",
         stat1Val: "5 Platforms", stat1: "macOS / Win / Linux / Web / Android",
-        stat2: "HW Decode + Sharp Text + ABR",
-        stat3: "Auto Routing + Built-in TURN",
-        stat4Val: "512 MiB Resume", stat4: "Dual-pane Files + Multi-tab PTY",
-        tabWall: "Device Wall", tabHud: "Stream HUD", tabTools: "Headless Tools", tabArch: "Transport",
+        stat2: "One TCP port for minimal setup",
+        stat3: "Control from your browser",
+        stat4Val: "One account", stat4: "Approve access on each host",
+        idleMeasured: "0.6.4-dev.3 local test · Median idle server RSS was 10.59 MiB (10.59–18.17 MiB) over 60 seconds on an M1 Pro with an empty database and TURN off. Two-computer latency, frame rate and endurance tests are pending.",
+        idleData: "View raw samples",
+        tabWall: "Device Wall", tabHud: "Stream HUD", tabTools: "Files and Terminal", tabArch: "Transport",
         capWall: "XDesk · Device Wall Preview", capHud: "XDesk · Full-Screen Metrics HUD",
         capTools: "XDesk · Dual-Pane Files & Multi-Tab Terminal", capArch: "XDesk · Automatic Stream Routing",
         wallNote: "Filter computers and mobile devices by group or search with Ctrl / ⌘ + K. Desktop previews load on demand and disappear in privacy mode.",
-        featHeading: "Core Capabilities", featSub: "Connect from a native desktop viewer, browser or Android device. Set permissions for each host.",
-        f1Title: "Desktop, Web & Android", f1Desc: "Desktop clients prefer the native viewer. You can also connect in a browser. Android can control a computer or share its screen. Viewers try a direct connection to phone shares first.",
-        f2Title: "Sharp Text & Adaptive Bitrate", f2Desc: "Choose HEVC or AV1 on supported devices. H.264 text mode requests 4:4:4 and falls back to 4:2:0. Compatible Windows hosts can stream HDR10 to native Windows, macOS and Android viewers over QUIC or WS (experimental).",
-        f3Title: "FPS Smart Mouse & Gamepads", f3Desc: "Switch between FPS aiming and desktop pointing automatically or manually. Windows and Linux hosts can send each player rumble feedback. Mac hosts support keyboard and mouse mapping, plus virtual gamepads on authorized builds.",
-        f4Title: "Multi-Display & Wireless Screen", f4Desc: "Switch displays on Windows and macOS hosts or open them in separate windows. Virtual displays require a compatible driver on Windows. Linux hosts currently capture a single screen.",
-        f5Title: "Standalone Remote Tools", f5Desc: "Open files, terminals and apps from the browser or desktop without starting video. Limit transfer speed and resume files up to 512 MiB each. Local TCP/UDP forwarding requires the desktop client.",
-        f6Title: "Self-Hosting & Auditing", f6Desc: "One Go binary includes the web console, SQLite and TURN. Use view-only mode, screen blanking, lock on disconnect and audit log export. If privacy mode reports partial success, check the host display and mute status.",
+        featHeading: "Remote access to your own computers", featSub: "You manage the server. A browser is enough on the controlling device.",
+        f1Title: "Connect from a browser", f1Desc: "Sign in from your browser and choose an online computer. Install XDesk on the host and approve account access and system permissions there.",
+        f2Title: "Use one TCP port", f2Desc: "Run XDesk on your own server or NAS. If the devices cannot connect directly, your server can relay the session over one TCP port.",
+        f3Title: "Test before leaving home", f3Desc: "Enable remote access and automatic startup. Restart the host and check video and input from another device. Before upgrading, check which hosts need local approval.",
         matrixHeading: "Cross-Platform Feature Matrix", matrixSub: "Compare platform features. Desktop defaults to launching the native Viewer.",
         matrixSearch: "Filter features (e.g. Terminal / Display / View-only)...", noMatch: "No matching features",
         secHeading: "Security & Update Governance", secSub: "100% self-hosted control plane with zero third-party relay dependencies",
-        deployHeading: "Self-host in 30 seconds", deploySub: "Use Docker Compose, Docker CLI or the Linux binary. Each server generates a self-signed certificate offline on first start.",
+        modeMinimal: "Minimal", modeStandard: "Standard", modeAdvanced: "Advanced network & TLS →",
+        minimalNote: "Only TCP 8080 is required. Your server relays traffic if a direct connection fails.",
+        standardNote: "Try direct connections first with UDP and built-in STUN/TURN available.",
+        deployHeading: "Set up your XDesk server", deploySub: "Use the same release for the server and clients. If you see VERSION, replace it with the client version without the leading v. Verify the certificate fingerprint and use the [setup] token from the local startup log to create the administrator.",
         tabBinary: "Single Binary", readFullDocs: "Full Deployment Docs →", copy: "Copy", copied: "Copied to clipboard", copyFailed: "Clipboard unavailable. Copy the text manually.",
         changelogHeading: "Recent Releases", changelogSub: "Read the release notes for published versions",
         allReleases: "All Releases →",
         faqHeading: "Frequently Asked Questions", faqSub: "Common questions on NAT/TURN, permissions, virtual displays, and privacy",
         dlTitle: "Downloads", dlSub: "Choose a stable or preview build for your platform",
         stableChannel: "Stable", previewChannel: "Preview", allPlatforms: "All Platforms",
-        dlDockerTitle: "Server Docker Image", dlDockerDesc: "Multi-arch linux/amd64 & linux/arm64 images. Use :latest for stable or :dev for preview.",
+        dlDockerTitle: "Server Docker Image", dlDockerDesc: "For linux/amd64 and linux/arm64. The command pins the selected release. Install the matching clients.",
         shaTitle: "Verify SHA-256 Locally", shaDesc: "In-app updates verify SHA-256 automatically; for manual downloads, run:",
         downloadBtn: "Download", copySha: "SHA-256",
-        noPlatformBuild: "No installer for this platform in this release. Try another channel or view all platforms.", sourceLive: "Live Manifest", sourceLoading: "Loading releases", sourceUnavailable: "Releases unavailable. View GitHub Releases.",
+        noPlatformBuild: "No installer for this platform in this release. Contact your administrator for a matching installer.", sourceLive: "Live Manifest", sourceLoading: "Loading releases", sourceUnavailable: "Releases unavailable. View GitHub Releases.",
         dlFor: (os, ver) => `Download for ${os}${ver ? ` (${ver})` : ""}`,
         dlLatest: (ver) => `Download Latest${ver ? ` (${ver})` : ""}`,
       }
@@ -983,7 +982,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         rows: [
           ["<code>8080</code>", "TCP", "Web 控制端和 REST API（HTTP / HTTPS），信令与中转（WS / WSS）"],
           ["<code>8080</code>", "UDP", "内置 TURN / STUN 监听端口"],
-          ["<code>49152-49252</code>", "UDP", "TURN 媒体中继端口段（公网 NAT 穿透必备）"]
+          ["<code>49152-49252</code>", "UDP", "标准模式的 TURN 媒体中继端口段"]
         ]
       },
       en: {
@@ -996,20 +995,22 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
       }
     };
 
-    const DEPLOY_SNIPPETS = {
+    function deploySnippets(standard) {
+      return {
       compose: {
         title: "docker-compose.yml",
         code: `# Linux: [ -d ./data ] || sudo install -d -m 0750 -o 10001 -g 10001 ./data
 services:
   xdesk-server:
-    image: ghcr.io/zero-kit/xdesk-server:latest
+    image: ghcr.io/zero-kit/xdesk-server:VERSION
     container_name: xdesk-server
     restart: unless-stopped
     ports:
-      - "8080:8080/tcp"
+      - "8080:8080/tcp"${standard ? `
       - "8080:8080/udp"
-      - "49152-49252:49152-49252/udp"
+      - "49152-49252:49152-49252/udp"` : ""}
     environment:
+      - XDESK_DISABLE_TURN=${!standard}
       - XDESK_ADDR=:8080
       - XDESK_DB_PATH=/app/data/xdesk.db
       - XDESK_TURN_DENY_PRIVATE=true
@@ -1023,27 +1024,27 @@ docker run -d \\
   --name xdesk-server \\
   --restart unless-stopped \\
   -p 8080:8080/tcp \\
-  -p 8080:8080/udp \\
-  -p 49152-49252:49152-49252/udp \\
+  ${standard ? "-p 8080:8080/udp -p 49152-49252:49152-49252/udp" : "-e XDESK_DISABLE_TURN=true"} \\
   -e XDESK_TURN_DENY_PRIVATE=true \\
   -v "$(pwd)/data:/app/data" \\
-  ghcr.io/zero-kit/xdesk-server:latest`
+  ghcr.io/zero-kit/xdesk-server:VERSION`
       },
       bin: {
         title: "shell — Linux Binary",
         code: `chmod +x xdesk-server-linux-amd64
 XDESK_ADDR=:8080 \\
-XDESK_DB_PATH=./data/xdesk.db \\
+XDESK_DISABLE_TURN=${!standard} XDESK_DB_PATH=./data/xdesk.db \\
 XDESK_TURN_DENY_PRIVATE=true \\
 ./xdesk-server-linux-amd64`
       }
-    };
+      };
+    }
 
     const FAQS = {
       zh: [
         ["XDesk 和 RustDesk / Parsec / Moonlight 的定位有什么区别？", "XDesk 面向自托管的个人和小团队。登录账号即可查看设备。单个 Go 程序内置 Web 控制台、信令、SQLite 和 TURN。Web 与桌面端可独立使用双栏文件管理和多标签终端。串流支持 FPS 智能鼠标，兼容设备可用 4:4:4 提升文字清晰度。"],
         ["没有公网 IP 或在公司严格防火墙下能连吗？", "如果两端都能通过 TCP 访问服务端并建立 WebSocket 连接，可使用单端口 WS 中转。反向代理需支持 WebSocket 升级。浏览器中转解码需要支持 WebCodecs 的安全上下文。"],
-        ["macOS 更新客户端后需要重新勾「屏幕录制」权限吗？", "使用固定证书（例如本地固定签名证书 XDesk Local Sign）签名打包即可在覆盖升级后保持 macOS TCC 屏幕录制与辅助功能权限不失效。"],
+        ["macOS 更新客户端后需要重新勾「屏幕录制」权限吗？", "更新后请检查系统设置中的屏幕录制与辅助功能授权。签名身份变化时，macOS 可能要求重新授权。"],
         ["Windows 锁屏界面或弹出 UAC 权限框时能远程点吗？", "可以。在被控 Windows 客户端的「本机被控设置」中启用「Windows 系统服务模式」，即可在锁屏与 UAC 安全桌面下正常采集画面并注入键鼠。"],
         ["无显示器的主机（Mac mini / 无头 Windows）怎么用？", "macOS 原生支持按需创建虚拟显示器；Windows 安装 VirtualDrivers VDD 驱动后即可在无物理屏时自动创建虚拟屏，或随时给现有主屏添加一块无线副屏。"],
         ["官方会收集我的任何设备或连接数据吗？", "不会。服务端完全自托管在你自己的 VPS / NAS 上，SQLite 数据库仅保存在本地挂载卷中；客户端更新仅向静态 GitHub Pages 清单拉取版本号元数据。"]
@@ -1051,7 +1052,7 @@ XDESK_TURN_DENY_PRIVATE=true \\
       en: [
         ["How does XDesk differ from RustDesk, Parsec, or Moonlight?", "Individuals and small teams can self-host XDesk and sign in to see their devices. One Go binary bundles the web console, signaling, SQLite and TURN. Browser and desktop clients offer standalone file management and multi-tab terminals. Streams support FPS smart mouse and sharper 4:4:4 text on compatible devices."],
         ["Does it work behind strict corporate firewalls without UDP?", "A single-port WS relay can work if both endpoints can open WebSockets to the server over TCP. Reverse proxies must support WebSocket upgrades. Browser relay decoding requires WebCodecs in a secure context."],
-        ["Do macOS Screen Recording permissions persist across updates?", "Yes—signing local/personal macOS builds with a fixed certificate preserves macOS TCC Screen Recording and Accessibility grants across upgrades."],
+        ["Do macOS Screen Recording permissions persist across updates?", "Check Screen Recording and Accessibility in System Settings after upgrading. macOS may request permission again if the signing identity changed."],
         ["Can I interact with Windows UAC prompts and the lock screen?", "Yes. Enable Windows Service Mode in Host Settings to capture and control secure desktops and lock screens."],
         ["What about headless hosts without a physical monitor?", "macOS creates native virtual displays on demand; Windows supports VirtualDrivers VDD for both headless fallback and wireless secondary displays."],
         ["Does XDesk collect telemetry or route traffic through third-party servers?", "No. Everything runs on your own server and SQLite volume. Update checks only fetch static JSON catalogs from GitHub Pages."]
@@ -1091,14 +1092,17 @@ XDESK_TURN_DENY_PRIVATE=true \\
     const DOCS = {
       zh: {
         deploy: `<h2>快速部署（Docker & 端口清单）</h2>
+          <p>服务端和客户端请选用同一版本。示例中的 VERSION 需替换为客户端版本号，去掉开头的 v。管理员可在服务端托管同版安装包。设置 <code>XDESK_INSTALLERS_DIR=/app/data/installers</code> 后，将安装包及 <code>SHA256SUMS</code> 放入 <code>data/installers/VERSION/</code> 并重建容器。该目录中校验通过的配套桌面安装包无需登录即可下载。</p>
+          <p>极简模式只开放 TCP 8080。标准模式额外映射 UDP 8080 和 49152–49252，并设置 <code>XDESK_DISABLE_TURN=false</code>。高级模式可按下表设置外部 TURN、证书与反向代理。</p>
           <h3>从部署到第一次连接</h3>
           <ol>
-            <li><strong>服务端所在机器：</strong>局域网部署时，先在下方 Compose 的 <code>environment</code> 中添加 <code>XDESK_PUBLIC_HOST</code>，填 Docker 宿主机的局域网 IP 或域名，供自动证书使用。启动后用这个地址打开 XDesk 并创建管理员账号，在初始化向导中复制「其他设备接入地址」。</li>
-            <li><strong>被控电脑：</strong>从下载中心安装 Windows、macOS 或 Linux 桌面端。粘贴接入地址，点「测试并保存」后登录，在「本机被控」打开「允许同账号控制本设备」，按提示授权。</li>
-            <li><strong>控制设备：</strong>用浏览器打开同一地址，或在 XDesk 客户端填写该地址。登录同一个账号，在「我的设备」找到被控电脑并点击「连接」。</li>
+            <li><strong>服务端所在机器</strong>　局域网部署时，先在下方 Compose 的 <code>environment</code> 中添加 <code>XDESK_PUBLIC_HOST</code>，填 Docker 宿主机的局域网 IP 或域名，供自动证书使用。启动后先核对证书指纹，用这个地址打开 XDesk，点「初始化管理员」并输入本机日志中的 <code>[setup]</code> 一次性令牌，确认向导中的接入地址。在「我的设备」点击安装，核对提供的系统与架构，再分享链接。</li>
+            <li><strong>被控电脑</strong>　安装桌面端，填写接入地址，点「测试并保存」后登录。首次设置选「允许同账号控制本机」或「两者都需要」，确认系统权限。两台电脑要互控，就都选「两者都需要」。</li>
+            <li><strong>控制设备</strong>　在浏览器中通过 HTTPS 打开同一地址，或在客户端填写该地址。登录同一账号，在「我的设备」找到在线电脑并点击「连接」，无需手动传密钥。</li>
           </ol>
+          <p><strong>升级旧设备</strong>　先预检所有被控设备，备好同版客户端与恢复方式。尚未授权同账号控制的旧主机需要在本机登录后确认一次用途，确认前保持离线。升级无人值守设备前请先安排本地恢复方式。</p>
           <p>XDesk 服务端采用单二进制架构，内置 Web 前端、信令中心、SQLite 数据库与 TURN/STUN 中继服务。推荐使用 Docker Compose 启动：</p>
-          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">复制</button></div><pre>${escapeHtml(DEPLOY_SNIPPETS.compose.code)}</pre></div>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">复制</button></div><pre>${escapeHtml(deploySnippets(false).compose.code)}</pre></div>
           <h3>常用环境变量</h3>
           <div class="table-wrap"><table><thead><tr><th>变量</th><th>默认值</th><th>说明</th></tr></thead><tbody>
             <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>默认在同一 TCP 端口提供 HTTP、HTTPS、WS 和 WSS。</td></tr>
@@ -1109,13 +1113,13 @@ XDESK_TURN_DENY_PRIVATE=true \\
             <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>空</td><td>将外部域名（含 DDNS）或 IP 加入自动生成的证书，并供内置 TURN 解析中继地址。</td></tr>
             <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>同 Web 端口</td><td>当外部 UDP 映射端口与反代 HTTPS 端口不同步时显式指定</td></tr>
             <tr><td><code>XDESK_TURN_MIN_PORT / MAX_PORT</code></td><td><code>49152 / 49252</code></td><td>TURN 媒体中继 UDP 端口段</td></tr>
-            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>false</code></td><td>设为 <code>true</code> 禁止 TURN 中继指向内网私有网段（公网防 SSRF）</td></tr>
+            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td>Compose true / 独立程序 false</td><td>设为 <code>true</code> 禁止 TURN 中继指向内网私有网段（公网防 SSRF）</td></tr>
           </tbody></table></div>
           <h3>首次访问与证书信任</h3>
           <p>启动前可把 <code>XDESK_PUBLIC_HOST</code> 设为客户端实际使用的域名或 IP。启动后用 <code>https://&lt;域名或 IP&gt;:8080</code> 访问。默认也可使用 HTTP，但凭据会明文传输。公网直连建议设置 <code>XDESK_HTTPS_ONLY=true</code>。</p>
           <p>未提供外部证书时，每台服务端会完全离线生成自己的自签名叶证书和独立私钥。服务端在 <code>XDESK_DB_PATH</code> 后追加 <code>.tls/</code> 作为存储目录。独立运行时默认写入 <code>./data/xdesk.db.tls/cert.pem</code> 和 <code>./data/xdesk.db.tls/key.pem</code>，容器内的目录为 <code>/app/data/xdesk.db.tls/</code>。只可分发公开证书 <code>cert.pem</code>，私钥 <code>key.pem</code> 仅供服务端保管。</p>
           <div class="callout">客户端默认不信任自签名证书。先通过可信渠道查看服务端启动日志，例如 <code>docker compose logs xdesk-server</code>，核对证书的 SHA-256 指纹后再配置信任。Android 客户端默认只信任系统 CA。建议为 Android 和公网访问配置受信任的证书或 HTTPS 反向代理。</div>
-          <p>可运行 <code>docker compose exec xdesk-server /app/xdesk-server -healthcheck</code> 检查服务。第一个注册的账号自动成为管理员，随后可在「账号与安全」中关闭公开注册。</p>`,
+          <p>可运行 <code>docker compose exec xdesk-server /app/xdesk-server -healthcheck</code> 检查服务。新部署默认关闭后续注册。请勿转发日志。预设 <code>XDESK_SETUP_TOKEN</code> 时使用该值，日志不会显示令牌。旧版本请按对应标签的说明操作。</p>`,
         binary: `<h2>单二进制与 systemd 裸机部署</h2>
           <p>如果你不希望安装 Docker，可直接从下载中心获取对应架构的 <code>xdesk-server-linux-amd64</code> 或 <code>arm64</code> 二进制文件。</p>
           <h3>systemd 服务示例</h3>
@@ -1210,14 +1214,17 @@ WantedBy=multi-user.target</pre></div>
       },
       en: {
         deploy: `<h2>Quick Deploy (Docker & Ports)</h2>
+          <p>Use the same release for the server and clients. Replace VERSION with the client version without the leading v. Administrators can host matching desktop packages. Set <code>XDESK_INSTALLERS_DIR=/app/data/installers</code>, place the installers and <code>SHA256SUMS</code> in <code>data/installers/VERSION/</code> and recreate the container. Matching desktop packages that pass verification are available without sign-in.</p>
+          <p>Minimal mode uses TCP 8080 only. Standard mode adds UDP 8080 and 49152–49252 and sets <code>XDESK_DISABLE_TURN=false</code>. Advanced deployments can configure external TURN, TLS and a reverse proxy below.</p>
           <h3>Connect two devices</h3>
           <ol>
-            <li><strong>Server machine:</strong> For a LAN deployment, add <code>XDESK_PUBLIC_HOST</code> to <code>environment</code> in the Compose example below and set it to the Docker host's LAN IP or domain for the generated certificate. Start Compose, open XDesk at that address, create an admin account and copy the server address from the setup wizard.</li>
-            <li><strong>Computer you want to control:</strong> Install XDesk for Windows, macOS or Linux from Downloads. Paste the address, select Test and save, then sign in and enable Allow remote control from this account under Host settings. Grant the permissions shown for that computer.</li>
-            <li><strong>Device you control from:</strong> Open the same address in a browser or enter it in the XDesk client. Sign in with the same account, find the host in My devices and select Connect.</li>
+            <li>On the <strong>server machine</strong>, configure the certificate for LAN access by adding <code>XDESK_PUBLIC_HOST</code> to <code>environment</code> in the Compose example below. Set it to the Docker host’s LAN IP or domain. Start Compose, verify the certificate fingerprint, open XDesk at that address, select Set up first administrator, enter the one-time <code>[setup]</code> token from the local log and copy the server address from the setup wizard.</li>
+            <li>On the <strong>computer you want to control</strong>, install XDesk Desktop, enter the address, select Test and save, then sign in. Choose Allow this account to control this computer or Both and approve the requested permissions. Choose Both on each computer for two-way access.</li>
+            <li>On the <strong>controller</strong>, use HTTPS in your browser or open XDesk. Sign in to the same server and account, find the online host in My devices and select Connect. No manual key entry is needed.</li>
           </ol>
+          <p><strong>Upgrading existing devices</strong>　Check affected hosts before upgrading. Prepare matching clients and local recovery. Older hosts stay offline until you sign in locally and approve access for this account. Arrange local access before upgrading unattended hosts.</p>
           <p>XDesk Server ships as a single Go binary bundling the Web UI, signaling hub, SQLite store, and built-in TURN/STUN relay. Launch with Docker Compose:</p>
-          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">Copy</button></div><pre>${escapeHtml(DEPLOY_SNIPPETS.compose.code)}</pre></div>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">Copy</button></div><pre>${escapeHtml(deploySnippets(false).compose.code)}</pre></div>
           <h3>Environment Variables</h3>
           <div class="table-wrap"><table><thead><tr><th>Variable</th><th>Default</th><th>Description</th></tr></thead><tbody>
             <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>HTTP, HTTPS, WS and WSS share this TCP port by default.</td></tr>
@@ -1228,13 +1235,13 @@ WantedBy=multi-user.target</pre></div>
             <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>empty</td><td>Adds your external domain (including DDNS) or IP to the automatic certificate. Built-in TURN also uses it for relay address resolution.</td></tr>
             <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>same as Web port</td><td>Set when external UDP port differs from HTTPS reverse proxy port</td></tr>
             <tr><td><code>XDESK_TURN_MIN_PORT / MAX_PORT</code></td><td><code>49152 / 49252</code></td><td>TURN UDP media relay port range</td></tr>
-            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>false</code></td><td>Set to <code>true</code> on public servers to block SSRF relays to private LANs</td></tr>
+            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td>Compose true / binary false</td><td>Set to <code>true</code> on public servers to block SSRF relays to private LANs</td></tr>
           </tbody></table></div>
           <h3>First connection and certificate trust</h3>
           <p>Before starting the server, you can set <code>XDESK_PUBLIC_HOST</code> to the domain or IP your clients will use. Open <code>https://&lt;domain-or-IP&gt;:8080</code>. HTTP is also available by default and sends credentials in cleartext. For direct public access, set <code>XDESK_HTTPS_ONLY=true</code>.</p>
           <p>Without an external certificate, each server generates its own self-signed leaf certificate and private key entirely offline. It appends <code>.tls/</code> to <code>XDESK_DB_PATH</code> for storage. The standalone binary defaults to <code>./data/xdesk.db.tls/cert.pem</code> and <code>./data/xdesk.db.tls/key.pem</code>. In Docker, both files live in <code>/app/data/xdesk.db.tls/</code>. Share only the public certificate, <code>cert.pem</code>. Keep <code>key.pem</code> private on the server.</p>
           <div class="callout">Clients do not trust self-signed certificates by default. Read the server startup log through a trusted channel, for example with <code>docker compose logs xdesk-server</code>. Compare the certificate’s SHA-256 fingerprint before trusting it. Android trusts only system CAs by default. For Android and public access, use a trusted certificate or an HTTPS reverse proxy.</div>
-          <p>Run <code>docker compose exec xdesk-server /app/xdesk-server -healthcheck</code> to check the service. The first user to register becomes the admin. You can then disable public registration in Account &amp; Security.</p>`,
+          <p>Run <code>docker compose exec xdesk-server /app/xdesk-server -healthcheck</code> to check the service. Further registration is off by default. Keep logs private. If you configured <code>XDESK_SETUP_TOKEN</code>, use that value instead. It will not appear in the log. For older versions follow the tagged instructions.</p>`,
         binary: `<h2>Single Binary & systemd</h2>
           <p>Prefer bare-metal Linux? Download <code>xdesk-server-linux-amd64</code> or <code>arm64</code> from Downloads and run it as a systemd service.</p>
           <div class="code-card"><div class="code-head"><span>/etc/systemd/system/xdesk-server.service</span><button class="code-copy">Copy</button></div><pre id="doc-systemd-en">[Unit]
@@ -1334,8 +1341,10 @@ WantedBy=multi-user.target</pre></div>
       page: "home",
       previewTab: "wall",
       channel: "stable",
+      requestedTag: "",
       osFilter: "all",
       deployTab: "compose",
+      network: "minimal",
       doc: "deploy",
       manifests: { stable: null, preview: null },
     };
@@ -1361,6 +1370,10 @@ WantedBy=multi-user.target</pre></div>
 
     function navigate(page, sub) {
       state.page = page;
+      if (state.requestedTag) {
+        state.requestedTag = "";
+        renderDownloads();
+      }
       if (page === "docs" && sub && DOCS.zh[sub]) state.doc = sub;
       const hash = page === "docs" ? `#docs/${state.doc}` : `#${page}`;
       if (location.hash !== hash) history.pushState(null, "", hash);
@@ -1370,15 +1383,22 @@ WantedBy=multi-user.target</pre></div>
 
     function syncFromHash() {
       const raw = (location.hash || "#home").replace(/^#/, "");
+      const target = /^download\/(Windows|macOS|Linux)(?:\/(v\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?))?$/.exec(raw);
+      state.requestedTag = target?.[2] || "";
       if (raw.startsWith("docs/")) {
         const docId = raw.slice(5);
         state.page = "docs";
         if (DOCS.zh[docId]) state.doc = docId;
+      } else if (target) {
+        state.page = "download";
+        if (state.requestedTag) setChannel(state.requestedTag.includes("-") ? "preview" : "stable", true);
+        setOsFilter(target[1]);
       } else if (raw === "download" || raw === "docs" || raw === "home") {
         state.page = raw;
       } else {
         state.page = "home";
       }
+      renderDownloads();
       renderRoute();
     }
 
@@ -1415,7 +1435,7 @@ WantedBy=multi-user.target</pre></div>
       renderShowcasePanes();
       setPreview(state.previewTab);
       renderMatrix();
-      renderSecurityAndPorts();
+      setNetwork(state.network);
       renderReleaseLinks();
       renderFaq();
       renderDownloads();
@@ -1448,11 +1468,28 @@ WantedBy=multi-user.target</pre></div>
       document.querySelectorAll(".preview-pane").forEach(p => p.classList.toggle("active", p.id === `pane-${tab}`));
     }
 
+    function deploymentCode(code) {
+      const tag = state.manifests.stable?.[0]?.tag_name;
+      return /^v\d+\.\d+\.\d+$/.test(tag) ? code.replace("xdesk-server:VERSION", "xdesk-server:" + tag.slice(1)) : code;
+    }
+
+    function setNetwork(network) {
+      state.network = network;
+      document.querySelectorAll("[data-network]").forEach(button => {
+        button.classList.toggle("active", button.dataset.network === network);
+        button.setAttribute("aria-pressed", String(button.dataset.network === network));
+      });
+      document.getElementById("network-note").textContent = I18N[state.lang][network + "Note"];
+      setDeployTab(state.deployTab);
+      renderSecurityAndPorts();
+    }
+
     function setDeployTab(tab) {
       state.deployTab = tab;
       document.querySelectorAll("[data-deploy-tab]").forEach(b => b.classList.toggle("active", b.dataset.deployTab === tab));
-      document.getElementById("deploy-code-title").textContent = DEPLOY_SNIPPETS[tab].title;
-      document.getElementById("deploy-code-body").textContent = DEPLOY_SNIPPETS[tab].code;
+      const snippets = deploySnippets(state.network === "standard");
+      document.getElementById("deploy-code-title").textContent = snippets[tab].title;
+      document.getElementById("deploy-code-body").textContent = deploymentCode(snippets[tab].code);
     }
 
     function renderMatrix() {
@@ -1470,7 +1507,7 @@ WantedBy=multi-user.target</pre></div>
         .map(([title, body]) => `<div class="card"><h3>${title}</h3><p>${body}</p></div>`).join("");
       const p = PORTS_TABLE[state.lang];
       document.getElementById("port-head").innerHTML = `<tr>${p.head.map(h => `<th>${h}</th>`).join("")}</tr>`;
-      document.getElementById("port-body").innerHTML = p.rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("");
+      document.getElementById("port-body").innerHTML = (state.network === "minimal" ? p.rows.slice(0,1) : p.rows).map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("");
     }
 
     function renderFaq() {
@@ -1483,10 +1520,13 @@ WantedBy=multi-user.target</pre></div>
       `).join("");
     }
 
-    function setChannel(ch) {
+    function setChannel(ch, keepTag = false) {
+      if (!keepTag && state.requestedTag) {
+        state.requestedTag = "";
+        history.replaceState(null, "", "#download");
+      }
       state.channel = ch;
       document.querySelectorAll("[data-channel]").forEach(b => b.classList.toggle("active", b.dataset.channel === ch));
-      document.getElementById("docker-pull-cmd").textContent = `docker pull ghcr.io/zero-kit/xdesk-server:${ch === "preview" ? "dev" : "latest"}`;
       renderDownloads();
     }
 
@@ -1504,7 +1544,7 @@ WantedBy=multi-user.target</pre></div>
           `<button class="docs-nav-btn ${state.doc === id ? "active" : ""}" onclick="navigate('docs','${id}')">${label}</button>`
         ).join("")
       ).join("");
-      document.getElementById("doc-content").innerHTML = DOCS[state.lang][state.doc];
+      document.getElementById("doc-content").innerHTML = deploymentCode(DOCS[state.lang][state.doc]);
     }
 
     function fmtSize(bytes) { return bytes ? (bytes / 1048576).toFixed(1) + " MB" : ""; }
@@ -1532,26 +1572,46 @@ WantedBy=multi-user.target</pre></div>
       const t = I18N[state.lang];
       const tips = PLATFORM_TIPS[state.lang];
       const releases = state.manifests[state.channel];
-      const rel = releases?.[0];
+      const tag = state.requestedTag;
+      const rel = tag ? releases?.find(item => item.tag_name === tag) : releases?.[0];
+      const docker = document.getElementById("docker-pull-cmd");
+      docker.closest(".card").hidden = !rel;
+      docker.textContent = "docker pull ghcr.io/zero-kit/xdesk-server:" +
+        (rel?.tag_name.slice(1) || "VERSION");
       const badge = document.getElementById("dl-source-badge");
       badge.textContent = rel ? t.sourceLive : releases === null ? t.sourceLoading : t.sourceUnavailable;
       badge.className = rel ? "badge badge-online" : "badge";
-      document.getElementById("dl-ver-label").textContent = rel?.tag_name || "";
+      document.getElementById("dl-ver-label").textContent = rel?.tag_name || tag;
       document.getElementById("dl-date-label").textContent = (rel?.published_at || "").slice(0, 10);
-      document.getElementById("dl-release-link").href = rel?.html_url || releasesUrl;
+      document.getElementById("dl-release-link").href = rel?.html_url || (tag ? releasesUrl + "/tag/" + tag : releasesUrl);
 
       const assets = rel?.assets || [];
+      const version = rel?.tag_name.slice(1);
+      const desktop = assets.filter(({ name }) => {
+        if (!/^xdesk[-_a-z0-9.]+$/i.test(name)) return false;
+        const suffix = name.slice("XDesk".length);
+        const rpm = "-" + version + "-";
+        return suffix.startsWith("_" + version + "_") ||
+          (suffix.startsWith(rpm) && /^\d+\.[a-z0-9_]+\.rpm$/i.test(suffix.slice(rpm.length)));
+      });
       const groups = [
-        { key: "Windows", title: "Windows", desc: "x64 NSIS / MSI Installer", items: assets.filter(a => /^xdesk[-_.].*(?:-setup\.exe|\.msi)$/i.test(a.name) && !/xdesk-(server|host|viewer)/i.test(a.name)) },
-        { key: "macOS", title: "macOS", desc: "Apple Silicon DMG", items: assets.filter(a => /\.dmg$/i.test(a.name)) },
-        { key: "Linux", title: "Linux", desc: "AppImage, DEB & RPM", items: assets.filter(a => /\.(AppImage|deb|rpm)$/i.test(a.name)) },
+        { key: "Windows", title: "Windows", desc: "x64 NSIS / MSI Installer", items: desktop.filter(a => /(?:-setup\.exe|\.msi)$/i.test(a.name)) },
+        { key: "macOS", title: "macOS", desc: "Apple Silicon DMG", items: desktop.filter(a => /\.dmg$/i.test(a.name)) },
+        { key: "Linux", title: "Linux", desc: "AppImage, DEB & RPM", items: desktop.filter(a => /\.(AppImage|deb|rpm)$/i.test(a.name)) },
         { key: "Android", title: "Android", desc: "Native Compose + MediaCodec APK", items: assets.filter(a => a.name === `XDesk-android-${rel.tag_name}.apk`) },
         { key: "Server", title: "Server Binary", desc: "Standalone xdesk-server (amd64 / arm64)", items: assets.filter(a => /xdesk-server/i.test(a.name)) },
       ].filter(g => g.items.length > 0 && (state.osFilter === "all" || state.osFilter === g.key));
 
       const grid = document.getElementById("dl-grid");
       if (!groups.length) {
-        grid.textContent = rel ? t.noPlatformBuild : badge.textContent;
+        if (tag && releases !== null && !rel) {
+          badge.textContent = state.lang === "zh" ? "暂无配套安装包" : "No matching build";
+          grid.textContent = state.lang === "zh"
+            ? `未找到服务端 ${tag} 对应的安装包。请联系管理员获取配套安装包。`
+            : `No installer was found for server ${tag}. Ask your administrator for the matching installer.`;
+        } else {
+          grid.textContent = rel ? t.noPlatformBuild : badge.textContent;
+        }
         return;
       }
       grid.innerHTML = groups.map(g => `
@@ -1662,6 +1722,10 @@ WantedBy=multi-user.target</pre></div>
     async function loadLiveManifests() {
       await Promise.all(["stable", "preview"].map(async channel => {
         state.manifests[channel] = await loadManifest(channel);
+        if (channel === "stable") {
+          setDeployTab(state.deployTab);
+          if (state.doc === "deploy") renderDocs();
+        }
         renderHeroDownloadLabel();
         renderReleaseLinks();
         renderDownloads();

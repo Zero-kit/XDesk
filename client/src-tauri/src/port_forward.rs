@@ -1,4 +1,4 @@
-use crate::config::{config_path, edit_host_config, load_host_config, HostConfig};
+use crate::config::{config_path, load_host_config, try_edit_host_config, HostConfig};
 use crate::system_ops::resolve_sidecar_binary;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,7 +22,7 @@ pub struct ForwardSettings {
 
 impl Default for ForwardSettings {
     fn default() -> Self {
-        Self { enabled: true, addresses: "lan".into(), cidrs: String::new(), ports: String::new() }
+        Self { enabled: false, addresses: "lan".into(), cidrs: String::new(), ports: String::new() }
     }
 }
 
@@ -143,14 +143,14 @@ impl Process {
             resolve_sidecar_binary(app, "xdesk-host").ok_or("port_forward_helper_missing")?;
         let rules = config_path().with_file_name(format!("port-forward-{account}.json"));
         let mut command = Command::new(binary);
-        let insecure_tls = crate::config::effective_insecure_tls(&load_host_config(), server);
+        let server_pin = crate::config::server_pin(&load_host_config(), server);
         command
             .arg("-port-forward-controller")
             .arg(rules)
             .arg("-server")
             .arg(server)
             .env("XDESK_TOKEN", &token)
-            .env("XDESK_INSECURE_TLS", if insecure_tls { "1" } else { "0" })
+            .env("XDESK_SERVER_CERT_SHA256", server_pin.unwrap_or_default())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -199,7 +199,7 @@ impl ForwardProcess {
     }
 }
 
-fn forward_account(server: &str, user_id: &str) -> String {
+pub(crate) fn forward_account(server: &str, user_id: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(server.trim().trim_end_matches('/').as_bytes());
     digest.update([0]);
@@ -417,10 +417,18 @@ pub(crate) async fn apply_port_forward_settings(
 ) -> Result<PolicyUpdate, String> {
     require_main(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let before = load_host_config();
         validate_policy(&settings, || resolve_sidecar_binary(&app, "xdesk-host"))?;
-        let config = edit_host_config(|config| {
+        let config = try_edit_host_config(|config| {
+            // A login change during validation must not revive an old policy.
+            if config.account_access_scope != before.account_access_scope
+                || config.custom_server_url != before.custom_server_url
+            {
+                return Err("settings_changed".into());
+            }
             config.port_forward = settings;
             config.port_forward_revision = config.port_forward_revision.wrapping_add(1);
+            Ok(())
         })?;
         // Return the persisted configuration on every post-write outcome.
         // The UI can distinguish the configured switch from an acknowledged policy.
@@ -472,7 +480,7 @@ mod tests {
     #[test]
     fn new_policy_defaults_to_lan_and_respects_saved_choices() {
         let new: ForwardSettings = serde_json::from_str("{}").unwrap();
-        assert!(new.enabled);
+        assert!(!new.enabled);
         assert_eq!(new.addresses, "lan");
         let saved: ForwardSettings = serde_json::from_str(r#"{"enabled":false,"addresses":"loopback"}"#).unwrap();
         assert!(!saved.enabled);

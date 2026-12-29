@@ -11,6 +11,8 @@ package viewer
 import "C"
 
 import (
+	cursorimg "xdesk/server/internal/viewer/cursor"
+
 	"bytes"
 	"context"
 	_ "embed"
@@ -26,6 +28,10 @@ import (
 	"unsafe"
 	"xdesk/server/internal/linuxclipboard"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/clipboard"
+	"xdesk/server/internal/viewer/decoder"
+	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/display"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -53,7 +59,7 @@ func xdeskLinuxSetViewOnly(on C.int) {
 	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SetViewOnly(on != 0)
-		refreshLinuxDisplayMenu()
+		nativeSelection.Refresh()
 	}
 }
 
@@ -136,14 +142,6 @@ func xdeskLinuxToggleChroma() {
 	s := currentLinuxViewerSession()
 	if s != nil {
 		s.changeNativeChroma444(!s.routed().chroma444.Load())
-	}
-}
-
-//export xdeskLinuxOnTransportMode
-func xdeskLinuxOnTransportMode(mode *C.char) {
-	s := currentLinuxViewerSession()
-	if s != nil {
-		go s.SetTransportMode(C.GoString(mode))
 	}
 }
 
@@ -266,7 +264,7 @@ func EnqueueNativeFrame(data []byte, codec string, _ bool) {
 	default:
 		format = C.XD_CODEC_H264
 	}
-	if codec != "AV1" && nativeKeyframe(data, codec) {
+	if codec != "AV1" && decoder.Keyframe(data, codec) {
 		key = 1
 	}
 	drops := C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), format, key, id)
@@ -353,7 +351,8 @@ func xdeskLinuxSelectDisplay(id C.uint32_t) {
 	}
 }
 
-func renderNativeDisplays(tabs []DisplayTab) {
+func renderNativeDisplays(view display.View) {
+	tabs := view.Tabs
 	name := ""
 	for _, tab := range tabs {
 		if tab.Active {
@@ -387,7 +386,7 @@ func renderNativeDisplays(tabs []DisplayTab) {
 				bg, fg = fg, bg
 			}
 			cv.fillRect(i*w, 0, w-2, h, bg)
-			label := strconv.Itoa(i+1) + t.marker()
+			label := strconv.Itoa(i+1) + t.Marker()
 			cv.drawText(i*w+(w-len([]rune(label))*12)/2, (h-14)/2, label, 2, fg)
 		}
 		if manage {
@@ -483,7 +482,7 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 	if pngBase64 == "" {
 		return
 	}
-	rgba := decodeCursorBitmap(pngBase64)
+	rgba := cursorimg.DecodeBitmap(pngBase64)
 	if rgba == nil {
 		return
 	}
@@ -506,7 +505,7 @@ func xdeskViewerResetMouseMotion() {
 	linuxUIMu.RLock()
 	defer linuxUIMu.RUnlock()
 	if linuxUISess != nil {
-		linuxUISess.routed().mouse.reset()
+		linuxUISess.routed().mouse.Reset()
 	}
 }
 
@@ -549,16 +548,14 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 		linuxUIMu.Unlock()
 	}()
 
-	theme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	theme, _ := desktop.ParseTheme(os.Getenv("XDESK_THEME"))
 	linuxMenuTheme.Store(int32(theme))
 	themeCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go watchViewerTheme(themeCtx, theme, func(t viewerTheme) { linuxMenuTheme.Store(int32(t)) })
+	go desktop.WatchTheme(themeCtx, theme, func(t desktop.Theme) { linuxMenuTheme.Store(int32(t)) })
 
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
-	cMode := C.CString(s.cfg.TransportMode)
-	defer C.free(unsafe.Pointer(cMode))
 
 	if img, _, err := image.Decode(bytes.NewReader(linuxViewerIconPNG)); err == nil {
 		b := img.Bounds()
@@ -570,14 +567,14 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	}
 
 	clip := C.int(0)
-	if s.clipboardMode.Load() != clipOff {
+	if s.clipboard.Mode() != clipboard.Off {
 		clip = 1
 	}
 	audio := C.int(0)
-	if s.audio.on() {
+	if s.audio.On() {
 		audio = 1
 	}
-	if st, ok := loadViewerWindowState(); ok {
+	if st, ok := desktop.LoadWindow(); ok {
 		hasPos := C.int(0)
 		if st.HasPos {
 			hasPos = 1
@@ -589,7 +586,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 		C.xdesk_linux_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
 	}
 	var tools *C.char
-	if !s.ViewOnly() && os.Getenv("XDESK_TAURI_IPC") != "" && os.Getenv("XDESK_TAURI_IPC_TOKEN") != "" {
+	if !s.ViewOnly() && desktop.Available() {
 		tools = C.CString(Localized("Ctrl+Alt+4 文件 · Ctrl+Alt+5 终端 · Ctrl+Alt+6 多屏与应用", "Ctrl+Alt+4 Files · Ctrl+Alt+5 Terminal · Ctrl+Alt+6 Displays & apps"))
 		defer C.free(unsafe.Pointer(tools))
 	}
@@ -610,7 +607,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	defer C.free(unsafe.Pointer(resumeControl))
 	viewPixels := linuxViewButtonPixels()
 	defer context.AfterFunc(ctx, func() { C.xdesk_linux_close() })()
-	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls, viewOnly, viewLabel,
+	C.xdesk_linux_run(cTitle, clip, audio, tools, controls, viewOnly, viewLabel,
 		enableView, resumeControl, (*C.uint8_t)(unsafe.Pointer(&viewPixels[0])))
 }
 
@@ -673,7 +670,7 @@ func linuxViewButtonPixels() []byte {
 
 //export xdeskLinuxSaveWindowState
 func xdeskLinuxSaveWindowState(x, y, w, h, maximized C.int) {
-	saveViewerWindowState(viewerWindowState{
+	desktop.SaveWindow(desktop.WindowState{
 		X:         int(x),
 		Y:         int(y),
 		Width:     int(w),

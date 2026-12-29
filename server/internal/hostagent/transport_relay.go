@@ -7,21 +7,42 @@ import (
 	"net/http"
 	"runtime"
 	"time"
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/relaywire"
 
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
+	assist := assistanceID(slot.session)
+	if rootCtx.Err() != nil || slot.session != env.SessionID ||
+		assist && (!slot.assistanceApproved || !validAssistanceRequest(env)) {
+		return
+	}
 
 	mode, valid := stream.RelayTool(env.Payload)
 	if !valid {
 		return
 	}
 	headless := mode != ""
+	scope := mode
+	if !headless {
+		scope = "desktop"
+	}
+	key := a.cfg.EndpointKey
+	if assist {
+		var err error
+		key, err = endpointkey.Assistance(key, env.SessionID, time.Now())
+		if err != nil {
+			return
+		}
+	}
 
 	relayURL := stream.RelayURL(a.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
@@ -32,20 +53,27 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
+	secure, err := relaywire.Connect(rootCtx, conn, scope+"/"+env.SessionID, true, key)
+	if err != nil {
+		conn.Close()
+		return
+	}
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	ctrlCh := make(chan []byte, 128)
 	var videoCh, audioCh chan relayFrame
 	var wsVideo *wsSampleWriter
 	var videoTrack, audioTrack SampleWriter
-	var abr *hostABR
+	var abr *adaptation.Controller
 	if !headless {
 		videoCh = make(chan relayFrame, stream.RelayVideoQueueFrames)
-		audioCh = make(chan relayFrame, 4)
 		now := time.Now()
 		wsVideo = &wsSampleWriter{ctx: sessCtx, ch: videoCh, frameType: stream.RelayVideo, startTime: now}
 		videoTrack = wsVideo
-		audioTrack = &wsSampleWriter{ctx: sessCtx, ch: audioCh, frameType: stream.RelayAudio, startTime: now}
-		abr = newHostABR(a.cfg.BitrateKbps)
+		if !assist {
+			audioCh = make(chan relayFrame, 4)
+			audioTrack = &wsSampleWriter{ctx: sessCtx, ch: audioCh, frameType: stream.RelayAudio, startTime: now}
+		}
+		abr = adaptation.New(a.cfg.BitrateKbps)
 	}
 	ps := &peerSession{
 		recoveryID:         env.SessionID,
@@ -62,6 +90,11 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		toolMode:           mode,
 	}
 
+	if assist {
+		ps.targetCodec = codecH264
+		ps.audioMuted.Store(true)
+		ps.setClipboardMode("off")
+	}
 	if wsVideo != nil {
 		wsVideo.refresh = func(r stream.RelayRefresh) { a.recoverRelayVideo(ps, r == stream.RelayCongested) }
 		wsVideo.keys = &ps.keysGenerated
@@ -77,10 +110,10 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		a.auditTool(ps, mode+".denied")
 		b, _ := messages.Marshal(map[string]any{"type": "session.denied", "error": reason})
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if conn.WriteMessage(websocket.BinaryMessage, append([]byte{stream.RelayControl}, b...)) == nil {
+		if secure.WriteMessage(websocket.BinaryMessage, append([]byte{stream.RelayControl}, b...)) == nil {
 			// Give the controller time to consume the denial before the relay closes both sockets.
 			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-			_, _, _ = conn.ReadMessage()
+			_, _, _ = secure.ReadMessage()
 		}
 		a.retirePeer(slot)
 		return
@@ -89,7 +122,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	go func() {
 		writeBin := func(msg []byte) bool {
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return conn.WriteMessage(websocket.BinaryMessage, msg) == nil
+			return secure.WriteMessage(websocket.BinaryMessage, msg) == nil
 
 		}
 		for {
@@ -118,7 +151,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 				frame.data[0] == stream.RelayAudio && (ps.audioMuted.Load() || time.Since(frame.at) > 80*time.Millisecond)) {
 				continue
 			}
-			if !writeBin(frame.data) {
+			if sessCtx.Err() != nil || !writeBin(frame.data) {
 				a.retirePeer(slot)
 				return
 			}
@@ -133,6 +166,10 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 			"os":   runtime.GOOS,
 		})
 		a.sendCtrlJSON(ps, readyMsg)
+	} else if assist {
+		// Screen video only. No audio, clipboard watcher, cursor sampler,
+		// automatic privacy mode or media settings from the remote side.
+		a.startCapture(ps, true)
 	} else {
 		a.muteFor(slot)
 		a.seedRelayMedia(ps, env.Payload)
@@ -144,7 +181,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		go a.runClipboardSyncLoop(sessCtx, ps)
 	}
 
-	read := stream.NewWSReader(conn)
+	read := secure.ReadMessage
 	for {
 		_, data, err := read()
 		if err != nil {

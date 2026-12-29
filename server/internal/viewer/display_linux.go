@@ -13,6 +13,8 @@ import (
 	"slices"
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/viewer/display"
 )
 
 func pickLinuxDisplayMenu(s *Session, title, message string, labels []string) int {
@@ -67,20 +69,8 @@ func linuxModeLabel(mode DisplayMode) string {
 	return fmt.Sprintf("%d×%d @ %d Hz", mode.Width, mode.Height, mode.RefreshRate)
 }
 
-func linuxDisplayInventory() []DisplayTab {
-	nativeSelection.mu.Lock()
-	defer nativeSelection.mu.Unlock()
-	return nativeSelection.confirmed
-}
-
-func refreshLinuxDisplayMenu() {
-	nativeSelection.mu.Lock()
-	defer nativeSelection.mu.Unlock()
-	renderNativeDisplays(nativeSelection.visible())
-}
-
 func createLinuxDisplay(s *Session, tabs []DisplayTab) {
-	presets, supported := extensionModeChoices(tabs)
+	presets, supported := display.ExtensionChoices(tabs)
 	labels := []string{Localized("使用被控端默认设置", "Use host defaults")}
 	for _, mode := range presets {
 		labels = append(labels, linuxModeLabel(mode))
@@ -107,13 +97,13 @@ func createLinuxDisplay(s *Session, tabs []DisplayTab) {
 		}
 		mode = supported[i]
 	}
-	if canAddManagedDisplay(linuxDisplayInventory()) {
-		s.requestDisplayOperation("display.extend", 0, mode, refreshLinuxDisplayMenu)
+	if display.CanAdd(nativeSelection.Confirmed()) {
+		s.requestDisplayOperation("display.extend", 0, mode, nativeSelection.Refresh)
 	}
 }
 
 //export xdeskLinuxDisplaysReady
-func xdeskLinuxDisplaysReady() { refreshLinuxDisplayMenu() }
+func xdeskLinuxDisplaysReady() { nativeSelection.Refresh() }
 
 //export xdeskLinuxManageDisplay
 func xdeskLinuxManageDisplay(id C.uint32_t) {
@@ -129,7 +119,7 @@ func xdeskLinuxManageDisplay(id C.uint32_t) {
 func manageLinuxDisplay(s *Session, target uint32) {
 	s.ResetInput()
 	notice := func(msg string) { s.routed().notifyTransientStatus(msg, 4*time.Second) }
-	tabs := linuxDisplayInventory()
+	tabs := nativeSelection.Confirmed()
 	if len(tabs) == 0 {
 		notice(Localized("正在等待显示器列表，请稍后再试", "Waiting for the display list. Try again shortly."))
 		return
@@ -141,7 +131,7 @@ func manageLinuxDisplay(s *Session, target uint32) {
 	if target == 0 {
 		title := Localized("管理显示器", "Manage displays")
 		var labels []string
-		canAdd := canAddManagedDisplay(tabs)
+		canAdd := display.CanAdd(tabs)
 		if canAdd {
 			labels = append(labels, Localized("添加无线副屏", "Add wireless display"))
 		}
@@ -179,14 +169,14 @@ func manageLinuxDisplay(s *Session, target uint32) {
 	if len(tab.Modes) != 0 {
 		labels = append(labels, Localized("调整分辨率与刷新率", "Change resolution and refresh rate"))
 	}
-	if canRemoveManagedDisplay(tabs, tab.ID) {
+	if display.CanRemove(tabs, tab.ID) {
 		labels = append(labels, Localized("移除副屏", "Remove display"))
 	}
 	if len(labels) == 0 {
 		notice(Localized("此虚拟显示器没有可用的管理操作", "No management actions are available for this virtual display."))
 		return
 	}
-	choice := pickLinuxDisplayMenu(s, tab.Name, tab.tooltip(), labels)
+	choice := pickLinuxDisplayMenu(s, tab.Name, tab.Tooltip(displayLabels()), labels)
 	if choice < 0 {
 		return
 	}
@@ -200,14 +190,14 @@ func manageLinuxDisplay(s *Session, target uint32) {
 			labels = append(labels, label)
 		}
 		if i := pickLinuxDisplayEntry(s, tab.Name, labels); i >= 0 {
-			s.requestDisplayOperation("display.mode", tab.ID, tab.Modes[i], refreshLinuxDisplayMenu)
+			s.requestDisplayOperation("display.mode", tab.ID, tab.Modes[i], nativeSelection.Refresh)
 		}
 		return
 	}
 	message := Localized("此屏幕上的窗口将移到主屏或另一块可用屏幕。", "Windows on this display will move to the primary or another available display.")
 	title := fmt.Sprintf(Localized("移除 %s？", "Remove %s?"), tab.Name)
 	if pickLinuxDisplayMenu(s, title, message, []string{Localized("移除副屏", "Remove display")}) == 0 &&
-		canRemoveManagedDisplay(linuxDisplayInventory(), tab.ID) {
-		s.requestDisplayOperation("display.remove", tab.ID, DisplayMode{}, refreshLinuxDisplayMenu)
+		display.CanRemove(nativeSelection.Confirmed(), tab.ID) {
+		s.requestDisplayOperation("display.remove", tab.ID, DisplayMode{}, nativeSelection.Refresh)
 	}
 }

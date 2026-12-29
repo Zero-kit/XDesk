@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/stream"
 )
 
 func TestWaylandVisibilityLegacy(t *testing.T) {
@@ -27,7 +30,7 @@ func TestWaylandVisibilityLegacy(t *testing.T) {
 	started := make(chan int, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- p.visibility.runLegacy(ctx, 90, func(ctx context.Context, fps int) error {
+		done <- p.visibility.runAtVisibleFPS(ctx, 90, func(ctx context.Context, fps int) error {
 			started <- fps
 			<-ctx.Done()
 			return ctx.Err()
@@ -72,7 +75,7 @@ type waylandFrameSink chan waylandFrameEvent
 
 func (s waylandFrameSink) WriteSample(frame media.Sample) error {
 	select {
-	case s <- waylandFrameEvent{when: time.Now(), duration: frame.Duration, key: decoderReady(frame.Data, false)}:
+	case s <- waylandFrameEvent{when: time.Now(), duration: frame.Duration, key: stream.DecoderAccessUnitReady(frame.Data, false)}:
 	default:
 	}
 	return nil
@@ -192,7 +195,7 @@ func TestWaylandVisibilityResumeUsesNewCap(t *testing.T) {
 		t.Fatalf("unchanged auto target resumed at %d", fps)
 	}
 	hide()
-	ps.applied.FPS = backgroundFPS
+	ps.applied.FPS = capture.BackgroundFPS
 	if a.applyVideoPreferences(ps, videoPreferences{FPSCap: 30}) {
 		t.Fatal("hidden FPS change unexpectedly restarted capture")
 	}

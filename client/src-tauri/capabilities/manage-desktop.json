@@ -1,0 +1,9 @@
+{
+  "identifier": "manage-desktop",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "manage-desktop"
+  ]
+}

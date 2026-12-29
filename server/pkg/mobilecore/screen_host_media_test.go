@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/iceconfig"
 )
 
@@ -264,7 +265,7 @@ func TestShareAV1OfferAttachesNegotiatedTrack(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := hostEnvelope{From: "viewer", SessionID: "av1", Type: "rtc.offer", Payload: payload}
-	h := NewScreenHost(&ScreenHostConfig{Codec: "av1"}, nil)
+	h := NewScreenHost(&ScreenHostConfig{Codec: "av1", endpointKey: mobilePairingKey}, nil)
 	signaling := connectShareSignaling(t, h)
 	ctx, pending := h.reserveViewerOffer(context.Background(), env)
 	defer pending.cancel()
@@ -284,8 +285,12 @@ func TestShareAV1OfferAttachesNegotiatedTrack(t *testing.T) {
 	if err := signaling.ReadJSON(&message); err != nil || message.Type != "rtc.answer" {
 		t.Fatalf("first signal was %q: %v", message.Type, err)
 	}
+	raw, err := endpointkey.Open(mobilePairingKey, env.SessionID, "rtc.answer", message.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var answer webrtc.SessionDescription
-	if err := json.Unmarshal(message.Payload, &answer); err != nil || receiver.SetRemoteDescription(answer) != nil {
+	if err := json.Unmarshal(raw, &answer); err != nil || receiver.SetRemoteDescription(answer) != nil {
 		t.Fatal("receiver could not apply the AV1 answer")
 	}
 }
@@ -416,5 +421,26 @@ func TestScreenShareDropsQueuedDirectMediaOnPause(t *testing.T) {
 	h.PushEncodedFrame("h264", []byte{2}, false)
 	if len(v.directVideo) != 0 || listener.count != 1 {
 		t.Fatal("resume must wait for a fresh keyframe")
+	}
+}
+
+func TestScreenHostAuthenticatesOffersBeforeReservingViewer(t *testing.T) {
+	cfg := &ScreenHostConfig{}
+	cfg.SetEndpointKey(mobilePairingKey)
+	h := NewScreenHost(cfg, nil)
+	parent, existing := h.reserveViewerOffer(t.Context(), hostEnvelope{From: "viewer", SessionID: "live", Type: "rtc.offer"})
+	defer existing.cancel()
+	for _, kind := range []string{"rtc.offer", "quic.offer"} {
+		body := json.RawMessage(`{"type":"offer"}`)
+		wrong, err := endpointkey.Seal(otherPairingKey, "new", kind, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []json.RawMessage{body, wrong} {
+			h.startViewerOffer(t.Context(), hostEnvelope{From: "viewer", SessionID: "new", Type: kind, Payload: raw})
+			if parent.Err() != nil {
+				t.Fatalf("unpaired %s displaced the current offer", kind)
+			}
+		}
 	}
 }

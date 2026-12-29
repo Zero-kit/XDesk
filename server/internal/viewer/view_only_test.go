@@ -9,6 +9,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/clipboard"
+	"xdesk/server/internal/viewer/relayqueue"
 )
 
 func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
@@ -38,7 +42,7 @@ func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
 
 	s := NewSession(Config{ClipboardMode: "text_only"}, Callbacks{})
 	s.transportMode = "ws-relay"
-	s.relayWS = newRelayWriter(conn, &s.inputSent)
+	s.relayWS = relayqueue.New(conn, &s.inputSent)
 	defer s.closeRelay()
 	s.connected.Store(true)
 	next := func(want string) map[string]any {
@@ -72,12 +76,12 @@ func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
 	}
 	s.handleControlText([]byte(`{"type":"stream.state","os":"windows"}`))
 	s.SendNativeShortcut(cad.Combo) // Stale menu item after capability loss.
-	s.changeNativeClipboardMode(int(clipOff))
+	s.changeNativeClipboardMode(int(clipboard.Off))
 	expectClipboard("off")
 	if s.SendClipboard("secret") {
 		t.Fatal("disabled clipboard sent data")
 	}
-	s.changeNativeClipboardMode(int(clipText))
+	s.changeNativeClipboardMode(int(clipboard.Text))
 	expectClipboard("text_only")
 	if s.SendClipboardImage([]byte("secret")) {
 		t.Fatal("text-only clipboard sent image")
@@ -179,12 +183,12 @@ func TestDelayedFocusReleasePrecedesNewInputAfterRestore(t *testing.T) {
 			if len(active.heldKeys) != 1 || active.heldKeys[0x41] != 0x41 || len(active.heldButtons) != 0 {
 				t.Fatal("lost new key or retained stale controls")
 			}
-			if !active.mouse.pending || active.mouse.dx != 8 || active.mouse.dy != -2 {
+			if pkt, _ := active.mouse.Take(time.Now()); len(pkt) != 5 || [5]byte(pkt) != stream.EncodeMouseRel(8, -2) {
 				t.Fatal("stale or lost post-focus motion")
 			}
 			close(conn.resume)
-			active.relayWS.stop()
-			awaitRelaySignal(t, active.relayWS.done)
+			active.relayWS.Stop()
+			awaitRelaySignal(t, active.relayWS.Done())
 			want := []string{"key", "mb", "key", "mb"}
 			if tc.reason&releaseFocus != 0 {
 				want = append(want, "input.reset")
@@ -220,8 +224,8 @@ func TestHiddenStreamSkipsRecoveryAndAdaptiveFeedback(t *testing.T) {
 	s.VideoPresented()
 	s.RequestKeyframe()
 	close(conn.resume)
-	s.relayWS.stop()
-	awaitRelaySignal(t, s.relayWS.done)
+	s.relayWS.Stop()
+	awaitRelaySignal(t, s.relayWS.Done())
 	if !s.attempt.Load().watch.presented || len(conn.packets) != 1 || string(conn.packets[0][1:]) != `{"type":"keyframe.req"}` {
 		t.Fatalf("unexpected restore packets %q", conn.packets)
 	}

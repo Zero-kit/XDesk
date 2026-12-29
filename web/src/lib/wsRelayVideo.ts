@@ -3,7 +3,7 @@ import { extractAvcCodecFromAnnexB, extractHevcCodecFromAnnexB, WS_DECODE_BACKLO
 import { av1FrameCodec } from "./av1.ts";
 import { WebGL2FrameRenderer } from "./wsRelayWebGL.ts";
 
-export type VideoEvent = "presented" | "keyframe.req" | "codec.failed" | "av1.failed" | "av1.backlog" | "chroma.failed" | "unsupported" | "render.failed";
+export type VideoEvent = "decoded" | "presented" | "keyframe.req" | "codec.failed" | "av1.failed" | "av1.backlog" | "chroma.failed" | "unsupported" | "render.failed";
 
 type Canvas = HTMLCanvasElement | OffscreenCanvas;
 type Notify = (event: VideoEvent) => void;
@@ -139,6 +139,8 @@ export class RelayVideo {
           return;
         }
         this.startup = undefined;
+        // Older output can be replaced before the next animation frame.
+        this.notify("decoded");
         this.pending?.close();
         this.pending = frame;
         if (this.scheduled === undefined) {

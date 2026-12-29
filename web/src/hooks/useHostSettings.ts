@@ -1,14 +1,14 @@
 import { useRef, useState } from "react";
 import { getServerBaseUrl, invokeTauri, invokeTauriStrict, isTauriRuntime } from "../lib/platform";
 import { getStoredToken } from "../lib/api";
-import { DEFAULT_HOST_CONFIG, RESTRICTED_HOST_CONFIG, type LocalHostConfig } from "../lib/prefs";
+import { RESTRICTED_HOST_CONFIG, type LocalHostConfig } from "../lib/prefs";
 
 function keepForwardSettings(current: LocalHostConfig, next: LocalHostConfig): LocalHostConfig {
   return { ...next, port_forward: current.port_forward, port_forward_revision: current.port_forward_revision };
 }
 
 export function useHostSettings() {
-  const [config, setConfig] = useState(isTauriRuntime() ? RESTRICTED_HOST_CONFIG : DEFAULT_HOST_CONFIG);
+  const [config, setConfig] = useState(RESTRICTED_HOST_CONFIG);
   const [error, setError] = useState<"hostSaveFailed" | "hostSyncFailed" | "autoStartFailed" | null>(null);
   const writes = useRef(Promise.resolve());
   const sequence = useRef(0);

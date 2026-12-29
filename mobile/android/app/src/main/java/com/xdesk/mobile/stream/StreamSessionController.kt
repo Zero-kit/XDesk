@@ -26,8 +26,7 @@ internal class StreamSessionController(private val mainHandler: Handler) {
     fun beginDecoder(): Int = ++decoderGeneration
     fun isDecoderCurrent(generation: Int): Boolean = generation == decoderGeneration
 
-    fun open(config: Config, insecureUrl: String, listener: Listener) {
-        Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
+    fun open(config: Config, listener: Listener) {
         session = Mobilecore.newSession(config, listener)
     }
 

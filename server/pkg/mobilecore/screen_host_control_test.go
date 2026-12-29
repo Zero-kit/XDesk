@@ -2,6 +2,7 @@ package mobilecore
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +11,23 @@ import (
 )
 
 func TestScreenHostStopReturnsWhileRegistrationStaysOrdered(t *testing.T) {
+	credential := "xdh1." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user","device":"screen","grant":"hostgrant_screen"}`)) + ".fixture"
 	registrations := make(chan bool, 2)
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/devices/screen/host-credential" {
+			if r.Method == "POST" && r.Header.Get("Authorization") == "Bearer login" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"token": credential})
+				return
+			}
+			if r.Method == "DELETE" && r.Header.Get("Authorization") == "Bearer "+credential {
+				registrations <- false
+				return
+			}
+			t.Error("unexpected credential request")
+			w.WriteHeader(403)
+			return
+		}
 		var request struct {
 			Enabled bool `json:"allow_remote_control"`
 		}
@@ -34,7 +49,7 @@ func TestScreenHostStopReturnsWhileRegistrationStaysOrdered(t *testing.T) {
 			close(release)
 		}
 	}()
-	cfg := &ScreenHostConfig{ServerURL: server.URL, DeviceID: "screen"}
+	cfg := &ScreenHostConfig{ServerURL: server.URL, DeviceID: "screen", Token: "login"}
 	h := NewScreenHost(cfg, nil)
 	stop := func() <-chan struct{} {
 		done := make(chan struct{})
@@ -57,7 +72,8 @@ func TestScreenHostStopReturnsWhileRegistrationStaysOrdered(t *testing.T) {
 			t.Fatal("local stop waited for the server")
 		}
 	}
-	restart := NewScreenHost(cfg, nil).queueRegistration(context.Background(), true)
+	restarted := NewScreenHost(cfg, nil)
+	restart := restarted.queueRegistration(context.Background(), true)
 	select {
 	case <-registrations:
 		t.Fatal("restart overtook the in-flight unregistration")
@@ -74,6 +90,15 @@ func TestScreenHostStopReturnsWhileRegistrationStaysOrdered(t *testing.T) {
 	}
 	if enabled := <-registrations; !enabled {
 		t.Fatal("duplicate unregistration")
+	}
+	if restarted.cfg.Token != credential {
+		t.Fatal("sharing host retained account token")
+	}
+	if err := <-restarted.queueRegistration(context.Background(), false); err != nil {
+		t.Fatalf("failed to retire grant: %v", err)
+	}
+	if <-registrations {
+		t.Fatal("sharing host still enabled")
 	}
 }
 

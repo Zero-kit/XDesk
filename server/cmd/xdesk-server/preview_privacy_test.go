@@ -14,8 +14,8 @@ import (
 
 func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 	_, server := setupTestServer(t)
-	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{
-		"username": "preview-host", "password": "test-password",
+	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken,
+		"username": "preview-host", "password": "test-password-fixture",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("register: %d", code)
@@ -37,9 +37,9 @@ func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 		}
 		return msg
 	}
-	dial := func(endpoint string) *websocket.Conn {
+	dial := func(endpoint, credential string) *websocket.Conn {
 		t.Helper()
-		conn, _, err := websocket.DefaultDialer.Dial(endpoint, http.Header{"Authorization": {"Bearer " + token}})
+		conn, _, err := websocket.DefaultDialer.Dial(endpoint, http.Header{"Authorization": {"Bearer " + credential}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +49,7 @@ func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 		}
 		return conn
 	}
-	controller := dial(stream.ControllerSignalURL(server.URL))
+	controller := dial(stream.ControllerSignalURL(server.URL), token)
 	check := func(active bool) {
 		t.Helper()
 		msg := read(controller)
@@ -61,8 +61,9 @@ func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 			t.Fatalf("expected list with privacy=%t, got %d %+v", active, code, data)
 		}
 	}
+	hostToken := fixtureHostCredential(t, server.URL, token, id)
 	hostURL := stream.HostSignalURL(server.URL, id)
-	host := dial(hostURL)
+	host := dial(hostURL, hostToken)
 	check(false)
 	privacy := func(active bool) {
 		t.Helper()
@@ -97,7 +98,7 @@ func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 	upload := func(requestID string) {
 		t.Helper()
 		req, _ := http.NewRequest("POST", previewURL, bytes.NewReader([]byte{0xff, 0xd8, 0xff, 0xd9}))
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+hostToken)
 		req.Header.Set("X-XDesk-Preview-Request", requestID)
 		resp, err := client.Do(req)
 		if err != nil {
@@ -126,7 +127,7 @@ func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 	}
 	// Replace a still-connected host, then reconnect once more while private.
 	// Neither the old frame nor its privacy setting belongs to the next socket.
-	host = dial(hostURL)
+	host = dial(hostURL, hostToken)
 	check(false)
 	next := request()
 	upload(current)
@@ -135,6 +136,6 @@ func TestDevicePrivacyStatusAndPreviewAcrossReconnect(t *testing.T) {
 		t.Fatalf("capture after reconnect: %d", got)
 	}
 	privacy(true)
-	host = dial(hostURL)
+	host = dial(hostURL, hostToken)
 	check(false)
 }

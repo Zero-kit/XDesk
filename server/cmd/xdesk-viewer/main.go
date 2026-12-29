@@ -16,10 +16,24 @@ import (
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer"
 )
+
+func viewerAccessKey(ctx context.Context, server, token, deviceID string, managed bool) (string, error) {
+	defer os.Unsetenv("XDESK_ENDPOINT_KEY")
+	if !managed {
+		return stream.RequestAccountKey(ctx, server, token, deviceID)
+	}
+	// The desktop launcher has already verified the host for this connection.
+	key := os.Getenv("XDESK_ENDPOINT_KEY")
+	if !endpointkey.Valid(key) {
+		return "", endpointkey.ErrPairing
+	}
+	return key, nil
+}
 
 func nativeCodecPreference(preference string, av1 bool) string {
 	preference = strings.ToLower(strings.TrimSpace(preference))
@@ -63,7 +77,7 @@ func main() {
 	runtime.LockOSThread()
 
 	serverURL := flag.String("server", product.DefaultServerURL, "XDesk server base URL")
-	insecureTLS := flag.Bool("insecure-tls", strings.EqualFold(os.Getenv("XDESK_INSECURE_TLS"), "true") || os.Getenv("XDESK_INSECURE_TLS") == "1", "Skip HTTPS certificate verification for the configured server")
+	serverPin := flag.String("server-cert-sha256", os.Getenv("XDESK_SERVER_CERT_SHA256"), "SHA-256 fingerprint of the trusted HTTPS server leaf certificate")
 	token := flag.String("token", os.Getenv("XDESK_TOKEN"), "Auth JWT token (prefer XDESK_TOKEN env var)")
 	deviceID := flag.String("device-id", "", "Target host device ID")
 	deviceName := flag.String("device-name", "Remote Desktop", "Target host display name")
@@ -71,9 +85,9 @@ func main() {
 	fps := flag.Int("fps", 0, "Target FPS cap")
 	videoLimit := flag.Int("video-limit-kbps", 0, "Video bitrate ceiling across routes (0 uses the quality preset)")
 	flag.Parse()
-	if *insecureTLS {
-		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
-			fmt.Fprintf(os.Stderr, "invalid --insecure-tls: %v\n", err)
+	if *serverPin != "" {
+		if err := stream.SetPinnedServerTLS(*serverURL, *serverPin); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid --server-cert-sha256: %v\n", err)
 			os.Exit(2)
 		}
 	}
@@ -85,12 +99,17 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if os.Getenv("XDESK_PARENT_PIPE") == "1" {
+	managed := os.Getenv("XDESK_PARENT_PIPE") == "1"
+	if managed {
 		go func() {
 			var b [1]byte
 			_, _ = os.Stdin.Read(b[:])
 			cancel()
 		}()
+	}
+	endpointKey, err := viewerAccessKey(ctx, *serverURL, *token, *deviceID, managed)
+	if err != nil {
+		log.Fatalf("[viewer] %v", err)
 	}
 	var streamHint sync.Once
 	var hdr10Active atomic.Bool
@@ -115,6 +134,7 @@ func main() {
 
 	var sess *viewer.Session
 	sess = viewer.NewSession(viewer.Config{
+		EndpointKey:         endpointKey,
 		WaitForPresentation: true,
 		NativeFileClipboard: true,
 		ParallelDirect:      true,

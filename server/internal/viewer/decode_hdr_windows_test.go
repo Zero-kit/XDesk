@@ -9,13 +9,14 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/winvideo"
 )
 
 // Single red 320x180 Annex-B pictures. Generated with libx265 bframes=0,
 // no-info=1, Main 8-bit BT.709 or Main10 limited-range BT.2020/PQ. No
 // external encoder or video capture permission is needed on the test PC.
-func testWinHEVCFrame(t *testing.T, hdr10 bool) encodedFrame {
+func testWinHEVCFrame(t *testing.T, hdr10 bool) decoder.Frame[*attempt] {
 	t.Helper()
 	raw := "0000000140010c01ffff01600000030090000003000003003c9280900000000142010101600000030090000003000003003ca00a080b9f7964a924caf016a020202080000003008000001e04000000014401c172b422400000012801af0a60fa36823ff5709f4760344f7cee29c295c11c7d4604e8689420000003000003000003000003000003000003000029a0"
 	if hdr10 {
@@ -25,7 +26,7 @@ func testWinHEVCFrame(t *testing.T, hdr10 bool) encodedFrame {
 	if err != nil || !stream.DecoderAccessUnitReady(data, true) || stream.HDR10SPS(data) != hdr10 {
 		t.Fatal("invalid HEVC test access unit")
 	}
-	return encodedFrame{data: data, codec: "H.265", hdr10: hdr10}
+	return decoder.Frame[*attempt]{Data: data, Codec: "H.265", HDR10: hdr10}
 }
 
 func TestWinHDR10RejectsInvalidStreamAndStaleFailure(t *testing.T) {
@@ -36,7 +37,7 @@ func TestWinHDR10RejectsInvalidStreamAndStaleFailure(t *testing.T) {
 		t.Fatal("old decoder disabled HDR on the new route")
 	}
 	bad := testWinHEVCFrame(t, false)
-	bad.owner, bad.hdr10 = s.attempt.Load(), true
+	bad.Owner, bad.HDR10 = s.attempt.Load(), true
 	r.handleFrame(bad)
 	if !s.hdr10Rejected.Load() || s.preferH264.Load() || !r.awaitingIDR {
 		t.Fatal("an SDR access unit labelled HDR10 must request HEVC SDR")
@@ -54,20 +55,7 @@ func TestWinHDR10DecoderTransitions(t *testing.T) {
 		t.Skip("set XDESK_TEST_WINDOWS_HDR10=1 on a Windows HDR desktop")
 	}
 	r := &winRenderer{hwnd: newWinPopupTestWindow(t), wantW: 320, wantH: 180}
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if err := checkHR("CoInitializeEx", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer procCoUninitialize.Call()
-	hr, _, _ = procMFStartup.Call(0x00020070, 0)
-	if err := checkHR("MFStartup", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer procMFShutdown.Call()
-	defer r.releaseAll()
-	if err := r.initD3D11(); err != nil {
-		t.Fatal(err)
-	}
+	initWinTestRenderer(t, r)
 	for _, hdr10 := range []bool{false, true, false} {
 		frame := testWinHEVCFrame(t, hdr10)
 		for range 12 {
@@ -87,7 +75,7 @@ func TestWinHDR10DecoderTransitions(t *testing.T) {
 		}
 		if !r.useSW && !r.useAYUV {
 			var desc d3d11Texture2DDesc
-			r.nv12Tex.call(10, unsafe.Pointer(&desc))
+			r.nv12Tex.Call(10, unsafe.Pointer(&desc))
 			if hdr10 != (desc.Format == winvideo.FormatP010) {
 				t.Fatalf("HDR10=%t, unexpected DXGI texture format %d", hdr10, desc.Format)
 			}

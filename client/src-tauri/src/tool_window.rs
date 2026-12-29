@@ -218,6 +218,7 @@ fn open_tool(
     );
     let builder =
         tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
+            .on_web_resource_request(crate::desktop_network::policy(app.clone()))
             .title(format!("XDesk {} — {}", title_suffix, device_name))
             .inner_size(960.0, 640.0)
             .min_inner_size(640.0, 420.0)

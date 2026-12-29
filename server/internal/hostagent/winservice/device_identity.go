@@ -1,0 +1,261 @@
+// Package winservice owns the Windows service lifecycle, protected credentials,
+// worker process and interactive desktop access.
+package winservice
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/hostcredential"
+)
+
+const Name = "XDeskHostService"
+
+// Match the desktop's JSON account scope. The SCM token only selects a local
+// file here. The server still verifies that token on registration.
+func serviceAccountIdentityPath(serverURL, token, settingsPath string) string {
+	parsed, err := url.Parse(strings.TrimRight(serverURL, "/"))
+	if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	// A scoped IPv6 address can contain a case-sensitive interface name.
+	host, zone, scoped := strings.Cut(parsed.Host, "%")
+	parsed.Host = strings.ToLower(host)
+	if scoped {
+		parsed.Host += "%" + zone
+	}
+	return serviceIdentityPath(parsed.String(), token, settingsPath)
+}
+
+func serviceIdentityPath(serverURL, token, settingsPath string) string {
+	serverURL = strings.TrimRight(serverURL, "/")
+	if serverURL == "" || !filepath.IsAbs(settingsPath) {
+		return ""
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims struct {
+		UserID string `json:"sub"`
+	}
+	if err != nil || json.Unmarshal(payload, &claims) != nil || claims.UserID == "" {
+		return ""
+	}
+	var scope bytes.Buffer
+	encoder := json.NewEncoder(&scope)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode([2]string{serverURL, claims.UserID}); err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(bytes.TrimSuffix(scope.Bytes(), []byte("\n")))
+	return filepath.Join(filepath.Dir(settingsPath), fmt.Sprintf("local_device_identity-%x.json", digest))
+}
+
+func decodeServiceDeviceID(file io.Reader, previous string) string {
+	const maxSize = 1024
+	data, err := io.ReadAll(io.LimitReader(file, maxSize+1))
+	var identity struct {
+		ID string `json:"id"`
+	}
+	if err != nil || len(data) > maxSize || json.Unmarshal(data, &identity) != nil {
+		return previous
+	}
+	id, ok := strings.CutPrefix(identity.ID, "dev_")
+	if !ok || len(id) != 32 {
+		return previous
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return previous
+	}
+	return identity.ID
+}
+
+func serviceWorkerDeviceArgs(workerArgs []string, deviceID string) []string {
+	if deviceID == "" {
+		return workerArgs
+	}
+	return append(slices.Clone(workerArgs), "-id", deviceID)
+}
+
+// Only the DPAPI-protected service credential may carry the endpoint key.
+// JWT and device tokens use the base64url alphabet and contain no newlines.
+func packServiceCredential(token, key string) string {
+	if key == "" {
+		return token
+	}
+	return token + "\n" + key
+}
+
+func SplitCredential(value string) (string, string) {
+	token, key, _ := strings.Cut(value, "\n")
+	return token, key
+}
+
+// Binding identifies the installed desktop and its account. A cached login
+// cannot replace another account's credentials.
+type Binding struct {
+	EndpointKey                           string
+	Server, Token, DeviceID, SettingsPath string
+	ServerPin                             string
+	FreshLogin, AccountAccess             bool
+}
+
+var errServiceBinding = errors.New("service binding requires confirmation")
+
+// Old SCM installations remain idle until an approved desktop sync
+// supplies both the new account-access flag and the protected device grant.
+// Never exchange an old login or launch a worker with a manually shared key.
+func (b Binding) workerCredential(ref string) string {
+	if !b.AccountAccess || !filepath.IsAbs(b.SettingsPath) ||
+		!hostcredential.ForDevice(b.Token, b.DeviceID) || !endpointkey.Valid(b.EndpointKey) {
+		return ""
+	}
+	return ref
+}
+
+// Check the persisted desktop decision in addition to the launch flag. A
+// service can outlive the desktop and must stop sharing on account changes.
+func ApprovedAccount(path, server, user string) bool {
+	if !filepath.IsAbs(path) || server == "" || user == "" {
+		return false
+	}
+	raw := readServiceSetting(path, "", approvedScope)
+	var scope []string
+	return json.Unmarshal([]byte(raw), &scope) == nil && len(scope) == 2 &&
+		scope[0] == strings.TrimRight(server, "/") && scope[1] == user
+}
+
+func approvedScope(file io.Reader, _ string) string {
+	const maxSize = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(file, maxSize+1))
+	var cfg struct {
+		Allow bool   `json:"allow_remote_control"`
+		Role  string `json:"desktop_role"`
+		Scope string `json:"account_access_scope"`
+	}
+	if err != nil || len(data) > maxSize || json.Unmarshal(data, &cfg) != nil ||
+		!cfg.Allow || (cfg.Role != "host" && cfg.Role != "both") {
+		return ""
+	}
+	return cfg.Scope
+}
+
+// Only accept commands generated by xdesk-host. Flag values (notably names)
+// can themselves look like flags. Only the account access mode may change during sync.
+func serviceCommandFields(args []string) (map[string]int, error) {
+	if len(args) == 0 || args[0] != "-service-run" {
+		return nil, errServiceBinding
+	}
+	fields := make(map[string]int)
+	for i := 1; i < len(args); i++ {
+		key := args[i]
+		if fields[key] != 0 {
+			return nil, errServiceBinding
+		}
+		switch key {
+		case "-server", "-server-cert-sha256", "-token", "-service-credential", "-id", "-name", "-fps", "-bitrate", "-launchers", "-port-forward-settings", "-virtual-res", "-virtual-hz":
+			i++
+			if i >= len(args) {
+				return nil, errServiceBinding
+			}
+		case "-account-access", "-allow-terminal", "-disable-files", "-lock-on-disconnect", "-auto-virtual-display", "-virtual-display", "-privacy-screen":
+		default:
+			return nil, errServiceBinding
+		}
+		fields[key] = i
+	}
+	return fields, nil
+}
+
+func (b Binding) syncArgs(args []string, readCredential func(string) (string, bool, error),
+	storeCredential func(string) (string, error)) ([]string, error) {
+	if !b.AccountAccess {
+		return nil, errServiceBinding
+	}
+	fields, err := serviceCommandFields(args)
+	if err != nil {
+		return nil, err
+	}
+	installedPin := ""
+	if pos := fields["-server-cert-sha256"]; pos != 0 {
+		installedPin = args[pos]
+	}
+	tok, ref, id := fields["-token"], fields["-service-credential"], fields["-id"]
+	if (tok == 0) == (ref == 0) || id == 0 || fields["-server"] == 0 || fields["-port-forward-settings"] == 0 ||
+		args[fields["-port-forward-settings"]] != b.SettingsPath || installedPin != b.ServerPin ||
+		b.DeviceID == "" {
+		return nil, errServiceBinding
+	}
+	oldToken := args[tok]
+	legacy := tok != 0
+	if ref != 0 {
+		oldToken, legacy, err = readCredential(args[ref])
+		if err != nil {
+			return nil, err
+		}
+	}
+	oldToken, oldKey := SplitCredential(oldToken)
+	scope := serviceAccountIdentityPath(b.Server, b.Token, b.SettingsPath)
+	// Restore may replace a revoked/legacy login only with a scoped grant
+	// for the already installed device, server and account.
+	sameDevice := args[id] == b.DeviceID && hostcredential.ForDevice(b.Token, b.DeviceID)
+	if scope == "" || (!b.FreshLogin && oldToken != b.Token && !sameDevice) ||
+		scope != serviceAccountIdentityPath(args[fields["-server"]], oldToken, b.SettingsPath) {
+		return nil, errServiceBinding
+	}
+	accountFlag := fields["-account-access"]
+	if accountFlag == 0 && oldKey != "" && oldKey == b.EndpointKey {
+		return nil, errServiceBinding
+	}
+	if accountFlag != 0 && !legacy && oldKey == b.EndpointKey && oldToken == b.Token && args[id] == b.DeviceID && args[fields["-server"]] == b.Server {
+		return nil, nil
+	}
+	next := slices.Clone(args)
+	next[id] = b.DeviceID
+	// The approved scope uses the desktop's exact, canonical server URL.
+	next[fields["-server"]] = b.Server
+	if tok != 0 {
+		ref = tok
+	}
+	if legacy || oldToken != b.Token || oldKey != b.EndpointKey {
+		value, err := storeCredential(packServiceCredential(b.Token, b.EndpointKey))
+		if err != nil {
+			return nil, err
+		}
+		next[ref-1], next[ref] = "-service-credential", value
+	}
+	if accountFlag == 0 {
+		next = append(next, "-account-access")
+	}
+	return next, nil
+}
+
+// Desktop settings also contain launchers and permissions. Never pass
+// arbitrary settings through to a service command line or environment.
+func decodeServiceEncoder(file io.Reader, previous string) string {
+	const maxSize = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(file, maxSize+1))
+	var config struct {
+		Encoder string `json:"encoder"`
+	}
+	if err == nil && len(data) <= maxSize && json.Unmarshal(data, &config) == nil {
+		switch config.Encoder {
+		case "auto", "native", "nvenc", "amf", "qsv":
+			return config.Encoder
+		}
+	}
+	return previous
+}

@@ -1,3 +1,5 @@
+import { SecondFactor } from "../components/account/SecondFactor";
+import { SignOutButton, type SignOutHost } from "../components/account/SignOutButton";
 import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { AccountFeedback, type AccountMessage } from "../components/account/AccountFeedback";
 import { tr, locale } from "../i18n/index.ts";
@@ -6,25 +8,27 @@ import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useSubmitLock } from "../hooks/useSubmitLock";
-import { passwordTooLong } from "../lib/password";
+import { passwordError } from "../lib/password";
 import React, { useCallback, useEffect, useState } from "react";
 import { LogOut, Trash2 } from "lucide-react";
 import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
 import { ABOUT_HEADING_ID, AboutSection } from "../components/account/AboutSection";
 import { AdminServerSection } from "../components/account/AdminServerSection";
 import { Button, Card, Input, DisclosureRow } from "../components/ui";
-import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
+import { changePassword, deleteSession, fetchSessions, type HealthInfo, SessionInfo, User } from "../lib/api";
 import { getClientMode, getServerBaseUrl, getDesktopInfo } from "../lib/platform";
 
 interface AccountPageProps {
   aboutRequest?: number;
   user: User;
-  serverVersion?: string;
+  health?: HealthInfo | null;
   onIceConfigUpdated?: () => void;
   onLogout: () => void;
+  signOutHost?: SignOutHost;
 }
 
-export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
+export function AccountPage({ aboutRequest, user, health, onIceConfigUpdated, onLogout, signOutHost }: AccountPageProps) {
+  const serverVersion = health?.version;
   const [tab, setTab] = useState("account");
   useIsomorphicLayoutEffect(() => {
     if (!aboutRequest) return;
@@ -82,8 +86,9 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     await passwordSubmit.run(async (signal) => {
-      if (passwordTooLong(newPw)) {
-        setPwMsg({ kind: "error", text: () => tr("passwordTooLong") });
+      const issue = passwordError(newPw, true);
+      if (issue) {
+        setPwMsg({ kind: "error", text: () => tr(issue) });
         return;
       }
       setPwMsg(null);
@@ -146,15 +151,15 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
           </div>
         </div>
 
-        <Button variant="secondary" size="md" onClick={onLogout} className="hover:bg-error-surface hover:text-error-text dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger">
+        <SignOutButton variant="secondary" size="md" host={signOutHost} onSignOut={onLogout} className="hover:bg-error-surface hover:text-error-text dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger">
           <LogOut className="w-4 h-4" />
           {tr("signOut")}
-        </Button>
+        </SignOutButton>
       </Card>
 
       <UpdateChannelSettings />
 
-      <AboutSection />
+      <AboutSection health={health} />
       </SettingsPanel>
 
       <SettingsPanel value="sessions">
@@ -168,14 +173,15 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
             <Input type="password" required readOnly={passwordSubmit.pending} value={curPw} onChange={(e) => setCurPw(e.target.value)} />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-muted-foreground">{tr("newPasswordAtLeast6Characters")}</span>
-            <Input type="password" required minLength={6} readOnly={passwordSubmit.pending} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+            <span className="text-[12px] text-muted-foreground">{tr("newPasswordAtLeast15Characters")}</span>
+            <Input type="password" required readOnly={passwordSubmit.pending} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
           </label>
           <Button type="submit" variant="primary" size="md" disabled={passwordSubmit.pending}>
             {tr("updatePassword")}
           </Button>
         </form>
         <AccountFeedback message={pwMsg} />
+        <SecondFactor />
       </Card>
 
       {/* Active Sessions */}
@@ -222,7 +228,13 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
                     {!!s.last_seen_at && <p>{tr("lastSeen")} {new Date(s.last_seen_at * 1000).toLocaleString(locale())}</p>}
                   </details>
                 </div>
-                {s.id === currentSid && confirmKickSessionId === s.id ? (
+                {s.id === currentSid && mode === "desktop" ? (
+                  <SignOutButton variant="danger-secondary" disabled={sessionSubmit.pending} host={signOutHost}
+                    onSignOut={() => void handleKick(s.id)}>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {tr("signOutLabel")}
+                  </SignOutButton>
+                ) : s.id === currentSid && confirmKickSessionId === s.id ? (
                   <div className="shrink-0 flex items-center gap-1.5">
                     <Button
                       variant="danger"

@@ -180,8 +180,8 @@ func TestDecoderProfileFallbacks(t *testing.T) {
 			}
 			awaitRelaySignal(t, conn.started)
 			close(conn.resume)
-			root.relayWS.stop()
-			awaitRelaySignal(t, root.relayWS.done)
+			root.relayWS.Stop()
+			awaitRelaySignal(t, root.relayWS.Done())
 			if len(conn.packets) != 1 {
 				t.Fatalf("expected single profile change, got %q", conn.packets)
 			}
@@ -241,8 +241,8 @@ func TestLazyAV1ProbeCoalescesQualityChange(t *testing.T) {
 				s.handover.mu.Unlock()
 			}
 			close(conn.resume)
-			s.relayWS.stop()
-			awaitRelaySignal(t, s.relayWS.done)
+			s.relayWS.Stop()
+			awaitRelaySignal(t, s.relayWS.Done())
 			if len(conn.packets) != 1 {
 				t.Fatalf("wanted one combined preference, got %q", conn.packets)
 			}
@@ -292,8 +292,8 @@ func TestChromaRejectionRestoresCodecOnRelay(t *testing.T) {
 			}
 			awaitRelaySignal(t, conn.started)
 			close(conn.resume)
-			s.relayWS.stop()
-			awaitRelaySignal(t, s.relayWS.done)
+			s.relayWS.Stop()
+			awaitRelaySignal(t, s.relayWS.Done())
 			if len(conn.packets) != 1 || reports != 1 {
 				t.Fatalf("wanted a single fallback, packets=%q reports=%d", conn.packets, reports)
 			}

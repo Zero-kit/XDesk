@@ -5,55 +5,18 @@ import (
 	"encoding/json"
 	"log"
 	"math"
-	"os"
-	"sync/atomic"
 	"time"
+
+	"xdesk/server/internal/hostagent/capture"
 )
 
-type captureCounterKey struct{}
-type captureCounters struct {
-	fresh            atomic.Uint64
-	av1SlowAt        atomic.Int64
-	overflows        atomic.Uint64
-	supported        atomic.Bool
-	overflowAt       chan time.Time
-	previousOverflow time.Time // owned by reportRates for this capture
-}
-
-func newCaptureCounters(ps *peerSession) *captureCounters {
-	c := &captureCounters{}
+func newCaptureCounters(ps *peerSession) *capture.Counters {
 	// WS and RTP have their own congestion feedback. A shared encoder
 	// reports QUIC pressure through each subscriber's private queue.
-	if _, direct := ps.videoTrack.(*quicSampleWriter); direct && ps.abr != nil {
-		c.overflowAt = make(chan time.Time, 2)
-	}
-	return c
+	_, direct := ps.videoTrack.(*quicSampleWriter)
+	return capture.NewCounters(direct && ps.abr != nil)
 }
-
-// A missing reference discards a run of deltas. Record the transition into
-// recovery once and never block the encoder or the shared GPU pool on ABR.
-func (c *captureCounters) recordOverflow() {
-	if c == nil {
-		return
-	}
-	c.overflows.Add(1)
-	if c.overflowAt != nil {
-		select {
-		case c.overflowAt <- time.Now():
-		default:
-		}
-	}
-}
-
-func captureMeter(ctx context.Context) *captureCounters {
-	c, _ := ctx.Value(captureCounterKey{}).(*captureCounters)
-	if c == nil {
-		c = &captureCounters{}
-	}
-	return c
-}
-
-func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCounters) {
+func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *capture.Counters) {
 	last := time.Now()
 	prev := ps.videoTotals()
 	tick := time.NewTicker(time.Second)
@@ -62,7 +25,7 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 		select {
 		case <-ctx.Done():
 			return
-		case at := <-c.overflowAt:
+		case at := <-c.Overflows():
 			if ctx.Err() != nil {
 				return
 			}
@@ -74,22 +37,39 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 				continue
 			}
 			n := ps.videoTotals()
-			if traceRecovery {
-				if drops := c.overflows.Swap(0); drops > 0 {
+			enc, q, snd := c.Latencies()
+			if ps.quicConn != nil {
+				snd = ps.quicConn.WriteLatency()
+			}
+			if capture.TraceRecovery {
+				if drops := c.TakeDrops(); drops > 0 {
 					log.Printf("[recovery] host=%s encoder_queue_overflows=%d", ps.recoveryID, drops)
 				}
 				ps.logRecovery()
+				if enc.Count > 0 || q.Count > 0 || snd.Count > 0 {
+					log.Printf("[recovery] host=%s enc_p50_ms=%.1f enc_p95_ms=%.1f queue_p95_ms=%.1f send_p95_ms=%.1f",
+						ps.recoveryID, enc.P50Ms, enc.P95Ms, q.P95Ms, snd.P95Ms)
+				}
 			}
 			stats := n.rates(prev, dt)
-			if c.av1Overloaded(ps, now) {
+			if enc.Count > 0 {
+				stats["encode_p50_ms"] = enc.P50Ms
+				stats["encode_p95_ms"] = enc.P95Ms
+			}
+			if q.Count > 0 {
+				stats["queue_p50_ms"] = q.P50Ms
+				stats["queue_p95_ms"] = q.P95Ms
+			}
+			if snd.Count > 0 {
+				stats["send_p50_ms"] = snd.P50Ms
+				stats["send_p95_ms"] = snd.P95Ms
+			}
+			c.Report(stats, dt)
+			if ps.av1Overloaded(c.RecentAV1Pressure(now)) {
 				stats["av1_overloaded"] = true
 			}
 			stats["audio_failed"] = ps.audioFailed.Load() && !ps.audioMuted.Load()
 			prev, last = n, now
-			fresh := c.fresh.Swap(0)
-			if c.supported.Load() {
-				stats["capture_fps"] = math.Round(float64(fresh) / dt)
-			}
 			raw, _ := json.Marshal(stats)
 			if ctx.Err() == nil {
 				a.sendCtrlJSON(ps, raw)
@@ -100,23 +80,14 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 
 // At 120 FPS the four-frame queue can fill in 33 ms. Use event times
 // so two separate chain breaks across a stats tick still count together.
-func (a *Agent) observeEncoderBacklog(ps *peerSession, c *captureCounters, now time.Time) {
-	if c.overflowAt == nil || ps.probing.Load() || ps.standby.Load() {
-		c.previousOverflow = time.Time{}
-		return
-	}
-	last := c.previousOverflow
-	c.previousOverflow = now
-	if last.IsZero() || now.Sub(last) > time.Second {
+func (a *Agent) observeEncoderBacklog(ps *peerSession, c *capture.Counters, now time.Time) {
+	if !c.IsBacklogged(now, ps.probing.Load() || ps.standby.Load()) {
 		return
 	}
 	if next, ok := ps.abr.OnCongestionDrop(now); ok {
 		a.pushHotBitrate(ps, next)
 	}
 }
-
-var traceRecovery = os.Getenv("XDESK_RECOVERY_STATS") == "1"
-var baselineRecovery = os.Getenv("XDESK_RECOVERY_BASELINE") == "1"
 
 // Track payload from complete writes to the selected transport. This excludes
 // audio, transport headers, retransmissions and anything still in a queue.
@@ -151,4 +122,13 @@ func (ps *peerSession) logRecovery() {
 		generated = w.video.keys.Load()
 	}
 	log.Printf("[recovery] host=%s keys=%d sent=%d", ps.recoveryID, generated, ps.keysSent.Load())
+}
+
+func (ps *peerSession) av1Overloaded(recent bool) bool {
+	if !recent || ps.probing.Load() || ps.standby.Load() {
+		return false
+	}
+	ps.capLock.Lock()
+	defer ps.capLock.Unlock()
+	return ps.autoAV1 && ps.targetCodec == codecAV1 && ps.applied.EncodedCodec == codecAV1
 }

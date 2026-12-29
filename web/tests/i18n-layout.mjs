@@ -1,19 +1,17 @@
 // Run from web/ after npm run build. Requires Playwright with Chromium.
 import { APP_VERSION } from "../src/lib/product.ts";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser, productionCSS } from "./ui-fixture.mjs";
 import { join } from "node:path";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { DEFAULT_PREFS } from "../src/lib/prefs.ts";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
 const logo = "data:image/png;base64," + readFileSync("public/favicon.png").toString("base64");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const css = productionCSS();
+const browser = await launchBrowser();
 const vite = await createServer({
   server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true },
@@ -28,6 +26,8 @@ try {
   const { AppShell } = await load("components/AppShell.tsx");
   const { DEFAULT_HOST_CONFIG } = await load("lib/prefs.ts");
   const { setLanguage } = await load("i18n/index.ts");
+  // Load the virtualizer in SSR mode before stubbing document for translations.
+  await load("components/headless/FileBrowserPanel.tsx");
   globalThis.document = { documentElement: {} };
   globalThis.localStorage = { getItem: () => null };
   const name = "EngineeringWorkstationAdministrator1234567";
@@ -74,6 +74,10 @@ try {
       const data = component === "StreamHudBar"
         ? { session: { mode, deviceName: name, connState: "connected" }, display: { displays: [] }, audio: {}, clipboard: {}, input: {}, privacy: {}, quality: {} }
         : { ...props, mode, activeTab: tabs[component] };
+      if (component === "LocalHostPage") {
+        assert.equal(DEFAULT_HOST_CONFIG.virtual_display, false);
+        data.config = { ...DEFAULT_HOST_CONFIG, virtual_display: true, virtual_display_hz: 120 };
+      }
       for (const lang of ["en-US", "zh-CN"]) {
         setLanguage(lang);
         const view = h(View, data);
@@ -99,6 +103,9 @@ try {
         if (component === "MacPermissionsCard") widths.unshift(320, 360);
         for (const width of widths) {
           const showCodecSettings = component === "StreamInputPage" && mode === "desktop" && width === 1024;
+          if (component === "StreamInputPage") {
+            await page.locator(".settings-page details").first().evaluate((el, show) => { el.open = show; }, showCodecSettings || width === 360);
+          }
           await page.setViewportSize({ width, height: showCodecSettings ? 984 : width < 640 ? 740 : 620 });
           if (component === "LoginPage" && width === 320) {
             const fields = page.locator("form input[autocomplete]");

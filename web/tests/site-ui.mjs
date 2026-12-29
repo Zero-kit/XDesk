@@ -1,10 +1,9 @@
 // Run against the standalone product page with a local release fixture only.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", colorScheme: "light", reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);
@@ -14,7 +13,10 @@ try {
   const catalog = (tag, prerelease) => ({ schema: 1, releases: [{
     tag_name: tag, prerelease, published_at: "2026-01-01T00:00:00Z",
     html_url: releases + "/tag/" + tag,
-    assets: [{ name: "XDesk-arm64.dmg", size: 4096, browser_download_url: releases + "/download/" + tag + "/XDesk-arm64.dmg" }],
+    assets: [
+      "XDesk_" + tag.slice(1) + "_aarch64.dmg", "XDesk-" + tag.slice(1) + "-1.x86_64.rpm",
+      "XDesk_1.2.2_aarch64.dmg", "XDesk-1.2.3-dev.3-1.x86_64.rpm",
+    ].map(name => ({ name, size: 4096, browser_download_url: releases + "/download/" + tag + "/" + name })),
   }] });
   const html = readFileSync(new URL("../../site/index.html", import.meta.url), "utf8").replace(
     "<body>", '<body><script>document.body.dataset.initialTheme = document.documentElement.className;</script>',
@@ -47,8 +49,14 @@ try {
   await page.locator('[data-theme="light"]').click();
   assert.equal(await page.locator("html").evaluate(el => el.classList.contains("dark")), false);
   const copy = page.locator("#doc-content .code-copy");
+  const idle = JSON.parse(readFileSync(new URL("../../docs/media/server-idle-dev3.json", import.meta.url), "utf8"));
   for (const lang of ["zh", "en"]) {
     await page.locator('[data-lang="' + lang + '"]').click();
+    const measurement = await page.locator(".measurement").textContent();
+    assert.ok(measurement.includes(idle.build.version));
+    assert.ok(measurement.includes((idle.rss.median_kib / 1024).toFixed(2) + " MiB"));
+    assert.match(measurement, lang === "zh" ? /长稳待测/ : /endurance tests are pending/);
+    assert.equal(await page.locator(".measurement a").getAttribute("href"), "./assets/server-idle-dev3.json");
     await copy.click();
     assert.equal(await page.locator("body").getAttribute("data-copied"), 'sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"');
     await page.evaluate(() => delete document.body.dataset.copied);
@@ -73,11 +81,24 @@ try {
   for (const lang of ["zh", "en"]) {
     await page.locator('[data-lang="' + lang + '"]').click();
     await page.evaluate(() => navigate("docs", "deploy"));
+    const instructions = await page.locator("#doc-content").innerText();
+    assert.match(instructions, /\[setup\]/);
+    assert.match(instructions, /XDESK_SETUP_TOKEN/);
+    assert.match(instructions, /XDESK_INSTALLERS_DIR/);
+    assert.match(instructions, /xdesk-server:1\.2\.3/);
     const snippets = await page.locator("#doc-content pre").allTextContents();
     assert.ok(snippets.some(snippet => snippet.includes("# <span data-fixture> & sample")));
     assert.equal(await page.locator("#doc-content [data-fixture]").count(), 0);
   }
   await page.locator('[data-nav="home"]').click();
+  assert.equal(await page.locator(".hero .measurement").count(), 0);
+  assert.equal(await page.locator("#everyday-access .card").count(), 3);
+  assert.doesNotMatch(await page.locator("#everyday-access").innerText(), /AV1|144 FPS|HDR10/);
+  const matrix = page.locator(".matrix-panel");
+  assert.equal(await matrix.evaluate(el => el.open), false);
+  await matrix.locator("summary").click();
+  await page.locator("#matrix-body tr").first().waitFor();
+  await matrix.locator("summary").click();
   const wall = page.locator("#pane-wall img");
   const fallback = page.locator("#wall-fallback");
   await wall.waitFor();
@@ -87,11 +108,28 @@ try {
     await page.locator('[data-deploy-tab="' + tab + '"]').click();
     const code = await page.locator("#deploy-code-body").textContent();
     assert.match(code, /XDESK_TURN_DENY_PRIVATE=true/);
+    assert.match(code, /XDESK_DISABLE_TURN=true/);
+    assert.doesNotMatch(code, /49152|8080\/udp/);
     assert.doesNotMatch(code, /XDESK_PUBLIC_HOST=desk.example.com/);
-    if (tab !== "bin") assert.match(code, /-o 10001 -g 10001/);
+    if (tab !== "bin") {
+      assert.match(code, /-o 10001 -g 10001/);
+      assert.match(code, /xdesk-server:1\.2\.3/);
+    }
   }
+  assert.equal(await page.locator("#port-body tr").count(), 1);
+  await page.locator('[data-network="standard"]').click();
+  assert.equal(await page.locator("#port-body tr").count(), 3);
+  for (const tab of ["compose", "run"]) {
+    await page.locator('[data-deploy-tab="' + tab + '"]').click();
+    const code = await page.locator("#deploy-code-body").innerText();
+    assert.match(code, /49152-49252/);
+    assert.doesNotMatch(code, /XDESK_DISABLE_TURN=true/);
+  }
+  await page.locator('[data-network="minimal"]').click();
   await page.locator('[data-nav="download"]').click();
-  await page.getByText("XDesk-arm64.dmg").waitFor();
+  await page.getByText("XDesk_1.2.3_aarch64.dmg").waitFor();
+  await page.getByText("XDesk-1.2.3-1.x86_64.rpm").waitFor();
+  assert.doesNotMatch(await page.locator("#dl-grid").innerText(), /1\.2\.2|1\.2\.3-dev/);
   await page.locator('[data-channel="preview"]').click();
   assert.match(await page.locator("#dl-ver-label").innerText(), /^v1\.2\.4-dev\./);
   const timeout = await page.evaluate(async () => {
@@ -169,6 +207,26 @@ try {
     assert.equal(columns, width <= 640 ? 1 : width <= 960 ? 2 : 3, "Device wall fallback at " + width);
   }
   assert.deepEqual(errors, []);
+  for (const os of ["Windows", "macOS", "Linux"]) {
+    await page.goto("http://localhost/#download/" + os);
+    await page.locator('[data-os-filter="' + os + '"].active').waitFor({ timeout: 4000 });
+    assert.ok(await page.locator("#view-download").isVisible());
+  }
+  await page.goto("http://localhost/#download/macOS/v1.2.3");
+  await page.locator('#dl-grid a[href*="download/v1.2.3/"]').first().waitFor();
+  assert.match(await page.locator("#docker-pull-cmd").innerText(), /:1\.2\.3$/);
+  const previewTag = "v1.2.4-dev.20261227.0123456789abcdef0123456789abcdef";
+  await page.goto("http://localhost/#download/macOS/" + previewTag);
+  await page.locator('#dl-grid a[href*="download/' + previewTag + '/"]').first().waitFor();
+  assert.ok((await page.locator("#docker-pull-cmd").innerText()).endsWith(":" + previewTag.slice(1)));
+  await page.goto("http://localhost/#download/macOS/v1.2.4-dev.9");
+  await page.getByText(/No installer was found for server v1.2.4-dev.9/).waitFor();
+  assert.doesNotMatch(await page.locator("#dl-grid").innerText(), /source|build the client/);
+  assert.equal(await page.locator("#dl-grid a").count(), 0);
+  assert.ok(await page.locator("#docker-pull-cmd").isHidden());
+  assert.equal(await page.locator("#dl-ver-label").innerText(), "v1.2.4-dev.9");
+  await page.locator('[data-channel="stable"]').click();
+  await page.locator('#dl-grid a[href*="download/v1.2.3/"]').first().waitFor();
   console.log("Verified site themes, responsive layouts, backup copy, permission denial, Docker settings and downloads.");
 } finally {
   await browser.close();

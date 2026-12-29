@@ -1,0 +1,10 @@
+{
+  "identifier": "session-badge",
+  "windows": [
+    "main",
+    "host-sessions"
+  ],
+  "permissions": [
+    "session-badge"
+  ]
+}

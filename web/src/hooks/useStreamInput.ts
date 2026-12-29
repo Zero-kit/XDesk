@@ -209,8 +209,8 @@ export function useStreamInput({
     };
   }, [connState, viewOnly, activeDisplayId]);
 
-  // Track browser Pointer Lock status & forward keyboard/paste events
-  useEffect(() => {
+  // Install the current keyboard handler before a ready frame can be painted.
+  useIsomorphicLayoutEffect(() => {
     const onLockChange = () => {
       const locked = !!stageRef.current && document.pointerLockElement === stageRef.current;
       if (locked && (viewOnly || !wantsLock.current)) {

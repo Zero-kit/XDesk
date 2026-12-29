@@ -8,6 +8,9 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	hostinput "xdesk/server/internal/hostagent/input"
+	"xdesk/server/internal/hostagent/winservice"
 )
 
 const (
@@ -70,12 +73,12 @@ type cursorSampler struct{}
 
 func (*cursorSampler) close() {}
 
-func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool) {
+func (*cursorSampler) read(displayID uint32, _ string) (hostinput.Observation, bool) {
 	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
 	if ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); ok == 0 {
-		return cursorObservation{}, false
+		return hostinput.Observation{}, false
 	}
-	o := cursorObservation{CursorSample: CursorSample{
+	o := hostinput.Observation{CursorSample: hostinput.CursorSample{
 		CursorShowing: ci.Flags&cursorShowing != 0,
 		X:             int(ci.PtScreenPos.X),
 		Y:             int(ci.PtScreenPos.Y),
@@ -84,19 +87,19 @@ func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool)
 	// outputs to the left of or above the primary display.
 	if cache := outputCache.Load(); cache != nil {
 		if d, ok := cache.outputs[displayID]; ok {
-			o.bounds = image.Rect(d.left, d.top, d.left+d.Width, d.top+d.Height)
+			o.Bounds = image.Rect(d.Left, d.Top, d.Left+d.Width, d.Top+d.Height)
 		}
 	}
-	o.warpTarget = o.bounds
+	o.WarpTarget = o.Bounds
 	if hwnd, _, _ := procGetForegroundWindow.Call(); hwnd != 0 {
 		if hung, _, _ := procIsHungAppWindow.Call(hwnd); hung != 0 {
 			o.CursorShowing = true
-			o.warpTarget = image.Rectangle{}
+			o.WarpTarget = image.Rectangle{}
 			return o, true
 		}
 		var win rect
 		if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&win))); ok != 0 {
-			o.warpTarget = image.Rect(int(win.Left), int(win.Top), int(win.Right), int(win.Bottom))
+			o.WarpTarget = image.Rect(int(win.Left), int(win.Top), int(win.Right), int(win.Bottom))
 		}
 	}
 	var rc rect
@@ -110,8 +113,8 @@ func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool)
 		}
 	}
 	if o.CursorShowing && ci.HCursor != 0 {
-		o.img, _ = captureCursorImage(ci.HCursor)
-		o.shape = cursorShape(ci.HCursor)
+		o.Image, _ = captureCursorImage(ci.HCursor)
+		o.Shape = cursorShape(ci.HCursor)
 	}
 	return o, true
 }
@@ -125,7 +128,7 @@ func InjectMouseRelative(dx, dy int) {
 			DwFlags: mouseEventMove | mouseEventMoveNoCoalesce,
 		},
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
 }
@@ -176,7 +179,7 @@ func InjectMouseButton(button int, down bool) {
 			DwFlags:   flags,
 		},
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
 }
@@ -185,7 +188,7 @@ func InjectMouseWheelXY(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		if dy != 0 {
 			in := mouseInputStruct{
 				Type: inputMouse,
@@ -240,7 +243,7 @@ func InjectKey(vk uint16, down bool) {
 			DwFlags: flags,
 		},
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
 }
@@ -277,7 +280,7 @@ func InjectText(text string) {
 				})
 			}
 			if len(inputs) > 0 {
-				withInputDesktop(func() {
+				winservice.WithInputDesktop(func() {
 					_, _, _ = procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
 				})
 			}

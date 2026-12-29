@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 
@@ -32,28 +33,13 @@ type quicAudioWriter struct{ hc *qstream.HostConn }
 
 func (w quicAudioWriter) WriteSample(s media.Sample) error { return w.hc.WriteAudio(s.Data) }
 
-func setActiveVideo(w CodecAwareSampleWriter, hevc, hdr10 bool) {
-	if wire, ok := w.(interface{ setVideoFormat(string, bool) }); ok {
-		wire.setVideoFormat(annexBCodec(hevc), hdr10)
-	} else {
-		w.SetActiveCodec(hevc)
-	}
-}
-
-func annexBCodec(hevc bool) string {
-	if hevc {
-		return codecHEVC
-	}
-	return codecH264
-}
-
 // Publish codec and transfer function in one operation. A fallback to SDR
 // (including Main 8-bit HEVC) must always clear the HDR10 flag.
 type wireVideoCodec struct{ flags atomic.Uint32 }
 
-func (w *wireVideoCodec) SetActiveCodec(v bool)           { w.SetActiveCodecName(annexBCodec(v)) }
-func (w *wireVideoCodec) SetActiveCodecName(codec string) { w.setVideoFormat(codec, false) }
-func (w *wireVideoCodec) setVideoFormat(codec string, hdr10 bool) {
+func (w *wireVideoCodec) SetActiveCodec(v bool)           { w.SetActiveCodecName(capture.AnnexBCodec(v)) }
+func (w *wireVideoCodec) SetActiveCodecName(codec string) { w.SetVideoFormat(codec, false) }
+func (w *wireVideoCodec) SetVideoFormat(codec string, hdr10 bool) {
 	var flags byte
 	switch codec {
 	case codecAV1:
@@ -90,14 +76,14 @@ func (w *quicSampleWriter) PreferHEVC() bool {
 	return !w.forceH264.Load()
 }
 
-func (w *quicSampleWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
-func (w *quicSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
+func (w *quicSampleWriter) WriteSample(s media.Sample) error { return w.WriteTracked(s, nil) }
+func (w *quicSampleWriter) WriteTracked(s media.Sample, first *atomic.Bool) error {
 	if w.hc == nil || len(s.Data) == 0 {
 		return nil
 	}
 	codec := w.quicCodec()
 	if codec == qstream.CodecAV1 {
-		return w.hc.WriteTrackedVideo(s.Data, codec, av1DecoderReady(s.Data), s.Duration, first)
+		return w.hc.WriteTrackedVideo(s.Data, codec, stream.AV1DecoderReady(s.Data), s.Duration, first)
 	}
 	hevc := codec&^qstream.CodecFlagHDR10 == qstream.CodecH265
 	// Capture emits a single access unit; inspecting its first slice
@@ -146,8 +132,8 @@ func (w *wsSampleWriter) PreferHEVC() bool {
 	return w.preferHEVC.Load()
 }
 
-func (w *wsSampleWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
-func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
+func (w *wsSampleWriter) WriteSample(s media.Sample) error { return w.WriteTracked(s, nil) }
+func (w *wsSampleWriter) WriteTracked(s media.Sample, first *atomic.Bool) error {
 	if len(s.Data) == 0 || w.ctx.Err() != nil || w.standby != nil && w.standby.Load() {
 		return nil
 	}
@@ -178,7 +164,7 @@ func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error 
 	av1, hevc := flags&stream.RelayFlagAV1 != 0, flags&stream.RelayFlagHEVC != 0
 	var key bool
 	if av1 {
-		key = av1DecoderReady(s.Data)
+		key = stream.AV1DecoderReady(s.Data)
 	} else {
 		// Inspect the first slice directly, without cloning every NAL unit.
 		key, _ = stream.AnnexBFrameKind(s.Data, hevc)

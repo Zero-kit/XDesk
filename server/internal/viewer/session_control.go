@@ -1,6 +1,8 @@
 package viewer
 
 import (
+	cursorimg "xdesk/server/internal/viewer/cursor"
+
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -9,6 +11,8 @@ import (
 
 	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/messages"
+	"xdesk/server/internal/viewer/clipboard"
+	"xdesk/server/internal/viewer/display"
 )
 
 func (s *Session) handleControlText(raw []byte) {
@@ -16,6 +20,15 @@ func (s *Session) handleControlText(raw []byte) {
 		TS                int64                     `json:"ts"`
 		AudioFailed       bool                      `json:"audio_failed"`
 		VideoSendKbps     *int                      `json:"video_send_kbps"`
+		EncodeP50Ms       *float64                  `json:"encode_p50_ms"`
+		EncodeP95Ms       *float64                  `json:"encode_p95_ms"`
+		QueueP50Ms        *float64                  `json:"queue_p50_ms"`
+		QueueP95Ms        *float64                  `json:"queue_p95_ms"`
+		SendP50Ms         *float64                  `json:"send_p50_ms"`
+		SendP95Ms         *float64                  `json:"send_p95_ms"`
+		KeyframeCount     *uint64                   `json:"keyframe_count"`
+		KeyframeAvgKB     *float64                  `json:"keyframe_avg_kb"`
+		KeyframeMaxKB     *float64                  `json:"keyframe_max_kb"`
 		TargetKbps        int                       `json:"target_kbps"`
 		EncoderKbps       int                       `json:"encoder_kbps"`
 		Capture           *int                      `json:"capture_fps"`
@@ -56,20 +69,17 @@ func (s *Session) handleControlText(raw []byte) {
 		Restored bool            `json:"restored"`
 		ID       string          `json:"id"`
 		Hash     string          `json:"hash"`
-		Size     int             `json:"size"`
-		Chunks   int             `json:"chunks"`
-		Index    int             `json:"index"`
-		Data     string          `json:"data"`
-		Offset   int64           `json:"offset"`
-		I        *int            `json:"i"`
-		Large    uint8           `json:"large"`
-		Small    uint8           `json:"small"`
-		Message  string          `json:"message"`
+		clipboard.ImageFields
+		Offset  int64  `json:"offset"`
+		I       *int   `json:"i"`
+		Large   uint8  `json:"large"`
+		Small   uint8  `json:"small"`
+		Message string `json:"message"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
 	}
-	if s.handleFileClipboard(pkt.Type, raw) {
+	if s.clipboard.HandleFile(pkt.Type, raw, s.fileClipboardAllowed, s.startFileClipboard) {
 		return
 	}
 	if pkt.ErrorCode != "" {
@@ -91,9 +101,7 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "display.operation_done" {
-		if op := s.displayOperation.Load(); op != nil && op.id == pkt.ID {
-			s.finishDisplayOperation(op)
-		}
+		s.displayOps.Acknowledge(pkt.ID)
 		return
 	}
 	if pkt.Type == "gp.rumble" {
@@ -109,7 +117,7 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "cursor.image" {
 		if pkt.PNG != "" {
 			if pkt.Hash != "" {
-				s.putCursorCache(pkt.Hash, cachedCursorImg{PNG: pkt.PNG, HotX: pkt.HotX, HotY: pkt.HotY})
+				s.cursorCache.Put(pkt.Hash, cursorimg.Image{PNG: pkt.PNG, HotX: pkt.HotX, HotY: pkt.HotY})
 			}
 			if s.cb.OnCursorImage != nil {
 				s.cb.OnCursorImage(pkt.PNG, pkt.HotX, pkt.HotY)
@@ -117,7 +125,7 @@ func (s *Session) handleControlText(raw []byte) {
 			return
 		}
 		if pkt.Cached && pkt.Hash != "" {
-			if entry, ok := s.getCursorCache(pkt.Hash); ok && s.cb.OnCursorImage != nil {
+			if entry, ok := s.cursorCache.Get(pkt.Hash); ok && s.cb.OnCursorImage != nil {
 				s.cb.OnCursorImage(entry.PNG, entry.HotX, entry.HotY)
 			}
 			return
@@ -144,7 +152,7 @@ func (s *Session) handleControlText(raw []byte) {
 		if s.pingAt.After(s.lastPongAt) && pkt.TS == s.pingSequence {
 			now := time.Now()
 			rtt := now.Sub(s.pingAt)
-			s.gapBudget.observe(now, rtt)
+			s.gapBudget.Observe(now, rtt)
 			rttMs := rtt.Milliseconds()
 			s.lastRTTMs = rttMs
 			s.lastPongAt = now
@@ -164,6 +172,33 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		if pkt.VideoSendKbps != nil {
 			s.hostSendKbps = *pkt.VideoSendKbps
+		}
+		if pkt.EncodeP50Ms != nil {
+			s.hostStage.encodeP50Ms = *pkt.EncodeP50Ms
+		}
+		if pkt.EncodeP95Ms != nil {
+			s.hostStage.encodeP95Ms = *pkt.EncodeP95Ms
+		}
+		if pkt.QueueP50Ms != nil {
+			s.hostStage.queueP50Ms = *pkt.QueueP50Ms
+		}
+		if pkt.QueueP95Ms != nil {
+			s.hostStage.queueP95Ms = *pkt.QueueP95Ms
+		}
+		if pkt.SendP50Ms != nil {
+			s.hostStage.sendP50Ms = *pkt.SendP50Ms
+		}
+		if pkt.SendP95Ms != nil {
+			s.hostStage.sendP95Ms = *pkt.SendP95Ms
+		}
+		if pkt.KeyframeCount != nil {
+			s.hostStage.keyframeCount = *pkt.KeyframeCount
+		}
+		if pkt.KeyframeAvgKB != nil {
+			s.hostStage.keyframeAvgKB = *pkt.KeyframeAvgKB
+		}
+		if pkt.KeyframeMaxKB != nil {
+			s.hostStage.keyframeMaxKB = *pkt.KeyframeMaxKB
 		}
 		s.modeMu.Unlock()
 		if pkt.AV1Overloaded {
@@ -229,6 +264,7 @@ func (s *Session) handleControlText(raw []byte) {
 		if pkt.FPS == 0 {
 			s.hostAudioFailed = false
 			s.hostSendKbps = -1
+			s.hostStage = hostStageMetrics{}
 		}
 		s.modeMu.Unlock()
 		s.configureMouse()
@@ -238,60 +274,26 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "displays.list" {
-		name := ""
-		maxHz := 0
-		main, known := false, false
-		s.nextDisplay.Store(0)
-		tabs := make([]DisplayTab, 0, len(pkt.Displays))
-		for i, d := range pkt.Displays {
-			label := d.Name
-			if d.NameEN != "" {
-				label = Localized(d.Name, d.NameEN)
-			}
-			tabs = append(tabs, DisplayTab{
-				ID: d.ID, Name: label, NameEN: d.NameEN, Width: d.Width, Height: d.Height,
-				RefreshRate: d.RefreshRate, Main: d.IsMain, Virtual: d.IsVirtual, Managed: d.Managed,
-				Removable: d.Removable, Modes: d.Modes, Active: d.ID == pkt.ActiveID,
-			})
-			if d.ID == pkt.ActiveID {
-				known = true
-				main = d.IsMain && !d.Managed
-				name = label
-				maxHz = d.RefreshRate
-				if len(pkt.Displays) > 1 {
-					s.nextDisplay.Store(pkt.Displays[(i+1)%len(pkt.Displays)].ID)
-				}
-			}
-		}
-		s.mainDisplay.Store(main)
-		s.activeDisplayKnown.Store(known)
-		SetNativeMaxFPS(maxHz)
+		inventory := display.FromHost(pkt.Displays, pkt.ActiveID, English())
+		s.nextDisplay.Store(inventory.NextID)
+		s.mainDisplay.Store(inventory.Primary)
+		s.activeDisplayKnown.Store(inventory.Known)
+		SetNativeMaxFPS(inventory.RefreshRate)
 		if s.cb.OnDisplays != nil {
-			s.cb.OnDisplays(tabs)
+			s.cb.OnDisplays(inventory.Tabs)
 		}
 		if s.cb.OnDisplay != nil {
-			s.cb.OnDisplay(name)
+			s.cb.OnDisplay(inventory.Name)
 		}
 		return
 	}
 	if pkt.Type == "clipboard.text" {
-		if s.effectiveClipboard() != clipOff && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
+		if s.effectiveClipboard() != clipboard.Off && s.cb.OnClipboard != nil && clipboard.ValidText(pkt.Text) {
 			s.cb.OnClipboard(pkt.Text)
 		}
 		return
 	}
-	if pkt.Type == "clipboard.image.start" {
-		if s.clipboardImages() {
-			s.clipImgAsm.Start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
-		}
-		return
-	}
-	if pkt.Type == "clipboard.image.chunk" {
-		if s.clipboardImages() {
-			if pngBytes, _, done := s.clipImgAsm.Add(pkt.ID, pkt.Index, pkt.Data); done && s.cb.OnClipboardImage != nil {
-				s.cb.OnClipboardImage(pngBytes)
-			}
-		}
+	if s.clipboard.HandleImage(pkt.Type, pkt.ID, pkt.Hash, pkt.ImageFields, s.clipboardImages, s.cb.OnClipboardImage) {
 		return
 	}
 	if pkt.Type == "cursor.shape" && pkt.Shape != "" {

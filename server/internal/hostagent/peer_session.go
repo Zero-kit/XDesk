@@ -6,11 +6,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/filetransfer"
+	"xdesk/server/internal/hostagent/gamepad"
+	hostinput "xdesk/server/internal/hostagent/input"
+	"xdesk/server/internal/hostagent/terminal"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 type peerSession struct {
@@ -49,7 +56,7 @@ type peerSession struct {
 	switchLock          sync.Mutex
 	migratingFrom       uint32 // guarded by switchLock, zero for unrelated sessions
 	nextDisplayRecovery time.Time
-	applied             captureState
+	applied             capture.State
 	targetQuality       string
 	targetCodec         string
 	autoAV1             bool
@@ -59,7 +66,7 @@ type peerSession struct {
 	activeDisplayID     uint32
 	keyframes           chan struct{}
 	bitrateCh           chan int
-	abr                 *hostABR
+	abr                 *adaptation.Controller
 	remoteCursor        bool
 	cursorOverlay       bool
 	cursorAckPending    atomic.Bool
@@ -84,19 +91,14 @@ type peerSession struct {
 	fileClipboardMu     sync.Mutex
 	headless            bool
 	toolMode            string
-	fileRecv            fileReceiver
-	fsCancelMu          sync.Mutex
-	fsDownloads         map[string]*fsDownload
-	ptyMu               sync.Mutex
-	ptys                map[string]*ptySession
-	pointer             pointerOrder
+	files               *filetransfer.Session
+	terminal            *terminal.Manager
+	pointer             hostinput.PointerOrder
 	wheelX, wheelY      int
 	pointerMu           sync.Mutex // serialize a positioned button event with input-rt motion
 	gamepadMu           sync.Mutex
 	gamepadSeq          [4]uint32
-	pads                *padRouter
-	gamepadNotice       string
-	unavailablePads     [4]string
+	pads                *gamepad.Client
 	activeGamepads      atomic.Uint32
 	lastKeyMs           atomic.Int64
 }
@@ -123,9 +125,8 @@ func (ps *peerSession) resetGamepadSlotsLocked(seq uint32, force bool) {
 			continue
 		}
 		ps.activeGamepads.And(^(uint32(1) << i))
-		ps.unavailablePads[i] = ""
 		if ps.pads != nil {
-			ps.pads.release(ps, i)
+			ps.pads.Release(i)
 		}
 	}
 }
@@ -135,8 +136,12 @@ func (a *Agent) shutdownPeer(ps *peerSession) {
 	a.inputs.release(ps)
 	ps.stopFileClipboard()
 	ps.resetGamepads()
-	ps.closeAllPTYs()
-	ps.fileRecv.close()
+	if ps.terminal != nil {
+		ps.terminal.CloseAll()
+	}
+	if ps.files != nil {
+		ps.files.Close()
+	}
 	ps.capLock.Lock()
 	prevCancel := ps.capCancel
 	prevDone := ps.capDone
@@ -170,6 +175,9 @@ func (a *Agent) shutdownPeer(ps *peerSession) {
 }
 
 func (ps *peerSession) sendControl(ctx context.Context, payload []byte, binary, reliable bool) bool {
+	if ps.assistance() && !assistanceReply(payload, binary) {
+		return false
+	}
 	if ctx == nil {
 		ctx = ps.rootCtx
 		if ctx == nil {

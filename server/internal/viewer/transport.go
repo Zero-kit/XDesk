@@ -56,7 +56,7 @@ func (t wsRelayMediaTransport) sendFramed(prefix byte, raw []byte) bool {
 	t.s.relayMu.Lock()
 	writer := t.s.relayWS
 	t.s.relayMu.Unlock()
-	return writer != nil && writer.send(prefix, raw)
+	return writer != nil && writer.Send(prefix, raw)
 }
 
 func (t wsRelayMediaTransport) SendInputRaw(raw []byte) bool {
@@ -161,9 +161,9 @@ func (s *Session) sendControlPacketIf(v any, valid func() bool) bool {
 		if fields["has_xy"] == true {
 			// A click or drag endpoint already carries a newer position. Do
 			// not send a pending hover after it and pull the pointer back.
-			fields["pointer_seq"] = s.mouse.positionedButton()
+			fields["pointer_seq"] = s.mouse.PositionedButton()
 		} else if s.connected.Load() {
-			s.flushAimBeforeButton()
+			s.mouse.DrainAim(s.sendControlRaw)
 		}
 	}
 	if (valid != nil && !valid()) || !s.sendControlUnchecked(v) {

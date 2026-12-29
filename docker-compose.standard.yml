@@ -1,0 +1,9 @@
+# Standard networking adds UDP traversal to the default TCP relay.
+services:
+  xdesk-server:
+    ports:
+      - "${XDESK_PORT:-8080}:8080/udp"
+      - "49152-49252:49152-49252/udp"
+    environment:
+      - XDESK_DISABLE_TURN=false
+      - XDESK_TURN_PUBLIC_PORT=${XDESK_TURN_PUBLIC_PORT:-${XDESK_PORT:-8080}}

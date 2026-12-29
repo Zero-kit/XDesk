@@ -1,21 +1,9 @@
 // Requires the production CSS and the same Playwright setup as tooltip-ui.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
-const fixture = await build({
-  bundle: true,
-  write: false,
-  jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: {
-    resolveDir: process.cwd(),
-    loader: "jsx",
-    contents: `
+const css = productionCSS();
+const fixture = await buildFixture(`
       import { createRoot } from "react-dom/client";
       import { ActiveForwards } from "./src/components/ActiveForwards";
       import { DeviceDetailsDialog } from "./src/components/devices/DeviceDialog";
@@ -54,11 +42,9 @@ const fixture = await build({
           <button style={{position:"absolute", right:0, bottom:0}}>Wrapped action</button>
         </header>,
       }[kind]);
-    `,
-  },
-});
+    `);
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", viewport: { width: 360, height: 240 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);

@@ -30,7 +30,7 @@ export function useAppUpdater(mode: ClientMode, version: string | undefined, cmd
   const channelRef = useRef(channel);
   channelRef.current = channel;
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
-  const [updateStatus, setUpdateStatus] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
+  const [updateStatus, setUpdateStatus] = useState<"" | "upToDate" | "noNewStableServer" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
   const mounted = useRef(false);
   const hintTimer = useRef<number>();
   const stopProgress = useRef<() => void>();
@@ -95,7 +95,7 @@ export function useAppUpdater(mode: ClientMode, version: string | undefined, cmd
       setUpdateInfo(res);
       if (manual && mode === "desktop" && res.hasUpdate) setShowUpdate(true);
       if (manual && !res.hasUpdate && !res.isBuilding) {
-        setUpdateHint("upToDate", true);
+        setUpdateHint(mode === "web" ? "noNewStableServer" : "upToDate", true);
       }
     } catch (err) {
       if (!mounted.current || !requestIsCurrent() || background) return;

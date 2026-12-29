@@ -33,11 +33,14 @@ export function DeviceDialogContent({ title, children, actions }: {
 
 export function DeviceDetailsDialog({ device, onClose }: { device: Device; onClose: () => void }) {
   const display = [device.resolution, device.refresh_rate > 0 && `${device.refresh_rate} Hz`].filter(Boolean).join(" · ");
+  const toolStatus = (allowed?: boolean) => device.online && typeof allowed === "boolean" ? tr(allowed ? "on" : "off") : undefined;
   const fields = [
     [tr("deviceName"), device.name],
     [tr("deviceId"), device.id],
     [tr("deviceSystem"), formatOsName(device.os, true)],
     [tr("deviceVersion"), deviceVersionLabel(device.version)],
+    [tr("fileManager"), toolStatus(device.files_available)],
+    [tr("remoteTerminal"), toolStatus(device.terminal_available)],
     [tr("deviceGpu"), device.gpu],
     [tr("deviceDisplay"), display],
     [tr("deviceCodecs"), device.codecs],

@@ -10,45 +10,16 @@ import "C"
 
 import (
 	"image"
-	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"xdesk/server/internal/linuxclipboard"
+	"xdesk/server/internal/viewer/screenshot"
 )
 
 var linuxScreenshotBusy atomic.Bool
-
-// Honor the desktop's localized XDG path without executing shell settings.
-func linuxScreenshotDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	desktop := filepath.Join(home, "Desktop")
-	if config, err := os.UserConfigDir(); err == nil {
-		data, _ := os.ReadFile(filepath.Join(config, "user-dirs.dirs"))
-		for _, line := range strings.Split(string(data), "\n") {
-			if value, ok := strings.CutPrefix(strings.TrimSpace(line), "XDG_DESKTOP_DIR="); ok {
-				path, _ := strconv.Unquote(value)
-				if rel, ok := strings.CutPrefix(path, "$HOME/"); ok {
-					desktop = filepath.Join(home, rel)
-				} else if filepath.IsAbs(path) {
-					desktop = filepath.Clean(path)
-				}
-				break
-			}
-		}
-	}
-	if st, err := os.Stat(desktop); err == nil && st.IsDir() {
-		return desktop, nil
-	}
-	return home, nil
-}
 
 //export xdeskLinuxScreenshot
 func xdeskLinuxScreenshot(renderer unsafe.Pointer, x, y, width, height C.int) {
@@ -82,12 +53,12 @@ func xdeskLinuxScreenshot(renderer unsafe.Pointer, x, y, width, height C.int) {
 	}
 	go func() {
 		defer linuxScreenshotBusy.Store(false)
-		dir, err := linuxScreenshotDir()
+		dir, err := screenshot.DesktopDir()
 		if err != nil {
 			s.reportScreenshot("", err)
 			return
 		}
-		name, err := saveScreenshotPNG(dir, img, linuxclipboard.WritePNG)
+		name, err := screenshot.SavePNG(dir, img, linuxclipboard.WritePNG)
 		if name != "" {
 			name = filepath.Join(dir, name)
 		}

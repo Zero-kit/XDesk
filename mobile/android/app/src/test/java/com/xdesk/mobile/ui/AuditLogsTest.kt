@@ -13,6 +13,12 @@ class AuditLogsTest {
     )
     private val row = AuditRow(item, auditMetaFor(item.action) { "Started forwarding" }, "example.org:80", "")
 
+    @Test fun accountPairingHasALocalizedDeviceAuditEntry() {
+        val meta = auditMetaFor("device.account_pair") { "Automatic pairing" }
+        assertEquals("Automatic pairing", meta.label)
+        assertEquals("device", meta.category)
+    }
+
     @Test fun sessionForwardingIsSeparateFromDeviceTemplates() {
         for (operation in listOf("enable", "update", "disable", "denied")) {
             assertEquals("session", auditMetaFor("port_forward.$operation") { "" }.category)

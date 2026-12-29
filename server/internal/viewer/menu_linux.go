@@ -12,6 +12,9 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+
+	"xdesk/server/internal/viewer/clipboard"
+	"xdesk/server/internal/viewer/desktop"
 )
 
 var linuxMenuTheme, linuxMaxHz atomic.Int32
@@ -24,20 +27,20 @@ type linuxStreamInfo struct {
 }
 
 func linuxDarkMenu() int {
-	theme := viewerTheme(linuxMenuTheme.Load())
-	if theme == themeDark || (theme == themeSystem && strings.Contains(strings.ToLower(os.Getenv("GTK_THEME")), "dark")) {
+	theme := desktop.Theme(linuxMenuTheme.Load())
+	if theme == desktop.ThemeDark || (theme == desktop.ThemeSystem && strings.Contains(strings.ToLower(os.Getenv("GTK_THEME")), "dark")) {
 		return 1
 	}
 	return 0
 }
 
 func linuxControlsHint(s *Session) string {
-	hint := Localized("Ctrl+Alt+O 会话 · Ctrl+Alt+A 声音 · Ctrl+Alt+M 连接 · Ctrl+Shift+I 性能", "Ctrl+Alt+O Session · Ctrl+Alt+A Audio · Ctrl+Alt+M Transport · Ctrl+Shift+I Stats")
+	hint := Localized("Ctrl+Alt+O 会话 · Ctrl+Alt+A 声音 · Ctrl+Shift+I 性能", "Ctrl+Alt+O Session · Ctrl+Alt+A Audio · Ctrl+Shift+I Stats")
 	if s.fixedScreenShare() {
 		return hint
 	}
 	hint += Localized(" · Ctrl+Alt+V 仅观看 / 控制", " · Ctrl+Alt+V View / control")
-	if len(linuxDisplayInventory()) > 1 {
+	if len(nativeSelection.Confirmed()) > 1 {
 		hint += Localized(" · Ctrl+Alt+D 切屏", " · Ctrl+Alt+D Display")
 	}
 	if s.ViewOnly() {
@@ -115,7 +118,7 @@ func linuxSessionMenu(s *Session, pick linuxPicker) (screenshot bool) {
 		options := []string{cursorLabel}
 		var modeLabel string
 		if len(names) > 0 {
-			mode := min(s.routed().clipboardMode.Load(), uint32(len(names)-1))
+			mode := min(s.routed().clipboard.Mode(), uint32(len(names)-1))
 			modeLabel = names[mode]
 			info += " · " + modeLabel
 			options = append(options, clip)
@@ -189,7 +192,7 @@ func xdeskLinuxSessionMenu() C.int {
 	screenshot := linuxSessionMenu(s, pickLinuxDisplayMenu)
 	active := s.routed()
 	flags := C.int(0)
-	if active.clipboardMode.Load() != clipOff {
+	if active.clipboard.Mode() != clipboard.Off {
 		flags |= C.XD_MENU_CLIPBOARD
 	}
 	if active.remoteCursor.Load() {

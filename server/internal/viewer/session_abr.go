@@ -1,16 +1,13 @@
 package viewer
 
 import (
-	"context"
 	"fmt"
-	"maps"
 	"net"
-	"os"
-	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/recovery"
 )
 
 func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
@@ -40,73 +37,16 @@ func (s *Session) changeNativeStreamPrefs(quality string, fpsCap int) {
 	s.saveNativePreferences(patch)
 }
 
-// A native menu action must never wait for the desktop IPC server. Use one
-// writer only while changes are queued, merging rapid edits in input order.
-type nativePreferenceWrites struct {
-	mu      sync.Mutex
-	pending map[string]any
-	done    chan struct{}
-}
-
 func (s *Session) saveNativePreferences(patch map[string]any) {
-	if len(patch) == 0 || os.Getenv("XDESK_TAURI_IPC") == "" || os.Getenv("XDESK_TAURI_IPC_TOKEN") == "" {
-		return
-	}
-	w := &s.preferenceWrites
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.pending == nil {
-		w.pending = maps.Clone(patch)
-	} else {
-		maps.Copy(w.pending, patch)
-	}
-	if w.done == nil {
-		w.done = make(chan struct{})
-		go s.writeNativePreferences()
-	}
+	s.preferenceWrites.Save(s.cfg.DeviceID, patch, s.nativePreferenceFailure)
 }
 
-func (s *Session) writeNativePreferences() {
-	w := &s.preferenceWrites
-	for {
-		w.mu.Lock()
-		patch := w.pending
-		if patch == nil {
-			close(w.done)
-			w.done = nil
-			w.mu.Unlock()
-			return
-		}
-		w.pending = nil
-		w.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		response, err := desktopRequest(ctx, "/viewer-preferences", map[string]any{
-			"id": s.cfg.DeviceID, "scope": os.Getenv("XDESK_VIEWER_ACCOUNT_SCOPE"), "stream": patch,
-		})
-		if err == nil {
-			_ = response.Body.Close()
-		}
-		cancel()
-		if err != nil || response.StatusCode != 200 {
-			s.lifecycleMu.Lock()
-			sessionCtx := s.ctx
-			s.lifecycleMu.Unlock()
-			if sessionCtx != nil && sessionCtx.Err() == nil {
-				s.notifyTransientStatus(Localized("本次设置已应用，未保存到设备", "Settings applied for this session only"), 3*time.Second)
-			}
-		}
-	}
-}
-
-func (w *nativePreferenceWrites) drain() {
-	w.mu.Lock()
-	done := w.done
-	w.mu.Unlock()
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(600 * time.Millisecond):
-		}
+func (s *Session) nativePreferenceFailure() {
+	s.lifecycleMu.Lock()
+	sessionCtx := s.ctx
+	s.lifecycleMu.Unlock()
+	if sessionCtx != nil && sessionCtx.Err() == nil {
+		s.notifyTransientStatus(Localized("本次设置已应用，未保存到设备", "Settings applied for this session only"), 3*time.Second)
 	}
 }
 
@@ -185,7 +125,7 @@ func (s *Session) videoPreferences(q string, fps int, codec, mode string) map[st
 		"fps_cap":          fps,
 		"bitrate_kbps":     bitrate,
 		"video_limit_kbps": limit,
-		"audio_enabled":    s.audio.on(),
+		"audio_enabled":    s.audio.On(),
 		"abr_enabled":      s.cfg.ABREnabled,
 		"remote_cursor":    s.remoteCursor.Load() || s.ViewOnly(),
 	}
@@ -280,8 +220,7 @@ func (s *Session) statsLoop() {
 				continue
 			}
 			owner := s.VideoOwner()
-			s.audio.bytes.Swap(0)
-			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
+			s.audio.ResetCounters()
 			if !s.gotFirstFrame.Load() || owner.source != s {
 				feedback = av1Feedback{}
 				s.frameCounter.Swap(0)
@@ -411,7 +350,7 @@ func (s *Session) statsLoop() {
 				}
 				if audioFailed {
 					statsLine += Localized(" · 远端音频不可用", " · Remote audio unavailable")
-				} else if !s.audio.on() {
+				} else if !s.audio.On() {
 					statsLine += Localized(" · 静音", " · Muted")
 				}
 				statsLine += fmt.Sprintf(" · %.1f MiB", float64(s.mediaBytes.Load())/(1<<20))
@@ -419,4 +358,27 @@ func (s *Session) statsLoop() {
 			}
 		}
 	}
+}
+
+func (s *Session) resetRouteMetrics() {
+	s.modeMu.Lock()
+	s.transportMode = "p2p"
+	s.remoteIP = ""
+	s.activeCodec = ""
+	s.hdr10Active.Store(false)
+	s.codecRejected.Store(false)
+	s.hostAudioFailed, s.pipeline = false, ""
+	s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps = 0, 0, -1
+	s.hostStage = hostStageMetrics{}
+	s.hostFPS, s.directICE = 0, false
+	s.hostRate = av1HostRate{}
+	s.lastPongAt = time.Time{}
+	s.lastFPS, s.lastBitrateKbps = -1, -1
+	s.fpsHistory, s.rttHistory = nil, nil
+	s.lastModeLabel, s.lastModeID = "", ""
+	s.lastRTTMs = -1
+	s.pingAt = time.Time{}
+	s.gapBudget = recovery.GapBudget{}
+	s.wsRelaySince = time.Time{}
+	s.modeMu.Unlock()
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
@@ -15,10 +16,10 @@ import (
 const relayPrefix = "hl_pf_"
 
 type relayChannel struct {
-	conn *websocket.Conn
+	conn *relaywire.Conn
 }
 
-func DialRelay(ctx context.Context, server, token, id, role string) (FrameChannel, error) {
+func DialRelay(ctx context.Context, server, token, id, role, key string) (FrameChannel, error) {
 	if len(id) <= len(relayPrefix) || id[:len(relayPrefix)] != relayPrefix {
 		return nil, ErrProtocol
 	}
@@ -28,31 +29,19 @@ func DialRelay(ctx context.Context, server, token, id, role string) (FrameChanne
 	if err != nil {
 		return nil, err
 	}
-	conn.SetReadLimit(6 + framePayload)
-	_ = conn.SetReadDeadline(time.Now().Add(65 * time.Second))
-	conn.SetPingHandler(func(payload string) error {
-		_ = conn.SetReadDeadline(time.Now().Add(65 * time.Second))
-		return conn.WriteControl(websocket.PongMessage, []byte(payload), time.Now().Add(5*time.Second))
-	})
-	return &relayChannel{conn}, nil
+	secure, err := relaywire.Connect(ctx, conn, "forward/"+id, role == "host", key)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	conn.SetReadLimit(6 + framePayload + relaywire.Overhead)
+	return &relayChannel{secure}, nil
 }
 
 func (r *relayChannel) Close() error { return r.conn.Close() }
 func (r *relayChannel) Send(data []byte) error {
 	_ = r.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	// Mux.send holds sendMu until Close commits this entire message. Stream
-	// the relay prefix and payload directly into the WebSocket write buffer.
-	w, err := r.conn.NextWriter(websocket.BinaryMessage)
-	if err != nil {
-		return err
-	}
-	if _, err = w.Write([]byte{3}); err == nil {
-		_, err = w.Write(data)
-	}
-	if closeErr := w.Close(); err == nil {
-		err = closeErr
-	}
-	return err
+	return r.conn.WriteMessage(websocket.BinaryMessage, append([]byte{3}, data...))
 }
 func (r *relayChannel) Receive() ([]byte, error) {
 	kind, data, err := r.conn.ReadMessage()

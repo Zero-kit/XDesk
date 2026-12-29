@@ -1,7 +1,8 @@
 package com.xdesk.mobile.ui
 
-import com.xdesk.mobile.data.apiJson
-import kotlinx.serialization.Serializable
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,13 +16,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,15 +39,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.R
+import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.UpdateChannel
+import com.xdesk.mobile.data.apiJson
+import com.xdesk.mobile.data.apkSha256
 import com.xdesk.mobile.data.cachedUpdateVersions
 import com.xdesk.mobile.messageLocale
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.ui.components.XDeskBrandMark
 import com.xdesk.mobile.ui.theme.XDeskColors
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 
 @Composable
-internal fun AboutContent() {
+internal fun AboutContent(health: HealthInfo?) {
     val colors = XDeskColors
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -68,6 +77,27 @@ internal fun AboutContent() {
             label = "v${BuildConfig.VERSION_NAME}",
             secondary = if (previewBuild) msgText(R.string.preview_channel) else null,
         )
+    }
+    val apkDigest by produceState<String?>(null, context) {
+        value = withContext(Dispatchers.IO) {
+            File(context.applicationInfo.sourceDir).apkSha256()
+        }
+    }
+    val details = buildString {
+        appendLine("XDesk ${BuildConfig.VERSION_NAME} · APK #${BuildConfig.VERSION_CODE}")
+        appendLine("SHA-256 ${apkDigest ?: "—"}")
+        appendLine("SQLite ${health?.schemaVersion ?: "—"} · RTT ${health?.rttMs ?: "—"} ms")
+        append("Server SHA-256 ${health?.buildSha256 ?: "—"}")
+    }
+    Text(details, color = colors.muted, fontSize = 11.sp)
+    AboutRow(onClick = {
+        val copied = runCatching {
+            val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+            clipboard.setPrimaryClip(ClipData.newPlainText("XDesk", details))
+        }.isSuccess
+        Toast.makeText(context, msgText(if (copied) R.string.diagnostics_copied else R.string.diagnostics_failed), Toast.LENGTH_SHORT).show()
+    }) {
+        Text(msgText(R.string.copy_diagnostics), color = colors.text, fontSize = 13.sp)
     }
     HorizontalDivider(color = colors.border)
     AboutRow(onClick = { uriHandler.openUri(sourceUrl) }) {

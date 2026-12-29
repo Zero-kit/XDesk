@@ -255,6 +255,12 @@ const ACTION_META: Record<
     tone: "danger",
     icon: <Power className="w-3.5 h-3.5" />,
   },
+  "device.account_pair": {
+    get label() { return tr("accountAccessAudit"); },
+    category: "device",
+    tone: "neutral",
+    icon: <KeyRound className="size-3.5" />,
+  },
   "device.delete": {
     get label() { return tr("removeDevice"); },
     category: "device",

@@ -2,13 +2,12 @@ package viewer
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/viewer/clipboard"
 )
 
 func TestNativePrivacyRequiresMatchingHostConfirmation(t *testing.T) {
@@ -162,7 +161,7 @@ func TestNativeClipboardMenuTracksCapabilitiesAndAccess(t *testing.T) {
 	if len(s.nativeClipboardLabels()) != 2 {
 		t.Fatal("image sync exposed without local support")
 	}
-	s.changeNativeClipboardMode(int(clipRich))
+	s.changeNativeClipboardMode(int(clipboard.Rich))
 	if s.clipboardPreference() != "off" {
 		t.Fatal("invalid menu choice enabled clipboard")
 	}
@@ -170,13 +169,13 @@ func TestNativeClipboardMenuTracksCapabilitiesAndAccess(t *testing.T) {
 	if len(s.nativeClipboardLabels()) != 3 {
 		t.Fatal("missing image sync")
 	}
-	s.changeNativeClipboardMode(int(clipRich))
+	s.changeNativeClipboardMode(int(clipboard.Rich))
 	s.changeNativeClipboardMode(-1)
 	if s.clipboardPreference() != "text_image" {
 		t.Fatal("cancelling the menu lost the rich clipboard choice")
 	}
 	s.SetViewOnly(true)
-	s.changeNativeClipboardMode(int(clipText))
+	s.changeNativeClipboardMode(int(clipboard.Text))
 	s.SetViewOnly(false)
 	if s.clipboardPreference() != "text_image" {
 		t.Fatal("stale menu action changed the view-only session's preference")
@@ -196,7 +195,7 @@ func TestNativeClipboardPolicyTracksActiveRoute(t *testing.T) {
 	if relay.clipboardPreference() != "off" || child.clipboardPreference() != "text_only" {
 		t.Fatal("standby relay retained clipboard")
 	}
-	relay.changeNativeClipboardMode(int(clipOff))
+	relay.changeNativeClipboardMode(int(clipboard.Off))
 	relay.copyNativePreferences(child)
 	relay.handover.active.Store(nil)
 	if relay.clipboardPreference() != "off" {
@@ -205,47 +204,5 @@ func TestNativeClipboardPolicyTracksActiveRoute(t *testing.T) {
 	relay.SetClipboardMode("unknown")
 	if relay.clipboardPreference() != "off" {
 		t.Fatal("unknown mode enabled clipboard")
-	}
-}
-
-func TestNativePreferenceWritesAreOrderedAndCoalesced(t *testing.T) {
-	first := make(chan struct{})
-	release := make(chan struct{})
-	var unblock sync.Once
-	var mu sync.Mutex
-	var writes []map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ Stream map[string]any }
-		if r.URL.Path != "/viewer-preferences" || r.Header.Get("X-XDesk-IPC-Token") != "fixture" || json.NewDecoder(r.Body).Decode(&body) != nil {
-			t.Error("bad preferences request")
-		}
-		mu.Lock()
-		writes = append(writes, body.Stream)
-		n := len(writes)
-		mu.Unlock()
-		if n == 1 {
-			close(first)
-			<-release
-		}
-	}))
-	defer server.Close()
-	defer unblock.Do(func() { close(release) })
-	t.Setenv("XDESK_TAURI_IPC", server.URL)
-	t.Setenv("XDESK_TAURI_IPC_TOKEN", "fixture")
-	s := NewSession(Config{DeviceID: "device"}, Callbacks{})
-	s.saveNativePreferences(map[string]any{"quality": "original"})
-	select {
-	case <-first:
-	case <-time.After(2 * time.Second):
-		t.Fatal("no preference write")
-	}
-	s.saveNativePreferences(map[string]any{"quality": "balanced", "fpsCap": 120})
-	s.saveNativePreferences(map[string]any{"quality": "eco"})
-	unblock.Do(func() { close(release) })
-	s.preferenceWrites.drain()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(writes) != 2 || writes[0]["quality"] != "original" || writes[1]["quality"] != "eco" || writes[1]["fpsCap"] != float64(120) {
-		t.Fatalf("writes: %#v", writes)
 	}
 }

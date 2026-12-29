@@ -2,38 +2,24 @@ package viewer
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
 	"testing"
-	"time"
 )
 
+// The desktop package verifies failed IPC writes reach this callback. Keep
+// session cancellation independent of loopback scheduling and IPC timeouts.
 func TestNativePreferenceFailureAfterCancellationDoesNotNotify(t *testing.T) {
-	requested, respond := make(chan struct{}), make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(requested)
-		<-respond
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-	defer close(respond)
-	t.Setenv("XDESK_TAURI_IPC", server.URL)
-	t.Setenv("XDESK_TAURI_IPC_TOKEN", "fixture")
-	var notices atomic.Int32
-	s := NewSession(Config{}, Callbacks{OnNotice: func(string) { notices.Add(1) }})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	notices := 0
+	s := NewSession(Config{}, Callbacks{OnNotice: func(string) { notices++ }})
 	s.ctx = ctx
-	s.saveNativePreferences(map[string]any{"fps": 60})
-	select {
-	case <-requested:
-	case <-time.After(time.Second):
-		t.Fatal("preference request did not reach the desktop")
+	s.nativePreferenceFailure()
+	if notices != 1 {
+		t.Fatalf("active session received %d notifications", notices)
 	}
 	cancel()
-	s.preferenceWrites.drain()
-	if notices.Load() != 0 {
+	s.nativePreferenceFailure()
+	if notices != 1 {
 		t.Fatal("failed preference save notified a canceled session")
 	}
 }

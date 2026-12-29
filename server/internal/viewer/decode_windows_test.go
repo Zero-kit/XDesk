@@ -4,7 +4,26 @@ import (
 	"os"
 	"testing"
 	"unsafe"
+
+	"xdesk/server/internal/wincom"
 )
+
+func initWinTestRenderer(t *testing.T, r *winRenderer) {
+	t.Helper()
+	if err := wincom.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { wincom.Uninitialize.Call() })
+	hr, _, _ := procMFStartup.Call(0x00020070, 0)
+	if err := wincom.CheckHR("MFStartup", hr); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { procMFShutdown.Call() })
+	t.Cleanup(r.releaseAll)
+	if err := r.initD3D11(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Feed a real system-memory IMFSample directly to D3D11, independent of
 // which decoder or GPU a remote stream would negotiate.
@@ -14,45 +33,34 @@ func TestWinSystemMemoryNV12Presentation(t *testing.T) {
 	}
 	const w, h = 320, 180
 	r := &winRenderer{hwnd: newWinPopupTestWindow(t), wantW: w, wantH: h, codedW: w, codedH: h}
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if err := checkHR("CoInitializeEx", hr); err != nil {
+	initWinTestRenderer(t, r)
+	procMFCreateSample := mfplatDLL.NewProc("MFCreateSample")
+	procMFCreateMemoryBuffer := mfplatDLL.NewProc("MFCreateMemoryBuffer")
+	var sample, buf *wincom.Object
+	hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample)))
+	if err := wincom.CheckHR("MFCreateSample", hr); err != nil {
 		t.Fatal(err)
 	}
-	defer procCoUninitialize.Call()
-	hr, _, _ = procMFStartup.Call(0x00020070, 0)
-	if err := checkHR("MFStartup", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer procMFShutdown.Call()
-	defer r.releaseAll()
-	if err := r.initD3D11(); err != nil {
-		t.Fatal(err)
-	}
-	var sample, buf *comObj
-	hr, _, _ = procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample)))
-	if err := checkHR("MFCreateSample", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer sample.release()
+	defer sample.Release()
 	const size = w * h * 3 / 2
 	hr, _, _ = procMFCreateMemoryBuffer.Call(size, uintptr(unsafe.Pointer(&buf)))
-	if err := checkHR("MFCreateMemoryBuffer", hr); err != nil {
+	if err := wincom.CheckHR("MFCreateMemoryBuffer", hr); err != nil {
 		t.Fatal(err)
 	}
-	defer buf.release()
+	defer buf.Release()
 	var ptr *byte
-	if err := buf.invoke("Lock", 3, unsafe.Pointer(&ptr), 0, 0); err != nil {
+	if err := buf.Invoke("Lock", 3, unsafe.Pointer(&ptr), 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	pixels := unsafe.Slice(ptr, size)
 	for i := range pixels {
 		pixels[i] = 128
 	}
-	buf.call(4)
-	if err := buf.invoke("SetCurrentLength", 6, uint32(size)); err != nil {
+	buf.Call(4)
+	if err := buf.Invoke("SetCurrentLength", 6, uint32(size)); err != nil {
 		t.Fatal(err)
 	}
-	if err := sample.invoke("AddBuffer", 42, buf); err != nil {
+	if err := sample.Invoke("AddBuffer", 42, buf); err != nil {
 		t.Fatal(err)
 	}
 	for range 16 {

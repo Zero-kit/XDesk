@@ -2,11 +2,13 @@
 
 package hostagent
 
+import hostinput "xdesk/server/internal/hostagent/input"
+
 type cursorSampler struct{}
 
 func (*cursorSampler) close() {}
-func (*cursorSampler) read(uint32, string) (cursorObservation, bool) {
-	return cursorObservation{}, false
+func (*cursorSampler) read(uint32, string) (hostinput.Observation, bool) {
+	return hostinput.Observation{}, false
 }
 
 func injectMouseOnDisplay(uint32, float64, float64) {}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	hostinput "xdesk/server/internal/hostagent/input"
 )
 
 func TestClipboardCommandLimit(t *testing.T) {
@@ -44,9 +46,9 @@ func TestLinuxTypeTextTimeout(t *testing.T) {
 	if got := linuxTypeTextTimeout("a"); got != 2*time.Second {
 		t.Fatalf("single rune timeout = %s", got)
 	}
-	ascii := linuxTypeTextTimeout(strings.Repeat("a", maxInjectTextRunes))
-	unicode := linuxTypeTextTimeout(strings.Repeat("字", maxInjectTextRunes))
-	if ascii != unicode || ascii <= time.Duration(maxInjectTextRunes)*12*time.Millisecond || ascii > 120*time.Second {
+	ascii := linuxTypeTextTimeout(strings.Repeat("a", hostinput.MaxTextRunes))
+	unicode := linuxTypeTextTimeout(strings.Repeat("字", hostinput.MaxTextRunes))
+	if ascii != unicode || ascii <= time.Duration(hostinput.MaxTextRunes)*12*time.Millisecond || ascii > 120*time.Second {
 		t.Fatalf("maximum length: ASCII timeout = %s, Unicode timeout = %s", ascii, unicode)
 	}
 }

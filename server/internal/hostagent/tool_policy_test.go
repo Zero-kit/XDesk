@@ -4,9 +4,33 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
+	"strconv"
 	"testing"
 	"time"
 )
+
+func TestAdvertisedToolPermissions(t *testing.T) {
+	a := new(Agent)
+	a.cfg.ServerURL, a.cfg.DeviceID = "https://desk.test", "desk&terminal=true"
+	for _, disabled := range []bool{true, false} {
+		a.cfg.DisableFiles = disabled
+		a.cfg.AllowTerminal = !disabled
+		endpoint, err := url.Parse(a.signalingURL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := endpoint.Query()
+		if query.Get("account_access") != "1" || query.Get("device_id") != a.cfg.DeviceID {
+			t.Fatal("lost host identity")
+		}
+		for _, tool := range []string{"files", "terminal"} {
+			if len(query[tool]) != 1 || query.Get(tool) != strconv.FormatBool(a.toolDenied(tool) == "") {
+				t.Fatalf("hint differs from host policy for %s", tool)
+			}
+		}
+	}
+}
 
 func TestToolPermissions(t *testing.T) {
 	a := new(Agent)

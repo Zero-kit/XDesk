@@ -9,6 +9,8 @@ import (
 	"image/jpeg"
 	"syscall"
 	"unsafe"
+
+	"xdesk/server/internal/hostagent/winservice"
 )
 
 var (
@@ -49,7 +51,7 @@ func CapturePreviewJPEG(maxWidth int) ([]byte, error) {
 	var raw []byte
 	var w, h int
 	var err error
-	runOnInputDesktop(func(desktopErr error) {
+	winservice.RunOnInputDesktop(func(desktopErr error) {
 		if desktopErr != nil {
 			err = desktopErr
 			return

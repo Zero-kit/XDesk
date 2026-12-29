@@ -153,7 +153,7 @@ internal class UpdatePolicySession(
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 return@runCatching
             }
-            val versionOrder = compareSemver(BuildConfig.VERSION_NAME, task.version)
+            val versionOrder = requireNotNull(compareSemver(BuildConfig.VERSION_NAME, task.version))
             if (versionOrder >= 0 && BuildConfig.VERSION_CODE >= task.buildCode && task.status == "pending") {
                 api.reportRemoteUpdateTask(session, task, "satisfied").getOrThrow()
                 return@runCatching

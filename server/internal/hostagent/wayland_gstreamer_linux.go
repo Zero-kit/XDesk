@@ -14,6 +14,10 @@ import (
 
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/unix"
+
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/capturepipe"
+	"xdesk/server/internal/stream"
 )
 
 //go:embed wayland_gstreamer.py
@@ -38,7 +42,7 @@ func (w *liveWaylandVideo) WriteSample(sample media.Sample) error {
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
-	key := decoderReady(sample.Data, false)
+	key := stream.DecoderAccessUnitReady(sample.Data, false)
 	fps := int(w.fps.Load())
 	if fps < 0 {
 		if !key || !w.fps.CompareAndSwap(int32(fps), int32(-fps)) {
@@ -84,7 +88,7 @@ func sendGStreamerCommand(conn *net.UnixConn, command uint32) error {
 // Go drives only sparse property changes and keyframe requests. Raw frames
 // stay in the same native pipewiresrc -> x264enc graph for its lifetime.
 func (w *liveWaylandVideo) control(conn *net.UnixConn) (used bool, err error) {
-	readyBy := time.Now().Add(captureFirstFrameTimeout)
+	readyBy := time.Now().Add(capture.FirstFrameTimeout)
 	if deadline, ok := w.ctx.Deadline(); ok && deadline.Before(readyBy) {
 		readyBy = deadline
 	}
@@ -105,8 +109,8 @@ func (w *liveWaylandVideo) control(conn *net.UnixConn) (used bool, err error) {
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return false, err
 	}
-	ctrl := controls(w.ctx)
-	rates, keys := ctrl.bitrate, ctrl.refresh
+	ctrl := capture.OptionsFrom(w.ctx)
+	rates, keys := ctrl.Bitrate, ctrl.Refresh
 	var deadline <-chan time.Time
 	var requested int64
 	for {
@@ -118,14 +122,14 @@ func (w *liveWaylandVideo) control(conn *net.UnixConn) (used bool, err error) {
 			now := time.Since(w.started).Nanoseconds()
 			// A keyframe may arrive before the command acknowledgement;
 			// arm the output gate before reopening the producer.
-			if next > backgroundFPS {
+			if next > capture.BackgroundFPS {
 				w.fps.Store(-int32(next))
 			}
 			if err := sendGStreamerCommand(conn, gstFPSCommand|uint32(next)); err != nil {
 				return true, err
 			}
-			if next == backgroundFPS {
-				w.fps.Store(backgroundFPS)
+			if next == capture.BackgroundFPS {
+				w.fps.Store(capture.BackgroundFPS)
 				deadline = nil
 			} else {
 				requested = now
@@ -148,12 +152,12 @@ func (w *liveWaylandVideo) control(conn *net.UnixConn) (used bool, err error) {
 				keys = nil
 				continue
 			}
-			if w.fps.Load() <= backgroundFPS {
+			if w.fps.Load() <= capture.BackgroundFPS {
 				continue
 			}
 			now := time.Since(w.started).Nanoseconds()
 			last := w.lastKey.Load()
-			if last > 0 && now-last < ffmpegKeyframeGrace.Nanoseconds() || deadline != nil && last < requested {
+			if last > 0 && now-last < capture.FFmpegKeyframeGrace.Nanoseconds() || deadline != nil && last < requested {
 				continue
 			}
 			if err := sendGStreamerCommand(conn, 0); err != nil {
@@ -202,7 +206,7 @@ func runLiveWaylandGStreamer(ctx context.Context, args []string, fd *os.File, po
 		cancel()
 	}()
 	command := append([]string{"-I", "-c", waylandGStreamerScript, strconv.Itoa(fps)}, args...)
-	err = streamVideoProcess(child, "python3", command, readMultipartPacket, w, fps, fd, remote)
+	err = capture.StreamVideoProcess(child, "python3", command, capturepipe.ReadMultipart, w, fps, fd, remote)
 	cancel()
 	conn.Close()
 	<-done

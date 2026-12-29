@@ -3,6 +3,7 @@ package com.xdesk.mobile.data
 import androidx.core.content.edit
 import android.content.Context
 import android.content.SharedPreferences
+import com.xdesk.core.mobilecore.Mobilecore
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.XDeskApplication
 import kotlinx.serialization.json.JsonNull
@@ -10,15 +11,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.UUID
 
-internal fun readInsecureTlsServer(sp: SharedPreferences): String {
-    val serverUrl = normalizeServerUrl(sp.getString("server_url", "").orEmpty().ifBlank { BuildConfig.DEFAULT_SERVER_URL }).orEmpty()
-    val insecureUrl = normalizeServerUrl(sp.getString("insecure_tls_url", "").orEmpty()).orEmpty()
-    if (!serverUrl.startsWith("https://") || insecureUrl != serverUrl) return ""
-    return serverUrl
+private fun readServerPin(sp: SharedPreferences): ServerPin? {
+    val url = sp.getString("server_url", "").orEmpty()
+    if (url.isEmpty() || sp.getString("tls_pin_url", null) != url) return null
+    val digest = sp.getString("tls_pin_sha256", "").orEmpty()
+    return runCatching { ServerPin(url, digest) }.getOrNull()
 }
 
-internal fun readInsecureTlsServer(context: Context): String =
-    readInsecureTlsServer(context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE))
+internal fun readServerPin(context: Context): ServerPin? =
+    readServerPin(context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE))
 
 internal fun readCleartextServer(context: Context): String {
     val saved = context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE).getString("server_url", "").orEmpty()
@@ -99,18 +100,44 @@ class PrefsStore(context: Context) {
         return saved.ifBlank { BuildConfig.DEFAULT_SERVER_URL }
     }
 
-    fun getInsecureTlsServer(): String = readInsecureTlsServer(sp)
+    fun getServerPin(): ServerPin? = readServerPin(sp)
 
-    fun setServerUrl(url: String, insecureTls: Boolean = false) = synchronized(SessionTokenStore) {
-        val next = normalizeServerUrl(url) ?: url.trim().trimEnd('/')
-        val insecureUrl = next.takeIf { insecureTls && it.startsWith("https://") }.orEmpty()
-        if (next == sp.getString("server_url", "") &&
-            insecureUrl == sp.getString("insecure_tls_url", "").orEmpty()
-        ) return@synchronized
+    // Native sessions and screen sharing live in this application process.
+    // Install one origin policy at startup and replace it on a verified save.
+    fun restoreServerTrust() = synchronized(SessionTokenStore) {
+        val pin = getServerPin()
+        val legacy = !sp.getString("insecure_tls_url", null).isNullOrEmpty()
+        val invalid = pin == null && (sp.contains("tls_pin_sha256") || sp.contains("tls_pin_url"))
+        if (legacy || invalid) {
+            // Never send credentials saved under the old unchecked exception.
+            clearSession()
+            sp.edit {
+                remove("insecure_tls_url")
+                if (invalid) {
+                    remove("tls_pin_url")
+                    remove("tls_pin_sha256")
+                }
+            }
+        }
+        try {
+            Mobilecore.setPinnedServerTLS(pin?.url.orEmpty(), pin?.sha256.orEmpty())
+        } catch (_: Exception) {
+            clearSession()
+        }
+    }
+
+    fun setServerUrl(url: String, pin: ServerPin?) = synchronized(SessionTokenStore) {
+        val next = requireNotNull(normalizeServerUrl(url))
+        require(pin == null || pin.url == next)
+        // A native rejection must not commit the draft or enable login.
+        Mobilecore.setPinnedServerTLS(next, pin?.sha256.orEmpty())
+        if (next == sp.getString("server_url", "") && pin == getServerPin()) return@synchronized
         SessionTokenStore.temporaryToken = null
         sp.edit {
             putString("server_url", next)
-            putString("insecure_tls_url", insecureUrl)
+            putString("tls_pin_url", pin?.url)
+            putString("tls_pin_sha256", pin?.sha256)
+            remove("insecure_tls_url")
             remove("token")
             remove("sealed_token")
             remove("username")

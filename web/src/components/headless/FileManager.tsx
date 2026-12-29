@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Download, FileText, FolderOpen, HardDrive, House, Monitor } from "lucide-react";
 import { tr } from "../../i18n";
 import type { useRemoteFileBrowser } from "../../hooks/useRemoteFileBrowser";
-import { canChooseFolder, chooseFolder, browseFolder, joinLocalPath, type LocalFolder, type LocalItem } from "../../lib/localFiles";
+import { ArchiveError, canChooseFolder, chooseFolder, browseFolder, joinLocalPath, type LocalFolder, type LocalItem } from "../../lib/localFiles";
 import { isTauriRuntime } from "../../lib/platform";
 import type { FileEntry } from "../../lib/fileProtocol";
 import { Button } from "../ui";
@@ -39,7 +39,9 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   const activeFolder = useRef(local);
   activeFolder.current = local;
   const [items, setItems] = useState<LocalItem[]>([]);
-  const [packing, setPacking] = useState(false);
+  const [packing, setPacking] = useState<string>();
+  const archive = useRef<AbortController>();
+  useEffect(() => () => archive.current?.abort(), [connected, fs.fsPath, error]);
   const [busy, setBusy] = useState(isTauriRuntime);
   const initial = useRef<Promise<LocalFolder>>();
   useEffect(() => {
@@ -111,7 +113,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
     }
   };
 
-  const locked = busy || packing;
+  const locked = busy || !!packing;
   const jump = (target: string) => {
     if (!locked) void selectFolder(() => browseFolder(target));
   };
@@ -128,28 +130,42 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   };
 
   const upload = async (item: LocalItem) => {
-    if (!canUpload || busy || local?.drives) return;
+    if (!canUpload || busy || local?.drives || archive.current) return;
+    if (item.is_dir && local) {
+      const controller = new AbortController();
+      archive.current = controller;
+      setPacking(tr("scanningFolder"));
+      try {
+        const { folderArchive } = await import("../../lib/folderArchive");
+        const source = await folderArchive(await local.child(item.name), item.name, controller.signal,
+          (percent, bytes) => setPacking(tr("packingFolder", percent, Math.ceil(bytes / 1048576))));
+        if (controller.signal.aborted) source.release?.();
+        else fs.queue.add([{ ...source, dir: remoteDir }]);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          notify(tr(error instanceof ArchiveError ? error.key :
+            error instanceof DOMException && error.name === "QuotaExceededError" ? "archiveStorage" : "archiveFailed"));
+        }
+      } finally {
+        archive.current = undefined;
+        setPacking(undefined);
+      }
+      return;
+    }
     let release: (() => void) | undefined;
     try {
-      if (item.is_dir) setPacking(true);
-      const lease = !item.is_dir ? await local?.pin?.() : undefined;
+      const lease = await local?.pin?.();
       release = lease?.release;
       const source = lease?.folder ?? local;
-      const file =
-        item.is_dir && local
-          ? await (await import("../../lib/folderArchive")).folderArchive(await local.child(item.name), item.name)
-          : source
-            ? await source.file(item)
-            : item.file;
+      const file = source ? await source.file(item) : item.file;
       if (file) {
         fs.queue.add([{ file, dir: remoteDir, release }]);
         release = undefined;
       }
     } catch {
-      notify(tr(item.is_dir ? "archiveFailed" : "localFolderFailed"));
+      notify(tr("localFolderFailed"));
     } finally {
       release?.();
-      if (item.is_dir) setPacking(false);
     }
   };
 
@@ -243,9 +259,10 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
             {tr("localPane")}
           </span>
           {packing && (
-            <span role="status" className={`text-[11px] font-normal ${muted}`}>
-              {tr("packingFolder")}
-            </span>
+            <div className="inline-flex items-center gap-1">
+              <span role="status" className={`text-[11px] font-normal ${muted}`}>{packing}</span>
+              <Button size="xs" variant="secondary" onClick={() => archive.current?.abort()}>{tr("cancel")}</Button>
+            </div>
           )}
           <input
             type="file"

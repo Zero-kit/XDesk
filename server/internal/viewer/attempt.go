@@ -5,13 +5,15 @@ import (
 	"encoding/hex"
 	"sync"
 	"sync/atomic"
+
+	"xdesk/server/internal/viewer/recovery"
 )
 
 // Callbacks capture the attempt that installed them. A timer or a dial from
 // an old signaling socket must never take ownership of its replacement.
 type attempt struct {
 	watch         videoWatch
-	recovery      recoveryStats
+	recovery      recovery.Stats
 	id, token     string
 	decided       atomic.Bool
 	decoderDrops  atomic.Int64  // Local queue loss, isolated from RTP corruption.

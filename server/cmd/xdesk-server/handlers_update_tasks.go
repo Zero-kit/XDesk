@@ -25,18 +25,25 @@ type releaseCatalog struct {
 }
 
 type catalogRelease struct {
-	Tag       string         `json:"tag_name"`
-	Draft     bool           `json:"draft"`
-	Preview   bool           `json:"prerelease"`
-	BuildCode int            `json:"android_version_code"`
-	Assets    []catalogAsset `json:"assets"`
+	Tag             string         `json:"tag_name"`
+	Notes           string         `json:"notes,omitempty"`
+	PublishedAt     string         `json:"published_at,omitempty"`
+	Important       bool           `json:"important,omitempty"`
+	ImportantReason string         `json:"important_reason,omitempty"`
+	Draft           bool           `json:"draft"`
+	Preview         bool           `json:"prerelease"`
+	BuildCode       int            `json:"android_version_code"`
+	Assets          []catalogAsset `json:"assets"`
 }
 
 type catalogAsset struct {
-	Name   string `json:"name"`
-	URL    string `json:"browser_download_url"`
-	State  string `json:"state"`
-	Digest string `json:"digest"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+	BuildID   string `json:"build_id,omitempty"`
+	URL       string `json:"browser_download_url"`
+	State     string `json:"state"`
+	Digest    string `json:"digest"`
 }
 
 const releaseDownloadBase = "https://github.com/Zero-kit/XDesk/releases/download/"
@@ -159,8 +166,37 @@ func loadReleaseCatalog(ctx context.Context, channel string) (releaseCatalog, er
 	if resp.StatusCode != http.StatusOK {
 		return catalog, errors.New("release catalog unavailable")
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&catalog)
-	return catalog, err
+	const maxSize = 4 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
+	if err != nil || len(data) > maxSize || json.Unmarshal(data, &catalog) != nil || catalog.Schema != 1 {
+		return releaseCatalog{}, errors.New("invalid release catalog")
+	}
+	return catalog, nil
+}
+
+// Browser checks share the same fixed upstream and cache as update tasks.
+// The browser's session credentials never leave the XDesk origin.
+func (s *Server) handleReleaseCatalog(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	channel := r.PathValue("channel")
+	if !store.ValidUpdateChannel(channel) {
+		writeErr(w, http.StatusBadRequest, "invalid_update_policy")
+		return
+	}
+	catalog, err := s.releases.get(r.Context(), channel, loadReleaseCatalog)
+	if err != nil || catalog.Schema != 1 {
+		writeErr(w, http.StatusBadGateway, "update_catalog_unavailable")
+		return
+	}
+	releases := make([]catalogRelease, 0, len(catalog.Releases))
+	for _, rel := range catalog.Releases {
+		if rel.Draft || !store.ValidUpdateTag(rel.Tag) ||
+			(channel == "stable" && (rel.Preview || semver.Prerelease(rel.Tag) != "")) {
+			continue
+		}
+		releases = append(releases, rel)
+	}
+	writeJSON(w, http.StatusOK, releaseCatalog{Schema: 1, Releases: releases})
 }
 
 func matchesDesktopAssetArch(name, arch, defaultArch string) bool {
@@ -194,7 +230,7 @@ func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer st
 	var release catalogRelease
 	duplicate := false
 	for _, candidate := range catalog.Releases {
-		if candidate.Draft || !semver.IsValid(candidate.Tag) ||
+		if candidate.Draft || !store.ValidUpdateTag(candidate.Tag) ||
 			(channel != "preview" && (candidate.Preview || semver.Prerelease(candidate.Tag) != "")) {
 			continue
 		}

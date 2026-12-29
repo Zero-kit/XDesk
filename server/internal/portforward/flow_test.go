@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/relaywire"
 )
 
 func TestSmallCreditReturnsAndPartialReads(t *testing.T) {
@@ -118,6 +121,7 @@ func TestConcurrentCreditWindowsMakeProgressBothWays(t *testing.T) {
 }
 
 func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
+	key := endpointkey.Generate()
 	payload := bytes.Repeat([]byte{0x37}, framePayload+5)
 	done := make(chan error, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +133,12 @@ func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
 		}
 		defer ws.Close()
 		_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-		kind, data, err := ws.ReadMessage()
+		secure, err := relaywire.Connect(r.Context(), ws, "forward/hl_pf_flow", true, key)
+		if err != nil {
+			done <- err
+			return
+		}
+		kind, data, err := secure.ReadMessage()
 		if err == nil && (kind != websocket.BinaryMessage || len(data) != 1+len(payload) ||
 			data[0] != 3 || !bytes.Equal(data[1:], payload)) {
 			err = ErrProtocol
@@ -141,7 +150,11 @@ func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	relay := &relayChannel{conn: ws}
+	secure, err := relaywire.Connect(t.Context(), ws, "forward/hl_pf_flow", false, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &relayChannel{conn: secure}
 	defer relay.Close()
 	if err := relay.Send(payload); err != nil {
 		t.Fatal(err)

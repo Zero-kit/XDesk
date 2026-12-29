@@ -8,7 +8,11 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/stream"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestWSVideoBackpressureAndRecovery(t *testing.T) {
@@ -32,7 +36,7 @@ func TestWSVideoBackpressureAndRecovery(t *testing.T) {
 			var sent atomic.Bool
 			push := func(data []byte) {
 				t.Helper()
-				if err := w.writeTracked(media.Sample{Data: data}, &sent); err != nil {
+				if err := w.WriteTracked(media.Sample{Data: data}, &sent); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -84,8 +88,8 @@ func TestWSRelayBackpressureAdjustsEncoderInPlace(t *testing.T) {
 	ps := &peerSession{
 		rootCtx: context.Background(), relayCtrlCh: make(chan []byte, 4),
 		targetFPS: 120, targetBitrateKbps: 12000,
-		abr: newHostABR(12000), keyframes: make(chan struct{}, 1), bitrateCh: make(chan int, 1),
-		applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
+		abr: adaptation.New(12000), keyframes: make(chan struct{}, 1), bitrateCh: make(chan int, 1),
+		applied: capture.State{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
 	}
 	a.handleControlPacket(ps, []byte(`{"type":"keyframe.req"}`))
 	if ps.abr.Current() != 12000 || len(ps.keyframes) != 1 {

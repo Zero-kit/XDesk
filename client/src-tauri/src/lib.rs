@@ -1,5 +1,7 @@
 #[macro_use]
 mod i18n;
+mod desktop_access;
+mod desktop_network;
 mod launcher;
 mod local_files;
 mod tool_window;
@@ -8,6 +10,7 @@ mod viewer_window;
 mod product;
 pub mod config;
 mod device_identity;
+mod pairing;
 pub mod host_manager;
 mod host_sessions;
 mod virtual_display;
@@ -19,11 +22,11 @@ pub mod system_ops;
 pub mod tray;
 pub mod updater;
 
-use config::{effective_server_url, load_host_config, edit_host_config, HostConfig};
+use config::{effective_server_url, load_host_config, HostConfig};
 use host_manager::{HostLaunchParams, HostProcessManager, WinServiceStatus};
 use macos_permissions::{
-    check_local_sign_status, check_permissions, open_privacy_settings, request_permission,
-    setup_local_sign, MacLocalSignStatus, MacPermissions,
+    virtual_gamepad_granted, check_permissions, open_privacy_settings, request_permission,
+    MacPermissions,
 };
 use system_ops::{
     collect_device_info, open_external_url_os, open_log_dir_os,
@@ -41,14 +44,19 @@ fn get_host_config() -> HostConfig {
 
 #[tauri::command]
 fn get_server_tls_state(
-    bridge: State<'_, server_tls::InsecureServerBridge>,
+    bridge: State<'_, server_tls::PinnedServerBridge>,
 ) -> server_tls::ServerTlsState {
     bridge.state_for(&load_host_config())
 }
 
 #[tauri::command]
-async fn test_insecure_server_health(url: String) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || server_tls::check_insecure_server_health(&url))
+fn saved_server_pin(url: String) -> Option<String> {
+    config::server_pin(&load_host_config(), &url)
+}
+
+#[tauri::command]
+async fn test_pinned_server_health(url: String, certificate_sha256: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || server_tls::check_pinned_server_health(&url, &certificate_sha256))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -61,39 +69,77 @@ async fn diagnose_https_certificate(url: String) -> Result<Option<String>, Strin
 }
 
 #[tauri::command]
-fn set_custom_server_url(
-    bridge: State<'_, server_tls::InsecureServerBridge>,
+async fn set_custom_server_url(
+    app: tauri::AppHandle,
     url: Option<String>,
-    insecure_tls: Option<bool>,
+    certificate_sha256: Option<String>,
 ) -> Result<server_tls::ServerTlsState, String> {
-    let clean_custom = url
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| config::normalize_server_url(&s));
-    let cfg = edit_host_config(|current| {
-        current.custom_server_url = clean_custom;
-        let effective = effective_server_url(current);
-        let allow = insecure_tls.unwrap_or(false) && effective.starts_with("https://");
-        current.insecure_tls_url = allow.then_some(effective);
-    })?;
-    Ok(bridge.state_for(&cfg))
+    tauri::async_runtime::spawn_blocking(move || {
+        let custom = url.as_deref().map(str::trim)
+            .filter(|s| !s.is_empty()).map(config::normalize_server_url);
+        let before = load_host_config();
+        let mut next = before.clone();
+        config::save_server(&mut next, custom, certificate_sha256)?;
+        desktop_access::approve_server(&app, &before, &next)?;
+        let cfg = config::try_edit_host_config(|current| {
+            if *current != before {
+                return Err("settings_changed".into());
+            }
+            *current = next;
+            Ok(())
+        })?;
+        if effective_server_url(&before) != effective_server_url(&cfg) {
+            app.state::<HostProcessManager>().stop();
+        }
+        Ok(app.state::<server_tls::PinnedServerBridge>().state_for(&cfg))
+    }).await.map_err(|e| e.to_string())?
 }
 
 // The login window and port forwarding manager own separate parts of this file.
 fn merge_host_settings(current: &mut HostConfig, mut incoming: HostConfig) {
-    std::mem::swap(&mut current.port_forward, &mut incoming.port_forward);
     incoming.port_forward_revision = current.port_forward_revision;
+    // The forwarding allowlist belongs to the previously approved host. A
+    // different login must opt in again, even if its draft copied old rules.
+    if current.account_access_scope.is_some()
+        && incoming.account_access_scope != current.account_access_scope
+    {
+        incoming.port_forward = Default::default();
+        incoming.port_forward_revision = current.port_forward_revision.wrapping_add(1);
+    } else {
+        std::mem::swap(&mut current.port_forward, &mut incoming.port_forward);
+    }
     incoming.custom_server_url = current.custom_server_url.take();
-    incoming.insecure_tls_url = current.insecure_tls_url.take();
+    incoming.insecure_tls_url = None;
+    incoming.server_tls_pins = std::mem::take(&mut current.server_tls_pins);
     *current = incoming;
 }
 
 #[tauri::command]
-async fn update_host_config(config: HostConfig) -> Result<(), String> {
+async fn update_host_config(app: tauri::AppHandle, config: HostConfig) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        config::save_with_startup(config.auto_start, || {
-            edit_host_config(|current| merge_host_settings(current, config)).map(|_| ())
-        })
+        let before = load_host_config();
+        let mut next = before.clone();
+        merge_host_settings(&mut next, config);
+        // Confirm the effective saved permissions, including forwarding rules
+        // that are managed separately from the WebView's settings draft.
+        desktop_access::approve_changes(&app, &before, &next)?;
+        let stop_previous = before.allow_remote_control
+            && (!next.allow_remote_control
+                || before.account_access_scope != next.account_access_scope);
+        config::save_with_startup(next.auto_start, || {
+            config::try_edit_host_config(|current| {
+                if *current != before {
+                    return Err("settings_changed".into());
+                }
+                *current = next;
+                Ok(())
+            }).map(|_| ())
+        })?;
+        // Do not depend on a follow-up network request to retire an old key.
+        if stop_previous {
+            app.state::<HostProcessManager>().stop();
+        }
+        Ok(())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -107,7 +153,7 @@ async fn sync_auto_start(retry: bool) -> Result<(), String> {
 fn host_settings_preserve_server_and_forwarding() {
     let mut current = HostConfig {
         custom_server_url: Some("https://example.test".into()),
-        insecure_tls_url: Some("https://example.test".into()),
+        server_tls_pins: [("example.test".into(), "A1".repeat(32))].into(),
         port_forward_revision: 42,
         ..HostConfig::default()
     };
@@ -118,6 +164,38 @@ fn host_settings_preserve_server_and_forwarding() {
     expected.auto_start = incoming.auto_start;
     merge_host_settings(&mut current, incoming);
     assert_eq!(current, expected);
+}
+
+#[test]
+fn switching_accounts_forgets_the_previous_forwarding_allowlist() {
+    let mut old = HostConfig {
+        account_access_scope: Some(r#"["https://desk.test","first"]"#.into()),
+        allow_remote_control: true,
+        port_forward_revision: 7,
+        ..Default::default()
+    };
+    old.port_forward.enabled = true;
+    old.port_forward.ports = "22".into();
+    let mut controller = old.clone();
+    let mut next = old.clone();
+    next.account_access_scope = None;
+    next.allow_remote_control = false;
+    merge_host_settings(&mut controller, next);
+    assert_eq!(controller.port_forward, Default::default());
+    let mut legacy = old.clone();
+    legacy.account_access_scope = None;
+    let mut next = old.clone();
+    next.port_forward = Default::default();
+    merge_host_settings(&mut legacy, next.clone());
+    assert_eq!(legacy, old);
+    merge_host_settings(&mut old, next);
+    assert!(old.port_forward.enabled);
+    assert_eq!(old.port_forward_revision, 7);
+    let mut next = old.clone();
+    next.account_access_scope = Some(r#"["https://desk.test","second"]"#.into());
+    merge_host_settings(&mut old, next);
+    assert_eq!(old.port_forward, Default::default());
+    assert_eq!(old.port_forward_revision, 8);
 }
 
 #[tauri::command]
@@ -137,7 +215,7 @@ async fn start_host_agent(
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<HostProcessManager>();
-        let mut cfg = load_host_config();
+        let cfg = load_host_config();
         if !cfg.allow_remote_control {
             manager.stop();
             return Ok(false);
@@ -147,32 +225,38 @@ async fn start_host_agent(
             .filter(|s| !s.is_empty())
             .map(|s| config::normalize_server_url(&s))
             .unwrap_or_else(|| effective_server_url(&cfg));
-        if cfg.custom_server_url.as_deref() != Some(server.as_str())
-            && server != config::baked_server_url()
-        {
-            cfg = edit_host_config(|current| current.custom_server_url = Some(server.clone()))?;
+        if server != effective_server_url(&cfg) || !token.starts_with("xdh1.") {
+            return Err("host_credential_required".into());
         }
-        let insecure_tls = config::effective_insecure_tls(&cfg, &server);
+        let scope = device_identity::approved_account_scope(&cfg, &server, &device_id, &token)?;
+        let server_pin = config::server_pin(&cfg, &server);
         let resource_dir = app.path().resource_dir().ok();
-        manager.start(HostLaunchParams {
-            language: crate::i18n::locale(),
-            launchers: cfg.launcher_args(),
-            server_url: server,
-            insecure_tls,
-            token,
-            device_id,
-            device_name,
-            allow_terminal: cfg.allow_terminal,
-            disable_files: cfg.disable_files,
-            lock_on_disconnect: cfg.lock_on_disconnect,
-            virtual_display: cfg.virtual_display,
-            virtual_display_res: cfg.virtual_display_res,
-            virtual_display_hz: cfg.virtual_display_hz,
-            privacy_screen: cfg.privacy_screen,
-            encoder: cfg.encoder,
-            resource_dir,
-        }, service_sync.as_deref())
-    }).await.map_err(|e| e.to_string())?
+        manager.start(
+            HostLaunchParams {
+                endpoint_key: pairing::host_key(&server, &device_id, scope)?,
+                account_access_scope: scope.to_owned(),
+                language: crate::i18n::locale(),
+                launchers: cfg.launcher_args(),
+                server_url: server,
+                server_pin,
+                token,
+                device_id,
+                device_name,
+                allow_terminal: cfg.allow_terminal,
+                disable_files: cfg.disable_files,
+                lock_on_disconnect: cfg.lock_on_disconnect,
+                virtual_display: cfg.virtual_display,
+                virtual_display_res: cfg.virtual_display_res,
+                virtual_display_hz: cfg.virtual_display_hz,
+                privacy_screen: cfg.privacy_screen,
+                encoder: cfg.encoder,
+                resource_dir,
+            },
+            service_sync.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -190,10 +274,12 @@ async fn get_windows_service_status() -> Result<WinServiceStatus, String> {
 #[tauri::command]
 async fn install_windows_service(
     app: tauri::AppHandle,
-    config: Option<HostConfig>,
     session: host_manager::ServiceSession,
 ) -> Result<WinServiceStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().install_windows_service(config, session))
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop_access::confirm_service(&app)?;
+        app.state::<HostProcessManager>().install_windows_service(session)
+    })
         .await.map_err(|e| e.to_string())?
 }
 
@@ -219,16 +305,9 @@ fn open_macos_privacy_settings(kind: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn get_macos_local_sign_status() -> Result<MacLocalSignStatus, String> {
-    tauri::async_runtime::spawn_blocking(check_local_sign_status)
+async fn get_macos_virtual_gamepad() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(virtual_gamepad_granted)
         .await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn setup_macos_local_sign() -> Result<MacLocalSignStatus, String> {
-    tauri::async_runtime::spawn_blocking(setup_local_sign)
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -359,10 +438,13 @@ pub fn run() {
         .manage(ViewerProcessMap::default())
         .manage(tool_window::ToolOpeners::default())
         .manage(port_forward::ForwardProcess::default())
-        .manage(server_tls::InsecureServerBridge::default())
+        .manage(server_tls::PinnedServerBridge::default())
         .setup(|app| {
-            #[cfg(windows)]
             app.handle().plugin(tauri_plugin_dialog::init())?;
+            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .on_web_resource_request(desktop_network::policy(app.handle().clone()))
+                .initialization_script("window.__XDESK_SCOPED_NETWORK__ = true;")
+                .build()?;
             tauri::async_runtime::spawn_blocking(|| {
                 if let Err(error) = config::sync_auto_start(false) {
                     eprintln!("XDesk startup registration: {error}");
@@ -412,6 +494,8 @@ pub fn run() {
             host_sessions::dismiss_host_session_badge, host_sessions::disable_host_session_badge,
             host_sessions::host_session_count,
             device_identity::local_device_identity,
+            pairing::endpoint_pairing,
+            pairing::controller_pairing,
             local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
             local_files::local_pin, local_files::local_unpin,
@@ -421,7 +505,7 @@ pub fn run() {
             sync_auto_start,
             set_custom_server_url,
             get_server_tls_state,
-            test_insecure_server_health,
+            desktop_network::test_server_health, test_pinned_server_health, saved_server_pin,
             diagnose_https_certificate,
             start_host_agent,
             host_agent_running,
@@ -433,8 +517,7 @@ pub fn run() {
             get_macos_permissions,
             request_macos_permission,
             open_macos_privacy_settings,
-            get_macos_local_sign_status,
-            setup_macos_local_sign,
+            get_macos_virtual_gamepad,
             restart_app,
             get_device_info,
             viewer_window::open_native_viewer,

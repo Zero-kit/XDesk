@@ -2,6 +2,7 @@ package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.R
 import com.xdesk.mobile.data.HealthInfo
+import com.xdesk.mobile.data.ServerPin
 import com.xdesk.mobile.data.verifiedHealth
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,14 +20,14 @@ class LoginServerTest {
     @Test fun statusWarningFollowsTheSavedAddressOnly() {
         assertNull(current.connectionWarning())
         assertNull(LoginServer("").connectionWarning())
-        assertNull(current.copy(insecureTlsUrl = "https://other.example").connectionWarning())
-        assertNull(current.edit(draft).allowDraftInsecureTls(true).connectionWarning())
+        assertNull(current.edit(draft).probe(true).connectionWarning())
         assertEquals(R.string.server_http_warning, LoginServer("http://desk.example").connectionWarning())
-        assertEquals(R.string.server_insecure_https_warning, current.copy(insecureTlsUrl = current.url).connectionWarning())
+        assertNull(current.copy(pin = ServerPin(current.url, "ab".repeat(32))).connectionWarning())
     }
 
     @Test fun requiresExactHealthFieldsIncludingBothBooleans() {
         assertEquals(changed, verifiedHealth("ok", "2", false, false, 18))
+        assertEquals(changed, verifiedHealth("ok", "2", null, false, 18))
         assertEquals(current.health, verifiedHealth("ok", "1", true, true, 9))
         for (invalid in listOf(null, "", "   ", 1, true)) {
             assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", invalid, true, false, 0) }
@@ -35,7 +36,7 @@ class LoginServerTest {
             assertThrows(IllegalArgumentException::class.java) { verifiedHealth(invalid, "1", true, true, 0) }
         }
         for (invalid in listOf(null, 0, "true", "false")) {
-            assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", "1", invalid, true, 0) }
+            if (invalid != null) assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", "1", invalid, true, 0) }
             assertThrows(IllegalArgumentException::class.java) { verifiedHealth("ok", "1", true, invalid, 0) }
         }
     }
@@ -55,14 +56,14 @@ class LoginServerTest {
     }
 
     @Test fun successCommitsTheTestedAddressOnceAndReusesItsHealth() {
-        val saved = mutableListOf<Pair<String, Boolean>>()
+        val saved = mutableListOf<Pair<String, ServerPin?>>()
         val request = current.edit(draft).test(draft, lanGranted = true)
-        val verified = request.checked(changed) { url, insecure -> saved.add(url to insecure) }
-        assertEquals(listOf("https://new.example:8080/base" to false), saved)
+        val verified = request.checked(changed) { url, pin -> saved.add(url to pin) }
+        assertEquals(listOf("https://new.example:8080/base" to null), saved)
         assertEquals(saved.single().first, verified.url)
         assertSame(changed, verified.health)
         assertNull(verified.draft)
-        assertEquals("", verified.insecureTlsUrl)
+        assertNull(verified.pin)
         assertNull(verified.checkUrl(true))
         assertNull(verified.checkUrl(false))
     }
@@ -90,44 +91,51 @@ class LoginServerTest {
         val url = "http://desk.example:8080"
         val request = current.edit(url).test(url, lanGranted = false)
         assertEquals(url, request.checkUrl(false))
-        val saved = request.checked(changed) { savedUrl, insecure ->
+        val saved = request.checked(changed) { savedUrl, pin ->
             assertEquals(url, savedUrl)
-            assertFalse(insecure)
+            assertNull(pin)
         }
         assertEquals(url, saved.url)
         assertSame(changed, saved.health)
     }
 
-    @Test fun insecureHttpsToggleIsScopedToDraftAndCommitsOnlyOnSuccess() {
-        val url = "https://desk.home:8443"
-        val optedIn = current.edit(url).allowDraftInsecureTls(true)
-        assertEquals(url, optedIn.draftInsecureTlsUrl)
-
-        // Editing to a different address resets the draft toggle.
-        assertEquals("", optedIn.edit("https://other.home:8443").draftInsecureTlsUrl)
-
-        val request = optedIn.test(url, lanGranted = false)
-        assertEquals("", request.checked(null) { _, _ -> error("Unexpected persistence") }.insecureTlsUrl)
-
-        val saved = request.checked(changed) { savedUrl, insecure ->
+    @Test fun probeRequiresConfirmationAndSuccessfulHealthBeforeSaving() {
+        val url = "https://desk.example:8443"
+        val pin = ServerPin(url, "01".repeat(32))
+        val request = current.edit(url).probe(true)
+        assertEquals(url, request.probing)
+        assertNull(request.checkUrl(true))
+        assertNull(request.test(url, true).testing)
+        val inspected = request.inspected(pin)
+        assertEquals(pin, inspected.candidate)
+        assertNull(inspected.draftPin)
+        assertNull(inspected.test(url, true).testing)
+        assertNull(inspected.edit("other.example").confirmPin().draftPin)
+        val confirmed = inspected.confirmPin()
+        assertNull(confirmed.edit("other.example").draftPin)
+        val testing = confirmed.test(url, true)
+        assertNull(testing.checked(null) { _, _ -> error("unexpected persistence") }.pin)
+        val rejected = testing.checked(changed) { _, _ -> throw Exception("native validation rejected pin") }
+        assertEquals(R.string.pinned_server_failed, rejected.addressError)
+        assertNull(rejected.pin)
+        val saved = testing.checked(changed) { savedUrl, savedPin ->
             assertEquals(url, savedUrl)
-            assertTrue(insecure)
+            assertEquals(pin, savedPin)
         }
-        assertEquals(url, saved.insecureTlsUrl)
+        assertEquals(pin, saved.pin)
+        val strict = saved.edit(url).copy(draftPin = null)
+        assertEquals(saved, strict.edit(null))
+        val cleared = strict.test(url, true).checked(changed) { _, savedPin -> assertNull(savedPin) }
+        assertNull(cleared.pin)
+    }
 
-        // Turning off only updates the draft so cancelling preserves the saved flag.
-        val turnedOff = saved.edit(url).allowDraftInsecureTls(false)
-        assertEquals(url, turnedOff.insecureTlsUrl)
-        assertEquals("", turnedOff.draftInsecureTlsUrl)
-        assertEquals(saved, turnedOff.edit(null))
-
-        val strictTest = turnedOff.test(url, lanGranted = false)
-        assertEquals("", strictTest.draftInsecureTlsUrl)
-        val cleared = strictTest.checked(changed) { savedUrl, insecure ->
-            assertEquals(url, savedUrl)
-            assertFalse(insecure)
-        }
-        assertEquals("", cleared.insecureTlsUrl)
+    @Test fun discoveryCannotEscapeTheEditedHttpsAddress() {
+        assertNull(current.edit("https://desk.local").probe(false).probing)
+        assertNull(current.edit("http://desk.example").probe(true).probing)
+        val probing = current.edit("other.example").probe(true)
+        val wrong = probing.inspected(ServerPin(current.url, "cd".repeat(32)))
+        assertEquals(R.string.certificate_read_failed, wrong.addressError)
+        assertNull(wrong.candidate)
     }
 
     @Test fun initialCheckAndManualRetryNeverWritePreferences() {

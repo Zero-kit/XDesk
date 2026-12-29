@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/viewer/decoder"
 )
 
 func TestVTDecoderBurst(t *testing.T) {
@@ -45,7 +47,7 @@ func TestVTDecoderBurst(t *testing.T) {
 			args := []string{codec.mode}
 			for i, unit := range units[1:] {
 				frame := append(prefix, unit...)
-				if decoderReady(frame[:min(len(frame), 4096)], codec.name) != (i == 0) {
+				if decoder.Ready(frame[:min(len(frame), 4096)], codec.name) != (i == 0) {
 					t.Fatalf("unexpected independent frame classification at %d", i)
 				}
 				path := filepath.Join(dir, fmt.Sprint(i))

@@ -1,17 +1,15 @@
 package hostagent
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"log"
-	"os/exec"
-	"strings"
 	"sync/atomic"
 	"time"
+
+	"xdesk/server/internal/hostagent/privacy"
 )
 
-type restoreMute func() error
+func init() { privacy.Bind(reportPrivacyChange, emergencyPrivacyOff) }
 
 var privacyOwner atomic.Pointer[Agent]
 
@@ -20,17 +18,17 @@ func emergencyPrivacyOff() {
 		a.restoreOutput()
 		return
 	}
-	SetPrivacyBlackout(false)
+	privacy.Blackout(false)
 }
 
 // Only undo a mute we actually applied. A nil restore is an already muted device.
 type localMute struct {
 	active  bool
-	restore restoreMute
+	restore privacy.RestoreMute
 	retry   *time.Timer
 }
 
-func (m *localMute) begin(apply func() (restoreMute, error)) {
+func (m *localMute) begin(apply func() (privacy.RestoreMute, error)) {
 	m.cancelRetry()
 	if m.active {
 		return
@@ -71,7 +69,7 @@ type privacyState struct {
 // A partial change still needs a visible off switch. Never infer success
 // from the requested setting, including when a restore is being retried.
 func (a *Agent) privacyStateLocked() privacyState {
-	display, covered := privacyDisplayState()
+	display, covered := privacy.DisplayState()
 	enabled := display || a.mute.active
 	complete := !enabled
 	if a.privacyActive.Load() {
@@ -141,8 +139,8 @@ func (a *Agent) enablePrivacyLocked() {
 		a.previewCancel()
 	}
 	a.previewMu.Unlock()
-	SetPrivacyBlackout(true)
-	a.mute.begin(muteOutput)
+	privacy.Blackout(true)
+	a.mute.begin(privacy.MuteOutput)
 }
 
 func (a *Agent) setPeerPrivacy(ps *peerSession, on bool, id string) {
@@ -176,7 +174,7 @@ func (a *Agent) restoreOutput() {
 }
 
 func (a *Agent) restoreOutputLocked() {
-	SetPrivacyBlackout(false)
+	privacy.Blackout(false)
 	a.setPrivacyActive(false)
 	if !a.mute.end() && a.mute.retry == nil {
 		a.scheduleMuteRestoreLocked(time.Second)
@@ -199,42 +197,4 @@ func (a *Agent) scheduleMuteRestoreLocked(delay time.Duration) {
 		}
 	})
 	a.mute.retry = retry
-}
-
-func audioCommand(name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
-	out, err := cmd.Output()
-	return strings.TrimSpace(string(out)), err
-}
-func muteCommand(state, on, off string, set func(bool) error) (restoreMute, error) {
-	if state == on {
-		return nil, nil
-	}
-	if state != off {
-		return nil, fmt.Errorf("unknown mute state %q", state)
-	}
-	if err := set(true); err != nil {
-		return nil, err
-	}
-	return func() error { return set(false) }, nil
-}
-
-func recordedMute(undo privacyUndo, set func(bool) error) func(bool) error {
-	return func(on bool) error {
-		if on {
-			if err := recordPrivacyUndo(undo); err != nil {
-				return err
-			}
-		}
-		if err := set(on); err != nil {
-			return err
-		}
-		if !on {
-			clearPrivacyUndo(undo)
-		}
-		return nil
-	}
 }

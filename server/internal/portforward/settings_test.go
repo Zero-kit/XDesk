@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestMissingForwardSettingsDefaultToLAN(t *testing.T) {
+func TestMissingForwardSettingsDefaultToDisabled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "host_config.json")
@@ -26,7 +26,7 @@ func TestMissingForwardSettingsDefaultToLAN(t *testing.T) {
 	if err := json.Unmarshal(data, &status); err != nil {
 		t.Fatal(err)
 	}
-	if status.Error != "" || !status.Settings.Enabled || status.Settings.Addresses != "lan" {
+	if status.Error != "" || status.Settings.Enabled || status.Settings.Addresses != "lan" {
 		t.Fatalf("unexpected default forwarding policy: %+v", status)
 	}
 }

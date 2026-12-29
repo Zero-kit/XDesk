@@ -4,7 +4,7 @@ import { shouldSwapCmdCtrl } from "../src/lib/deviceOs.ts";
 import {
   applyDesktopServerTlsState,
   getServerTransportBaseUrl,
-  isDesktopInsecureTls,
+  desktopServerPin,
   localPlatform,
   normalizeServerUrl,
   primaryShortcut,
@@ -67,27 +67,31 @@ test("server addresses use HTTPS for a bare host and preserve explicit transport
   }
 });
 
-test("desktop insecure TLS matching canonicalizes scheme, host, default port, and IPv6 while preserving path case", () => {
+test("desktop certificate pin covers the full HTTPS origin and preserves each path", () => {
   const originalWindow = globalThis.window;
   try {
     globalThis.window = { __TAURI_INTERNALS__: {} };
     applyDesktopServerTlsState({
       server_url: "https://desk.example:443/App/",
-      insecure_tls: true,
+      certificate_sha256: "AB".repeat(32),
       proxy_base_url: "http://127.0.0.1:45678/App",
     });
-    assert.equal(isDesktopInsecureTls("HTTPS://DESK.EXAMPLE/App"), true);
-    assert.equal(isDesktopInsecureTls("https://desk.example/app"), false);
+    assert.equal(desktopServerPin("HTTPS://DESK.EXAMPLE/App"), "AB".repeat(32));
+    assert.equal(desktopServerPin("https://desk.example/app"), "AB".repeat(32));
     assert.equal(getServerTransportBaseUrl("HTTPS://DESK.EXAMPLE/App"), "http://127.0.0.1:45678/App");
-    assert.equal(getServerTransportBaseUrl("https://desk.example/app"), "https://desk.example/app");
+    assert.equal(getServerTransportBaseUrl("https://desk.example/app"), "http://127.0.0.1:45678/app");
 
     applyDesktopServerTlsState({
       server_url: "https://[FD00:0000::1]:8443",
-      insecure_tls: true,
+      certificate_sha256: "AB".repeat(32),
       proxy_base_url: "http://127.0.0.1:45678",
     });
-    assert.equal(isDesktopInsecureTls("https://[fd00::1]:8443/"), true);
+    assert.equal(desktopServerPin("https://[fd00::1]:8443/"), "AB".repeat(32));
     assert.equal(getServerTransportBaseUrl("https://[fd00::1]:8443/"), "http://127.0.0.1:45678");
+    assert.equal(desktopServerPin("https://[fd00::1]"), null);
+    assert.equal(desktopServerPin("http://[fd00::1]:8443"), null);
+    applyDesktopServerTlsState({server_url: "https://desk.example", certificate_sha256: "AB".repeat(32)});
+    assert.throws(() => getServerTransportBaseUrl("https://desk.example"));
   } finally {
     applyDesktopServerTlsState(null);
     if (originalWindow === undefined) delete globalThis.window;

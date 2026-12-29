@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/stream"
 )
 
@@ -76,14 +79,14 @@ func TestConfirmedChromaFromSPS(t *testing.T) {
 		}
 	}
 	for _, data := range [][]byte{avc444, avc420} {
-		var got captureState
-		ctx := context.WithValue(t.Context(), captureControlKey{}, captureControl{chroma444: true})
-		ctx = context.WithValue(ctx, captureCallbackKey{}, func(s captureState) { got = s })
-		w := observeCLICapture(ctx, &recordingSampleWriter{}, "FFmpeg(h264_nvenc_444)", 60, 5000, 0, codecH264)
+		var got capture.State
+		ctx := capture.WithOptions(t.Context(), capture.Options{Chroma444: true})
+		ctx = capture.WithObserver(ctx, func(s capture.State) { got = s })
+		w := capture.ObserveCLI(ctx, &recordingSampleWriter{}, "FFmpeg(h264_nvenc_444)", 60, 5000, 0, codecH264)
 		if err := w.WriteSample(media.Sample{Data: data}); err != nil {
 			t.Fatal(err)
 		}
-		if got.encodedCodec != codecH264 || got.Chroma444 != bytes.Equal(data, avc444) {
+		if got.EncodedCodec != codecH264 || got.Chroma444 != bytes.Equal(data, avc444) {
 			t.Fatalf("pipeline name overrode bitstream: %+v", got)
 		}
 	}
@@ -91,20 +94,14 @@ func TestConfirmedChromaFromSPS(t *testing.T) {
 
 func TestUnsupportedGamepadNotifiesOnce(t *testing.T) {
 	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4)}
+	var router gamepad.Router
+	ps.pads = router.Bind(t.Context(), func() bool { return true }, func(raw []byte) bool { return ps.sendControl(ps.rootCtx, raw, false, false) })
 	for i := range 3 {
 		p := stream.GamepadState{Index: 0, Buttons: uint16(i)}.Encode(uint32(i + 1))
 		ps.handleInputPacket(p[:])
 	}
 	if len(ps.relayCtrlCh) != 1 || !bytes.Contains(<-ps.relayCtrlCh, []byte(`"message_code":"gamepad_unsupported"`)) {
 		t.Fatal("expected one localized notice")
-	}
-}
-
-func TestLinuxKeysymMapping(t *testing.T) {
-	for vk, want := range map[uint16]uint32{0x2c: 0xff61, 0x2d: 0xff63, 0x2e: 0xffff, 0x43: 'c', 0xba: ';', 0xbb: '=', 0xbc: ',', 0xbd: '-', 0xbe: '.', 0xbf: '/', 0xc0: 0x60, 0xdb: '[', 0xdc: 0x5c, 0xdd: ']', 0xde: 0x27, 0x70: 0xffbe, 0xff: 0, 256: 0} {
-		if got := linuxKeysym(vk); got != want {
-			t.Errorf("vk=%x got %x, want %x", vk, got, want)
-		}
 	}
 }
 

@@ -78,12 +78,24 @@ func (p *statusPublisher) emitLocked(msg string) {
 }
 
 func (p *statusPublisher) stop() {
+	p.finish("")
+}
+
+// A status-only consumer must receive the terminal reason after all pending
+// transient updates. Serialize it with any callback already in flight.
+func (p *statusPublisher) finish(reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.stopped {
+		return
+	}
 	p.stopped = true
 	p.next = nil
 	if p.timer != nil {
 		p.timer.Stop()
 		p.timer = nil
+	}
+	if reason != "" && p.deliver != nil {
+		p.emitLocked(reason)
 	}
 }

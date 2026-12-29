@@ -6,6 +6,7 @@ import { formatOsName } from "../../lib/deviceOs";
 import { openDisplayWindow } from "../../lib/displayWindows";
 import { isMacDesktop, localPlatform } from "../../lib/platform";
 import { openToolWindow } from "../../lib/toolWindow";
+import { remoteTools } from "../../lib/remoteTools";
 import type { HeadlessPageProps } from "../../pages/headlessTypes";
 import { Button, InlineFeedback, WindowControls } from "../ui";
 import { SessionStatusDot } from "./SessionStatusDot";
@@ -60,6 +61,8 @@ export function ToolFrame({
   const forward = initialTool === "port_forward";
   const title = tr(forward ? "portForward" : workspace ? "displaysAppsLabel" : files ? "fileManager" : "remoteTerminal");
   const other = tr(files ? "openTerminal" : "fileManager");
+  const otherTool = files ? "terminal" : "files";
+  const tools = remoteTools(device, device.online === false || device.allow_remote_control === false);
   const Icon = files ? Terminal : Folder;
   useEffect(() => {
     const previous = document.title;
@@ -102,17 +105,17 @@ export function ToolFrame({
           )}
           {!workspace && !forward && (
             <>
-              <Button
+              {tools[otherTool] && <Button
                 size="xs"
                 variant="ghost"
                 aria-label={other}
                 data-tip={other}
                 onClick={() => {
-                  void openToolWindow(mode, device, files ? "terminal" : "files", { notify });
+                  void openToolWindow(mode, device, otherTool, { notify });
                 }}
               >
                 <Icon className="size-4" />
-              </Button>
+              </Button>}
               <Button
                 size="xs"
                 variant="secondary"

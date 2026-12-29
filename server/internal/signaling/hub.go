@@ -58,17 +58,20 @@ type HostMetrics struct {
 }
 
 type peer struct {
-	id             string
-	userID         string
-	sessionID      string
-	expires        time.Time
-	role           string // "host" | "controller"
-	deviceID       string
-	mobileDeviceID string
-	mobileHost     bool
-	privacyActive  bool // protected by Hub.mu, only valid for this host connection
-	sourceDevice   string
-	remoteIP       string
+	id                string
+	userID            string
+	sessionID         string
+	expires           time.Time
+	role              string // "host" | "controller"
+	deviceID          string
+	mobileDeviceID    string
+	mobileHost        bool
+	assistance        bool
+	filesAvailable    *bool
+	terminalAvailable *bool
+	privacyActive     bool // protected by Hub.mu, only valid for this host connection
+	sourceDevice      string
+	remoteIP          string
 	// Route identity and audit ownership are protected by Hub.mu.
 	auditSessionID string
 	auditTargetID  string
@@ -102,6 +105,7 @@ func wsClientIP(r *http.Request) string {
 type userRoom struct {
 	hosts       map[string]*peer // deviceID -> host peer
 	controllers map[string]*peer // peerID -> controller peer
+	pairings    map[string]pendingPairing
 }
 
 type Hub struct {
@@ -109,6 +113,8 @@ type Hub struct {
 	rooms    map[string]*userRoom
 	forward  map[forwardKey]*forwardRoute
 	relays   map[forwardKey]*desktopRelayRoute
+	invites  map[[32]byte]assistanceInvite
+	assists  map[string]*desktopRelayRoute
 	metrics  map[string]HostMetrics
 	previews map[string]*devicePreview
 	power    map[string]pendingPower
@@ -123,6 +129,8 @@ func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 		rooms:    make(map[string]*userRoom),
 		forward:  make(map[forwardKey]*forwardRoute),
 		relays:   make(map[forwardKey]*desktopRelayRoute),
+		invites:  make(map[[32]byte]assistanceInvite),
+		assists:  make(map[string]*desktopRelayRoute),
 		metrics:  make(map[string]HostMetrics),
 		previews: make(map[string]*devicePreview),
 		power:    make(map[string]pendingPower),
@@ -141,6 +149,28 @@ func (h *Hub) HostPresence(userID, deviceID string) (online, privacyActive bool)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.rooms[userID].hostPresence(deviceID)
+}
+
+// ApplyHostPresence reads a single snapshot. Never persist the optional tool
+// hints or carry them across disconnects and host replacements.
+func (h *Hub) ApplyHostPresence(userID string, device *store.Device) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	room := h.rooms[userID]
+	device.Online, device.PrivacyActive = room.hostPresence(device.ID)
+	device.FilesAvailable, device.TerminalAvailable = nil, nil
+	if device.Online {
+		p := room.hosts[device.ID]
+		device.FilesAvailable, device.TerminalAvailable = p.filesAvailable, p.terminalAvailable
+	}
+}
+
+func toolHint(values []string) *bool {
+	if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+		return nil
+	}
+	enabled := values[0] == "true"
+	return &enabled
 }
 
 func (room *userRoom) hostPresence(deviceID string) (online, privacyActive bool) {
@@ -311,12 +341,6 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authMgr.VerifyRequestToken(r)
-	if err != nil {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-		return
-	}
-
 	query := r.URL.Query()
 	role := query.Get("role")
 	if len(query["role"]) != 1 || (role != "host" && role != "controller") {
@@ -324,12 +348,23 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceID := query.Get("device_id")
-	if role == "host" && deviceID == "" {
+	if role == "host" && (len(query["device_id"]) != 1 || deviceID == "") {
 		http.Error(w, `{"error":"device_id required for host"}`, http.StatusBadRequest)
+		return
+	}
+	claims, err := h.authMgr.VerifyRequestToken(r, role)
+	if err != nil || (role == "host" && deviceID != claims.HostDeviceID) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
 	mobileHost := false
 	if role == "host" {
+		// Old hosts cannot verify a new controller through the account.
+		// Reject them before presence, previews or relay routing are enabled.
+		if len(query["account_access"]) != 1 || query.Get("account_access") != "1" {
+			http.Error(w, `{"error":"host_upgrade_required"}`, http.StatusUpgradeRequired)
+			return
+		}
 		device, err := h.store.GetDevice(claims.UserID, deviceID)
 		if err != nil {
 			http.Error(w, `{"error":"device_not_found"}`, http.StatusNotFound)
@@ -380,11 +415,17 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		deviceID:       deviceID,
 		mobileDeviceID: mobileDeviceID,
 		mobileHost:     mobileHost,
+		assistance:     query.Get("assistance") == "1",
 		sourceDevice:   sourceDevice,
 		remoteIP:       wsClientIP(r),
 		conn:           conn,
 		sendCh:         make(chan []byte, 64),
 		done:           make(chan struct{}),
+	}
+
+	if role == "host" && !mobileHost {
+		p.filesAvailable = toolHint(query["files"])
+		p.terminalAvailable = toolHint(query["terminal"])
 	}
 
 	// Queue the greeting before registration can enqueue a device update or offer.
@@ -398,6 +439,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	h.registerPeer(p)
 	defer h.unregisterPeer(p)
+	// Close the race between checking the credential and publishing this peer.
+	if role == "host" && !h.store.HostGrantActive(claims.UserID, deviceID, claims.SessionID) {
+		_ = conn.Close()
+		return
+	}
 	expiry := time.AfterFunc(time.Until(p.expires), func() { _ = conn.Close() })
 	defer expiry.Stop()
 
@@ -554,30 +600,23 @@ func (h *Hub) readLoop(p *peer) {
 			}
 		case "device.heartbeat":
 			if p.role == "host" {
+				// Only the account owner can change remote-control permission.
 				lanIP := strings.TrimSpace(msg.LANIP)
 				if net.ParseIP(lanIP) == nil {
 					lanIP = ""
 				}
-				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, msg.AllowRemote)
+				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, nil)
 				h.mu.Lock()
 				if room := h.rooms[p.userID]; room != nil && room.hosts[p.deviceID] == p {
 					h.metrics[p.userID+":"+p.deviceID] = HostMetrics{sampledAt: time.Now(), CPUPercent: validPercent(msg.CPUPercent), MemPercent: validPercent(msg.MemPercent)}
 				}
 				h.mu.Unlock()
 
-				allowSig := ""
-				if msg.AllowRemote != nil {
-					if *msg.AllowRemote {
-						allowSig = "1"
-					} else {
-						allowSig = "0"
-					}
-				}
 				codecSig := ""
 				if msg.Codecs != nil {
 					codecSig = *msg.Codecs
 				}
-				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, codecSig, lanIP, msg.Version, allowSig, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
+				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, codecSig, lanIP, msg.Version, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
 				if hbSig != p.lastHBSig {
 					p.lastHBSig = hbSig
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
@@ -587,6 +626,8 @@ func (h *Hub) readLoop(p *peer) {
 			h.completeWake(p, msg)
 		case "device.command.ack":
 			h.completeDevicePower(p, msg)
+		case "account.pair.response":
+			h.completeAccountPairing(p, msg)
 		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "host.disconnect", "relay.request", "quic.offer", "quic.answer", "port_forward.error", "port_forward.accepted", "port_forward.revoked", "port_forward.audit":
 			h.relaySignaling(p, msg)
 		case "ping":
@@ -597,6 +638,10 @@ func (h *Hub) readLoop(p *peer) {
 }
 
 func (h *Hub) relaySignaling(sender *peer, msg Message) {
+	if strings.HasPrefix(strings.TrimSpace(msg.SessionID), "assist_") {
+		h.relayAssistance(sender, msg)
+		return
+	}
 	if isForwardSignal(msg) {
 		h.relayForward(sender, msg)
 		return

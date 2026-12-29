@@ -1,11 +1,17 @@
+//go:build darwin && cgo
+
 package hostagent
 
 import (
+	"context"
+	"encoding/json"
 	"math"
 	"math/bits"
+	"os"
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostagent/gamepad"
 	"xdesk/server/internal/stream"
 )
 
@@ -20,8 +26,8 @@ type mappedPad struct {
 	stop, done chan struct{}
 }
 
-func newMappedPad(ps *peerSession, inputs *heldInputs, move func(int, int)) *mappedPad {
-	return &mappedPad{owner: &peerSession{rootCtx: ps.rootCtx}, inputs: inputs, move: move}
+func newMappedPad(ctx context.Context, inputs *heldInputs, move func(int, int)) *mappedPad {
+	return &mappedPad{owner: &peerSession{rootCtx: ctx}, inputs: inputs, move: move}
 }
 
 // Bits 0..15 correspond to XUSB, 16..19 to WASD and 20..21 to triggers.
@@ -44,7 +50,7 @@ func padPressed(s stream.GamepadState, prev uint32) uint32 {
 	return keys
 }
 
-func (p *mappedPad) write(s stream.GamepadState) string {
+func (p *mappedPad) Write(s stream.GamepadState) string {
 	next := padPressed(s, p.down)
 	for changed := p.down ^ next; changed != 0; changed &= changed - 1 {
 		bit := bits.TrailingZeros32(changed)
@@ -103,8 +109,34 @@ func (p *mappedPad) stopAim() {
 		p.stop, p.done = nil, nil
 	}
 }
-func (p *mappedPad) close() {
+func (p *mappedPad) Close() {
 	p.stopAim()
 	p.inputs.release(p.owner)
 	p.down = 0
 }
+
+// Only the host can opt into keyboard emulation. Never derive this choice
+// from a remote preference or automatically map on virtual-device failure.
+func macGamepadMapping(path string) bool {
+	if path == "" {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	var cfg struct {
+		Enabled bool `json:"mac_gamepad_mapping"`
+	}
+	return err == nil && json.Unmarshal(data, &cfg) == nil && cfg.Enabled
+}
+
+func (a *Agent) openGamepad(client *gamepad.Client, index int) (gamepad.Device, string) {
+	if macGamepadMapping(a.cfg.SessionSettings) {
+		if !macPadMappingTrusted() {
+			return nil, "gamepad_mac_access"
+		}
+		return newMappedPad(client.Context(), &a.inputs, InjectMouseRelative), "gamepad_mac_mapped"
+	}
+	return a.gamepads.OpenDevice(index)
+}
+
+// VirtualGamepadEntitled is the capability reported by the host CLI.
+func VirtualGamepadEntitled() bool { return gamepad.VirtualGamepadEntitled() }

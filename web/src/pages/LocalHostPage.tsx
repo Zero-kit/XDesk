@@ -6,14 +6,16 @@ import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/Setting
 import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
+import { MacPermissionsCard } from "../components/host/MacPermissionsCard";
 import { ConfirmDialog, Button, Card, InlineFeedback, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
-import type { WinServiceStatus, HostStatus } from "../lib/hostStatus";
+import type { HealthInfo } from "../lib/api";
+import { hostLabels, type MacPermissions, type WinServiceStatus, type HostStatus } from "../lib/hostStatus";
 type Feedback = { text: string; tone: "info" | "success" | "error" };
 
 interface LocalHostPageProps {
+  health?: HealthInfo | null;
   hostState: HostStatus;
   winSvc: WinServiceStatus | null;
   setWinSvc: (next: WinServiceStatus) => void;
@@ -34,19 +36,15 @@ interface LinuxOutputs {
   probed: boolean;
 }
 
-const hostLabels = {
-  online: "hostRunning", offline: "hostOffline", unknown: "hostStatusUnknown", stopped: "hostStopped", paused: "incomingConnectionsPaused",
-} as const;
-
 export function LocalHostPage({
-  config, onChange, onForwardApplied, hostState = "unknown", draft, setDraft, svcBusy, setSvcBusy,
+  health, config, onChange, onForwardApplied, hostState = "unknown", draft, setDraft, svcBusy, setSvcBusy,
   winSvc, setWinSvc, onInstallService, serviceSyncFailed,
 }: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
   const [tab, setTab] = useState("sharing");
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
-  const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
+  const [virtualGamepad, setVirtualGamepad] = useState<boolean | null>(null);
   const pending = !!winSvc?.installed && Object.keys(draft).length > 0;
   const saved = config;
   if (pending) config = { ...config, ...draft };
@@ -54,16 +52,14 @@ export function LocalHostPage({
   const [svcMsg, setSvcMsg] = useState<Feedback>();
 
   const refreshPerms = useCallback(async () => {
-    const [permRes, signRes] = await Promise.all([
+    const [permRes, gamepad] = await Promise.all([
       invokeTauri<MacPermissions>("get_macos_permissions"),
-      invokeTauri<MacLocalSignStatus>("get_macos_local_sign_status"),
+      invokeTauri<boolean>("get_macos_virtual_gamepad"),
     ]);
     if (permRes) {
       setPerms(permRes);
     }
-    if (signRes) {
-      setSignStatus(signRes);
-    }
+    setVirtualGamepad(gamepad);
   }, []);
 
   useEffect(() => {
@@ -130,13 +126,9 @@ export function LocalHostPage({
     setSvcBusy(true);
     setSvcMsg({ text: tr("applyingServiceSettings"), tone: "info" });
     try {
-      const next = await onInstallService(config);
+      const next = await onInstallService(pending ? config : undefined);
       if (!next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
-      if (pending && await onChange(config) === false) {
-        setSvcMsg({ text: tr("saveFailed"), tone: "error" });
-        return;
-      }
       setDraft(current => {
         const remaining = { ...current };
         for (const key of Object.keys(draft) as (keyof LocalHostConfig)[]) {
@@ -169,10 +161,8 @@ export function LocalHostPage({
       {perms?.supported && (
         <MacPermissionsCard
           perms={perms}
-          signStatus={signStatus}
           onRefresh={() => void refreshPerms()}
           onRequestPerm={(kind) => void requestPerm(kind)}
-          onSignStatusChange={setSignStatus}
         />
       )}
 
@@ -247,7 +237,7 @@ export function LocalHostPage({
           {perms?.supported && (
             <SettingRow
               title={tr("macGamepadMapping")}
-              description={signStatus?.virtual_gamepad === false && !config.mac_gamepad_mapping
+              description={virtualGamepad === false && !config.mac_gamepad_mapping
                 ? tr("macGamepadMappingUnavailable")
                 : tr("macGamepadMappingHelp")}
               control={<Switch
@@ -428,7 +418,7 @@ export function LocalHostPage({
         </Card>
       )}
 
-      <DiagnosticsCard config={config} />
+      <DiagnosticsCard config={saved} health={health} />
       </SettingsPanel>
       <SettingsPanel value="forwarding">
         <Card><PortForwardSettings settings={saved.port_forward} onApplied={onForwardApplied} /></Card>

@@ -5,10 +5,12 @@ package viewer
 import (
 	"fmt"
 	"slices"
+
+	"xdesk/server/internal/viewer/display"
 )
 
 func (s *Session) pickWindowsExtension(hwnd uintptr, anchor winRect, tabs []DisplayTab) {
-	presets, supported := extensionModeChoices(tabs)
+	presets, supported := display.ExtensionChoices(tabs)
 	const defaults, more = 1, 2
 	menu := []winMenuItem{{Label: Localized("使用被控端默认设置", "Use host defaults"), Cmd: defaults}}
 	for i, m := range presets {
@@ -34,26 +36,17 @@ func pickDisplayMode(hwnd uintptr, anchor winRect, modes []DisplayMode, current 
 	if len(modes) == 0 {
 		return DisplayMode{}, false
 	}
-	type resolution struct{ width, height int }
-	var resolutions []resolution
-	rates := map[resolution][]DisplayMode{}
-	for _, mode := range modes {
-		size := resolution{mode.Width, mode.Height}
-		if len(rates[size]) == 0 {
-			resolutions = append(resolutions, size)
-		}
-		rates[size] = append(rates[size], mode)
-	}
+	resolutions := display.GroupModes(modes)
 	menu := make([]winMenuItem, 0, len(resolutions)+1)
 	menu = append(menu, winMenuItem{Header: true, Label: Localized("分辨率", "Resolution")})
 	for i, size := range resolutions {
-		menu = append(menu, winMenuItem{Label: fmt.Sprintf("%d×%d", size.width, size.height), Cmd: uintptr(i + 1), Checked: current != nil && current.Width == size.width && current.Height == size.height})
+		menu = append(menu, winMenuItem{Label: fmt.Sprintf("%d×%d", size.Width, size.Height), Cmd: uintptr(i + 1), Checked: current != nil && current.Width == size.Width && current.Height == size.Height})
 	}
 	choice := int(pickDisplayModePage(hwnd, anchor, menu))
 	if choice <= 0 || choice > len(resolutions) {
 		return DisplayMode{}, false
 	}
-	options := rates[resolutions[choice-1]]
+	options := resolutions[choice-1].Modes
 	if len(options) == 1 {
 		return options[0], true
 	}
@@ -113,7 +106,7 @@ func refreshWinDisplayUI() {
 func winDisplayRemovable(id uint32) bool {
 	winUI.mu.Lock()
 	defer winUI.mu.Unlock()
-	return canRemoveManagedDisplay(winUI.displayTabs, id)
+	return display.CanRemove(winUI.displays.Tabs, id)
 }
 
 func confirmWinDisplayRemoval(hwnd uintptr, s *Session, tab DisplayTab) {
@@ -137,8 +130,8 @@ func changeWinDisplayMode(hwnd uintptr, s *Session, anchor winRect, tab DisplayT
 func showWinDisplayContext(hwnd uintptr, x, y int32) {
 	winUI.mu.Lock()
 	s := winUI.sess
-	tabs := winUI.displayTabs
-	visible := len(visibleWinDisplays(tabs))
+	tabs := winUI.displays.Tabs
+	visible := len(winUI.displays.Visible())
 	var hit barItem
 	for _, item := range winUI.barItems {
 		if item.display != nil && ptInRect(item.rect, x, y) {
@@ -166,7 +159,7 @@ func showWinDisplayContext(hwnd uintptr, x, y int32) {
 		if len(tab.Modes) != 0 {
 			items = append(items, winMenuItem{Label: Localized("调整分辨率与刷新率", "Change resolution and refresh rate"), Cmd: mode})
 		}
-		if tab.Virtual && tab.Removable && len(tabs) > 1 {
+		if tab.CanRemove(len(tabs)) {
 			items = append(items, winMenuItem{Separator: true}, winMenuItem{Label: Localized("移除副屏", "Remove display"), Danger: true, Cmd: remove})
 		}
 	}
@@ -177,7 +170,7 @@ func showWinDisplayContext(hwnd uintptr, x, y int32) {
 	case open:
 		go s.detachWinDisplay(hwnd, tab.ID)
 	case stop:
-		stopWinDisplay(s, tab.ID)
+		nativeSelection.Hide(tab.ID, false, s.SelectDisplay)
 	case mode:
 		changeWinDisplayMode(hwnd, s, hit.rect, tab)
 	case remove:

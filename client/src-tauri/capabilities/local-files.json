@@ -1,0 +1,10 @@
+{
+  "identifier": "local-files",
+  "windows": [
+    "main",
+    "tool-files-*"
+  ],
+  "permissions": [
+    "local-files"
+  ]
+}

@@ -4,7 +4,7 @@ import { tr } from "../i18n";
 import { Button, ConfirmDialog, Input } from "../components/ui";
 import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
 import { SessionStatusDot } from "../components/headless/SessionStatusDot";
-import { useTerminalSession, type TerminalState } from "../hooks/useTerminalSession";
+import { useTerminalSession } from "../hooks/useTerminalSession";
 import { useToolClose } from "../hooks/useToolClose";
 import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 import { isApplePlatform } from "../lib/platform";
@@ -16,47 +16,8 @@ const TerminalPanel = lazy(() => import("../components/headless/TerminalPanel"))
 interface Tab {
   id: number;
   name?: string;
-  session?: TerminalState;
-}
-
-function TerminalSession({
-  id,
-  deviceId,
-  active,
-  report,
-}: {
-  id: number;
-  deviceId: string;
-  active: boolean;
-  report: (id: number, state: TerminalState) => void;
-}) {
-  const { status, remoteOS, reconnect, shell, exited, error, sendCtrl, subscribe, onShell } = useTerminalSession(
-    deviceId,
-    active,
-  );
-  useEffect(() => {
-    report(id, { status, remoteOS, reconnect, shell, exited });
-  }, [id, report, status, remoteOS, reconnect, shell, exited]);
-  return (
-    <div
-      role="tabpanel"
-      id={`shell-${id}`}
-      aria-labelledby={`tab-${id}`}
-      hidden={!active}
-      className={active ? "flex flex-1 flex-col min-h-0" : "hidden"}
-    >
-      <Suspense fallback={<div className="flex-1 bg-background text-muted-foreground text-xs p-4">{tr("loadingTerminal")}</div>}>
-        <TerminalPanel
-          active={active}
-          connected={status === "connected"}
-          error={error}
-          sendCtrl={sendCtrl}
-          onPacketSubscribe={subscribe}
-          onShell={onShell}
-        />
-      </Suspense>
-    </div>
-  );
+  shell?: string;
+  exited?: boolean;
 }
 
 export function TerminalPage(props: HeadlessPageProps) {
@@ -68,15 +29,14 @@ export function TerminalPage(props: HeadlessPageProps) {
   const next = useRef(2);
   const dragging = useRef<number>();
   const shortcutHandler = useRef<(event: KeyboardEvent) => void>();
-  const selected = tabs.find((t) => t.id === active)!;
-  const session = selected.session;
-  const running = tabs.filter((t) => t.session?.status === "connected" && !t.session.exited).length;
+  const session = useTerminalSession(device.id, active);
+  const running = session.status === "connected" ? tabs.filter((tab) => !tab.exited).length : 0;
   const close = useToolClose(running > 0, props.onClose);
   const apple = isApplePlatform();
   const mod = apple ? "⌘" : "Ctrl+Shift+";
 
-  const report = useCallback((id: number, session: TerminalState) => {
-    setTabs((list) => list.map((tab) => (tab.id === id ? { ...tab, session } : tab)));
+  const report = useCallback((id: number, shell: string, exited: boolean) => {
+    setTabs((list) => list.map((tab) => (tab.id === id ? { ...tab, shell, exited } : tab)));
   }, []);
   const add = () => {
     const id = next.current++;
@@ -151,9 +111,9 @@ export function TerminalPage(props: HeadlessPageProps) {
       {...props}
       {...notice}
       onClose={close.request}
-      status={session?.status ?? "connecting"}
-      reconnect={session?.reconnect}
-      remoteOS={session?.remoteOS}
+      status={session.status}
+      reconnect={session.reconnect}
+      remoteOS={session.remoteOS}
     >
       <div className="flex items-center gap-1 px-2 py-1 bg-muted border-b border-border shrink-0">
         <div
@@ -161,9 +121,8 @@ export function TerminalPage(props: HeadlessPageProps) {
           aria-label={tr("terminalTabs")}
           className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {tabs.map(({ id, name, session: state }, index) => {
-            const label = name || (state?.shell?.split(/[\\/]/).pop() || tr("terminal")) + " " + id;
-            const shell = state?.shell;
+          {tabs.map(({ id, name, shell, exited }, index) => {
+            const label = name || (shell?.split(/[\\/]/).pop() || tr("terminal")) + " " + id;
             const showShell = shell && (name || /[\\/]/.test(shell));
             return (
               <div
@@ -187,10 +146,10 @@ export function TerminalPage(props: HeadlessPageProps) {
                 }}
                 className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 [@media(pointer:coarse)]:h-10 ${active === id ? "bg-card  text-card-foreground  shadow-sm" : "text-muted-foreground  hover:bg-card  hover:text-card-foreground "}`}
               >
-                {state?.exited ? (
+                {exited ? (
                   <span className="size-2 rounded-full bg-muted-foreground" />
-                ) : state?.status !== "connected" ? (
-                  <SessionStatusDot status={state?.status ?? "connecting"} />
+                ) : session.status !== "connected" ? (
+                  <SessionStatusDot status={session.status} />
                 ) : null}
                 {editing === id ? (
                   <Input
@@ -274,7 +233,26 @@ export function TerminalPage(props: HeadlessPageProps) {
         </Button>
       </div>
       {tabs.map(({ id }) => (
-        <TerminalSession key={id} id={id} deviceId={device.id} active={active === id} report={report} />
+        <div
+          key={id}
+          role="tabpanel"
+          id={`shell-${id}`}
+          aria-labelledby={`tab-${id}`}
+          hidden={active !== id}
+          className={active === id ? "flex flex-1 flex-col min-h-0" : "hidden"}
+        >
+          <Suspense fallback={<div className="flex-1 bg-background text-muted-foreground text-xs p-4">{tr("loadingTerminal")}</div>}>
+            <TerminalPanel
+              tabId={id}
+              active={active === id}
+              connected={session.status === "connected"}
+              error={session.error}
+              sendCtrl={session.sendCtrl}
+              onPacketSubscribe={session.subscribe}
+              onShell={report}
+            />
+          </Suspense>
+        </div>
       ))}
       <ConfirmDialog
         open={close.confirming}

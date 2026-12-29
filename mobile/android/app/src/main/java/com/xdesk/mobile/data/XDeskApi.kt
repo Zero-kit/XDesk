@@ -83,13 +83,13 @@ internal fun verifiedHealth(
     rttMs: Long,
 ): HealthInfo {
     require(status == "ok" && version is String && version.isNotBlank() &&
-        initialized is Boolean && registrationOpen is Boolean) { "Invalid XDesk health response" }
+        (initialized == null || initialized is Boolean) && registrationOpen is Boolean) { "Invalid XDesk health response" }
     return HealthInfo("ok", version, rttMs, registrationOpen)
 }
 
 class XDeskApi(
     private val cleartextServer: () -> String = { "" },
-    private val insecureTlsServer: () -> String = { "" },
+    private val serverPin: () -> ServerPin? = { null },
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val previewSlots = Semaphore(3)
@@ -123,29 +123,20 @@ class XDeskApi(
         .build()
 
     private val tlsLock = Any()
-    private var cachedInsecureUrl: String = ""
-    private var cachedInsecureClient: OkHttpClient? = null
+    private var cachedPin: ServerPin? = null
+    private var cachedPinnedClient: OkHttpClient? = null
 
-    private fun clientFor(url: HttpUrl, overrideInsecureUrl: String? = null): OkHttpClient {
+    private fun clientFor(url: HttpUrl): OkHttpClient {
         if (!url.isHttps) return cleartextClient
-        if (overrideInsecureUrl != null) {
-            return if (overrideInsecureUrl.isNotEmpty() && insecureTlsMatchesUrl(overrideInsecureUrl, url)) {
-                buildInsecureOkHttpClient(baseClient, overrideInsecureUrl)
-            } else {
-                baseClient
+        return synchronized(tlsLock) {
+            val pin = serverPin()
+            if (pin != cachedPin) {
+                cachedPinnedClient?.connectionPool?.evictAll()
+                cachedPinnedClient = pin?.let { buildPinnedClient(baseClient, it) }
+                cachedPin = pin
             }
+            if (pin != null && pin.matches(url)) checkNotNull(cachedPinnedClient) else baseClient
         }
-        val activeInsecureUrl = insecureTlsServer()
-        val insecure = synchronized(tlsLock) {
-            if (activeInsecureUrl != cachedInsecureUrl) {
-                cachedInsecureClient?.connectionPool?.evictAll()
-                cachedInsecureUrl = activeInsecureUrl
-                cachedInsecureClient = activeInsecureUrl.takeIf { it.startsWith("https://") }
-                    ?.let { buildInsecureOkHttpClient(baseClient, it) }
-            }
-            cachedInsecureClient
-        }
-        return if (insecure != null && insecureTlsMatchesUrl(activeInsecureUrl, url)) insecure else baseClient
     }
 
     private fun clientFor(rawUrl: String): OkHttpClient {
@@ -195,18 +186,17 @@ class XDeskApi(
     private fun normalizeUrl(raw: String): String =
         requireNotNull(normalizeServerUrl(raw)) { msgText(R.string.server_address_invalid) }
 
-    suspend fun fetchHealth(serverUrl: String, allowInsecureDraft: Boolean? = null): Result<HealthInfo> {
+    suspend fun fetchHealth(serverUrl: String, draft: Boolean = false, pin: ServerPin? = null): Result<HealthInfo> {
         val request = runCatching {
             Request.Builder().url("${normalizeUrl(serverUrl)}/api/health").build()
         }.getOrElse { return Result.failure(it) }
-        val overrideInsecure = when (allowInsecureDraft) {
-            null -> null
-            true -> request.url.takeIf { it.isHttps }?.let { normalizeServerUrl(serverUrl).orEmpty() }.orEmpty()
-            false -> ""
+        val activeClient = when {
+            !draft -> clientFor(request.url)
+            !request.url.isHttps -> healthDraftClient
+            pin == null -> baseClient
+            pin.matches(request.url) -> buildPinnedClient(baseClient, pin)
+            else -> return Result.failure(IOException("Certificate pin does not match the draft"))
         }
-        val activeClient = if (!request.url.isHttps && allowInsecureDraft != null) healthDraftClient
-            else clientFor(request.url, overrideInsecure)
-        val oneShotInsecure = !overrideInsecure.isNullOrEmpty() && activeClient !== baseClient
         val start = android.os.SystemClock.elapsedRealtime()
         return try {
             withTimeoutOrNull(5_000L) {
@@ -225,6 +215,9 @@ class XDeskApi(
                                         obj.text("status"), obj.text("version"),
                                         obj.flag("initialized"), obj.flag("registration_open"),
                                         android.os.SystemClock.elapsedRealtime() - start,
+                                    ).copy(
+                                        buildSha256 = obj.text("build_sha256")?.takeIf { hash -> hash.matches(Regex("[a-f0-9]{64}")) },
+                                        schemaVersion = obj.int("schema_version").takeIf { version -> version > 0 },
                                     )
                                 }
                             })
@@ -233,31 +226,35 @@ class XDeskApi(
                 }
             } ?: Result.failure(SocketTimeoutException("XDesk health check timed out"))
         } finally {
-            if (oneShotInsecure) {
+            if (draft && pin != null && activeClient !== baseClient) {
                 activeClient.connectionPool.evictAll()
             }
         }
     }
 
-    suspend fun login(serverUrl: String, username: String, password: String): Result<AuthSession> =
-        authenticate(serverUrl, "/api/auth/login", username, password)
+    suspend fun login(serverUrl: String, username: String, password: String, code: String = ""): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/login", username, password, code)
 
-    suspend fun register(serverUrl: String, username: String, password: String): Result<AuthSession> =
-        authenticate(serverUrl, "/api/auth/register", username, password)
+    suspend fun register(serverUrl: String, username: String, password: String, setupToken: String = ""): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/register", username, password, setupToken = setupToken)
 
     private suspend fun authenticate(
         serverUrl: String,
         path: String,
         username: String,
         password: String,
+        code: String = "",
+        setupToken: String = "",
     ): Result<AuthSession> =
         withContext(Dispatchers.IO) {
             runCatching {
-                require(password.encodeToByteArray().size <= 72) { msgText(R.string.password_max_bytes) }
+                passwordError(password, creating = path == "/api/auth/register")?.let { error(msgText(it)) }
                 val base = normalizeUrl(serverUrl)
                 val body = buildJsonObject {
                     put("username", username.trim())
                     put("password", password)
+                    if (code.isNotBlank()) put("code", code.trim())
+                    if (setupToken.isNotBlank()) put("setup_token", setupToken.trim())
                     put("device_name", "Android (${Build.MODEL})")
                     put("client_info", "XDesk Android ${Build.VERSION.RELEASE}")
                 }
@@ -275,10 +272,12 @@ class XDeskApi(
                         val err = runCatching { parseApiObject(text).string("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
+                                "factor_required", "invalid_factor" -> msgText(R.string.factor_required)
                                 "invalid_credentials" -> msgText(R.string.incorrect_username_or_password)
-                                "registration_closed" -> msgText(R.string.registration_closed)
+                                "registration_closed" -> msgText(if (setupToken.isBlank()) R.string.registration_closed else R.string.setup_unavailable)
                                 "username_already_exists" -> msgText(R.string.username_already_taken)
-                                "invalid_username_or_password_min_6" -> msgText(R.string.invalid_credentials_length)
+                                "password_min_15" -> msgText(R.string.password_too_short)
+                                "username_too_short", "invalid_username_or_password_min_6" -> msgText(R.string.invalid_credentials_length)
                                 "password_max_72_bytes" -> msgText(R.string.password_max_bytes)
                                 "too_many_requests" -> msgText(R.string.rate_limited)
                                 else -> msgText(R.string.request_http, resp.code)
@@ -623,6 +622,7 @@ class XDeskApi(
     }
 
     suspend fun changePassword(session: AuthSession, currentPassword: String, newPassword: String): Result<Unit> {
+        passwordError(newPassword, creating = true)?.let { return Result.failure(IllegalArgumentException(msgText(it))) }
         val body = buildJsonObject {
             put("current_password", currentPassword)
             put("new_password", newPassword)
@@ -666,8 +666,11 @@ class XDeskApi(
             parseApiObject(text).string("ticket")
         }
 
-    internal suspend fun workspace(session: AuthSession, device: String, appId: String? = null) =
-        clientFor(session.serverUrl).workspaceRequest(session, device, appId)
+    internal suspend fun accountPairing(session: AuthSession, device: String): String =
+        clientFor(session.serverUrl).accountPairingRequest(session, device)
+
+    internal suspend fun workspace(session: AuthSession, device: String, endpointKey: String, appId: String? = null) =
+        clientFor(session.serverUrl).workspaceRequest(session, device, endpointKey, appId)
 
     // Do not send or consume state before a valid controller greeting.
     suspend fun watchDeviceStatus(

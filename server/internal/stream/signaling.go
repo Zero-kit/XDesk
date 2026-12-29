@@ -11,6 +11,16 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// SignalingHTTPError retains the response status without exposing HTTP headers
+// or a response body to session callbacks.
+type SignalingHTTPError struct {
+	StatusCode int
+	cause      error
+}
+
+func (e *SignalingHTTPError) Error() string { return fmt.Sprintf("HTTP %d: %v", e.StatusCode, e.cause) }
+func (e *SignalingHTTPError) Unwrap() error { return e.cause }
+
 // DialSignaling returns a connection only after both peers have completed the
 // signaling handshake. No heartbeat, offer or application command may precede ws.ready.
 func DialSignaling(ctx context.Context, endpoint, token string) (*websocket.Conn, error) {
@@ -23,7 +33,7 @@ func DialSignaling(ctx context.Context, endpoint, token string) (*websocket.Conn
 			return nil, err
 		}
 		defer response.Body.Close()
-		return nil, fmt.Errorf("HTTP %d: %w", response.StatusCode, err)
+		return nil, &SignalingHTTPError{StatusCode: response.StatusCode, cause: err}
 	}
 
 	// A proxy can complete the upgrade without forwarding the greeting.

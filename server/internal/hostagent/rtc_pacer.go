@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+
+	"xdesk/server/internal/hostagent/rtpsend"
 	"xdesk/server/internal/stream"
 )
 
@@ -39,7 +41,7 @@ func (q *rtcVideoQueue) enqueueTracked(data []byte, hevc bool, first *atomic.Boo
 	// Capture buffers can be reused as soon as WriteSample returns.
 	var key, headersOnly bool
 	if q.av1 {
-		key = av1DecoderReady(data)
+		key = stream.AV1DecoderReady(data)
 	} else {
 		key, headersOnly = stream.AnnexBFrameKind(data, hevc)
 	}
@@ -130,19 +132,6 @@ func (q *rtcVideoQueue) writeFailed() {
 	q.requireKey()
 }
 
-// Allow short bursts at twice the encoder target, capped per frame so an
-// oversized keyframe cannot monopolize the sender for hundreds of milliseconds.
-func rtcPaceSpan(size, kbps int, key bool) time.Duration {
-	if size <= 0 || kbps <= 0 {
-		return 0
-	}
-	limit := 10 * time.Millisecond
-	if key {
-		limit = 20 * time.Millisecond
-	}
-	return min(limit, time.Duration(size)*4*time.Millisecond/time.Duration(kbps))
-}
-
 func (w *rtcWriter) sendPaced(packets []*rtp.Packet, span time.Duration, timer *time.Timer) (uint64, error) {
 	var payloadBytes uint64
 	start := time.Now()
@@ -205,12 +194,12 @@ func (w *rtcWriter) paceLoop(ps *peerSession, congested func()) {
 			}
 			retry = nil
 			retryDelay = 0
-			w.packets.SkipSamples(w.clock.advance(frame.at))
+			w.packets.SkipSamples(w.clock.Advance(frame.at))
 			packets := w.packets.Packetize(frame.data, 0)
 			if len(packets) == 0 {
 				continue
 			}
-			span := rtcPaceSpan(len(frame.data), ps.abr.Current(), frame.key)
+			span := rtpsend.PaceSpan(len(frame.data), ps.abr.Current(), frame.key)
 			payloadBytes, err := w.sendPaced(packets, span, timer)
 			if err != nil {
 				if w.ctx.Err() != nil {

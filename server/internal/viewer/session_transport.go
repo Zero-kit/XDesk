@@ -8,15 +8,33 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"xdesk/server/internal/relaywire"
+
+	"github.com/pion/webrtc/v4"
 
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/relayqueue"
 )
+
+func (s *Session) localCapabilities() stream.StreamCapabilities {
+	return stream.StreamCapabilities{
+		ProtocolVersion: stream.StreamProtocolVersion,
+		PerFrameQUIC:    true,
+		Chroma444Decode: true,
+		HDR10Decode:     !s.cfg.HDR10Unavailable && !s.hdr10Rejected.Load(),
+	}
+}
 
 func (s *Session) sendQUICOffer() {
 	a := s.attempt.Load()
 	token := a.token
-	payload := map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()}
+	payload := map[string]any{
+		"auth_token":     token,
+		"opus_datagrams": s.cb.OnPCM != nil,
+		"audio_enabled":  s.audio.On(),
+		"capabilities":   s.localCapabilities(),
+	}
 	s.addCodecPrefs(payload, s.preferredCodec(), "quic")
 	raw, _ := json.Marshal(payload)
 	s.sendSignaling(signalingMsg{
@@ -82,10 +100,11 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 	var ans struct {
-		Endpoints  []string `json:"endpoints"`
-		CertSHA256 string   `json:"cert_sha256"`
-		AuthToken  string   `json:"auth_token"`
-		Opus       bool     `json:"opus_datagrams"`
+		Endpoints    []string                  `json:"endpoints"`
+		CertSHA256   string                    `json:"cert_sha256"`
+		AuthToken    string                    `json:"auth_token"`
+		Opus         bool                      `json:"opus_datagrams"`
+		Capabilities stream.StreamCapabilities `json:"capabilities"`
 	}
 	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || (!ans.Opus && s.cb.OnPCM != nil) {
 		log.Printf("[transport] session=%s unusable QUIC answer, trying WebRTC", a.id)
@@ -93,12 +112,14 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 
+	negotiated := stream.NegotiateCapabilities(s.localCapabilities(), ans.Capabilities)
 	dialCtx, dialCancel := context.WithTimeout(s.ctx, 1200*time.Millisecond)
-	cc, err := qstream.DialHappyEyeballs(
+	cc, err := qstream.DialHappyEyeballsWithOptions(
 		dialCtx,
 		ans.Endpoints,
 		ans.CertSHA256,
 		ans.AuthToken,
+		qstream.ClientOptions{PerFrameStream: negotiated.PerFrameQUIC},
 		func(frame []byte, codec string, hdr10 bool) {
 			if !s.live(a) {
 				return
@@ -119,7 +140,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		func(seq uint16, p []byte) {
 			if s.live(a) {
 				s.mediaBytes.Add(uint64(len(p)))
-				s.audio.sequenced(seq, p)
+				s.audio.Sequenced(seq, p)
 			}
 		},
 		func(data []byte) {
@@ -173,9 +194,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		s.pcMu.Unlock()
 		return
 	}
-	pc := s.pc
-	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
-	s.earlyICE, s.remoteDescReady = nil, false
+	pc := s.detachPeerLocked()
 	s.pcMu.Unlock()
 	if pc != nil {
 		_ = pc.Close()
@@ -266,11 +285,7 @@ func (s *Session) startWSRelay(a *attempt) {
 		s.pcMu.Unlock()
 		return
 	}
-	pc := s.pc
-	s.pc = nil
-	s.earlyICE, s.remoteDescReady = nil, false
-	s.inputDC = nil
-	s.ctrlDC = nil
+	pc := s.detachPeerLocked()
 	s.connected.Store(false)
 	s.gotFirstFrame.Store(false)
 	s.pcMu.Unlock()
@@ -281,7 +296,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	if !s.live(a) {
 		return
 	}
-	s.audio.reset()
+	s.audio.Reset()
 
 	if s.cb.OnStatus != nil {
 		switch s.preferredTransport() {
@@ -310,19 +325,6 @@ func (s *Session) startWSRelay(a *attempt) {
 		return
 	}
 
-	s.relayMu.Lock()
-	if !s.live(a) {
-		s.relayMu.Unlock()
-		_ = conn.Close()
-		return
-	}
-	conn.SetReadLimit(stream.MaxVideoFrameSize + stream.RelayVideoHeader)
-	writer := newRelayWriter(conn, &s.inputSent)
-	s.relayWS = writer
-	s.relayMu.Unlock()
-	defer writer.stop()
-	defer conn.Close()
-
 	// Start capture with the requested codec and dynamic range. The normal
 	// control packet still synchronizes changes made during the handshake.
 	var initial json.RawMessage
@@ -341,11 +343,32 @@ func (s *Session) startWSRelay(a *attempt) {
 		To:        s.cfg.DeviceID,
 		SessionID: a.id,
 	})
+	secure, err := relaywire.Connect(s.ctx, conn, "desktop/"+a.id, false, s.cfg.EndpointKey)
+	if err != nil {
+		conn.Close()
+		if s.live(a) {
+			s.reconnectAttempt(a, Localized("中继验证失败，请从设备列表重新连接", "Relay authentication failed. Reconnect from My devices."))
+		}
+		return
+	}
+	s.relayMu.Lock()
+	if !s.live(a) {
+		s.relayMu.Unlock()
+		_ = conn.Close()
+		return
+	}
+
+	writer := relayqueue.New(secure, &s.inputSent)
+	s.relayWS = writer
+	s.relayMu.Unlock()
+	defer writer.Stop()
+	defer conn.Close()
+
 	s.sendCurrentPrefs()
 	a.watch.start(time.Now())
 	relayReady := false
 
-	read := stream.NewWSReader(conn)
+	read := secure.ReadMessage
 	for {
 		_, data, err := read()
 		if err != nil {
@@ -395,7 +418,7 @@ func (s *Session) startWSRelay(a *attempt) {
 			s.deliverVideo(frame, codec, data[1]&stream.RelayFlagHDR10 != 0)
 		case stream.RelayAudio:
 			s.mediaBytes.Add(uint64(len(data) - 1))
-			s.audio.packet(data[1:])
+			s.audio.Packet(data[1:])
 		case stream.RelayControl:
 			s.rxCount.Add(1)
 			s.handleControlText(data[1:])
@@ -416,4 +439,40 @@ func relayVideoFrame(data []byte) ([]byte, string) {
 		codec = "H.265"
 	}
 	return data[stream.RelayVideoHeader:len(data):len(data)], codec
+}
+
+// Detach transport handles under their own locks. Close can wait for callbacks
+// which need the same locks, so keep all I/O outside the critical sections.
+func (s *Session) closeTransports() {
+	s.wsMu.Lock()
+	ws := s.ws
+	s.ws = nil
+	s.wsMu.Unlock()
+	if ws != nil {
+		_ = ws.Close()
+	}
+
+	s.pcMu.Lock()
+	pc := s.detachPeerLocked()
+	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
+	s.closeRelay()
+
+	s.quicMu.Lock()
+	client := s.quicClient
+	s.quicClient = nil
+	s.quicMu.Unlock()
+	if client != nil {
+		client.Close()
+	}
+}
+
+// Caller holds pcMu. ICE and data channels belong to the same peer.
+func (s *Session) detachPeerLocked() *webrtc.PeerConnection {
+	pc := s.pc
+	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
+	s.earlyICE, s.remoteDescReady = nil, false
+	return pc
 }

@@ -1,7 +1,7 @@
 import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
-import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
+import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict, isTauriRuntime } from "./platform.ts";
 import type { AccountSnapshot, PreferenceFields } from "./accountSync.ts";
 
 export interface User {
@@ -39,6 +39,8 @@ export interface Device {
   online: boolean;
   controller_online?: boolean;
   privacy_active?: boolean;
+  files_available?: boolean;
+  terminal_available?: boolean;
   cpu_percent?: number;
   mem_percent?: number;
 }
@@ -60,6 +62,9 @@ export interface AuditLog {
 }
 
 export interface HealthInfo {
+  revision?: string;
+  build_sha256?: string;
+  schema_version?: number;
   status: string;
   version: string;
   initialized?: boolean;
@@ -108,6 +113,17 @@ interface AuthResponse {
 }
 
 const TOKEN_KEY = "xdesk_auth_token";
+const cookieMarker = "session:";
+function sessionHeaders(token: string): Record<string, string> {
+  return token.startsWith(cookieMarker)
+    ? { "X-XDesk-Session": token.slice(cookieMarker.length) }
+    : { Authorization: `Bearer ${token}` };
+}
+
+export function revokeBrowserSession() {
+  const token = getStoredToken();
+  if (token.startsWith(cookieMarker)) void deleteSession(token.slice(cookieMarker.length)).catch(() => {});
+}
 
 export function getStoredToken(): string {
   return readBrowserStorage(TOKEN_KEY) ?? "";
@@ -129,11 +145,12 @@ export function getOrCreateLocalDeviceId(accountScope: string): string {
 }
 
 export class ApiError extends Error {
-  constructor(
-    public readonly code: string,
-    public status: number,
-  ) {
+  readonly code: string;
+  readonly status: number;
+  constructor(code: string, status: number) {
     super(serverMessage(code));
+    this.code = code;
+    this.status = status;
     this.name = "ApiError";
   }
 }
@@ -155,9 +172,10 @@ async function request<T>(path: string, init: RequestInit = {}, session?: Reques
     "Accept-Language": locale(),
     ...(init.headers as Record<string, string> | undefined),
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  if (token) Object.assign(headers, sessionHeaders(token));
+  const browserLogin = (path === "/api/auth/login" || path === "/api/auth/register") &&
+    !isTauriRuntime() && window.location.protocol === "https:" && server === window.location.origin;
+  if (browserLogin) headers["X-XDesk-Session"] = "start";
   const transport = session?.direct ? server : getServerTransportBaseUrl(server);
   const resp = await fetch(transport + path, {
     ...init,
@@ -169,6 +187,9 @@ async function request<T>(path: string, init: RequestInit = {}, session?: Reques
   if (!resp.ok) {
     if (resp.status === 401) handleUnauthorized(token, server);
     throw new ApiError(data.error || `HTTP ${resp.status}`, resp.status);
+  }
+  if (browserLogin && data.cookie === true && data.session_id) {
+    data.token = cookieMarker + data.session_id;
   }
   return data as T;
 }
@@ -212,7 +233,7 @@ export async function fetchHealth(
     signal, credentials: "omit", cache: "no-store",
   }, { server, token: "", direct });
   if (res?.status !== "ok" || typeof res.version !== "string" || !res.version.trim() ||
-      typeof res.initialized !== "boolean" || typeof res.registration_open !== "boolean") {
+      (res.initialized !== undefined && typeof res.initialized !== "boolean") || typeof res.registration_open !== "boolean") {
     throw new ApiError("invalid_health_response", 200);
   }
   return { ...res, rttMs: Math.round(performance.now() - t0) };
@@ -222,15 +243,21 @@ export function fetchICE(): Promise<{ ice_servers: RTCIceServer[] }> {
   return timedRequest("/api/ice");
 }
 
+export function factorRequest(body?: { action: string; password: string; code: string; ticket: string }) {
+  return timedRequest<{ enabled?: boolean; secret?: string; ticket?: string; codes?: string[] }>("/api/auth/totp",
+    body ? { method: "POST", body: JSON.stringify(body) } : {});
+}
+
 export function login(
   username: string,
   password: string,
   deviceName: string,
   clientInfo?: string,
+  code?: string,
 ): Promise<AuthResponse> {
   return timedRequest<AuthResponse>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
+    body: JSON.stringify({ username, password, code, device_name: deviceName, client_info: clientInfo }),
   });
 }
 
@@ -239,10 +266,11 @@ export function register(
   password: string,
   deviceName: string,
   clientInfo?: string,
+  setupToken?: string,
 ): Promise<AuthResponse> {
   return timedRequest<AuthResponse>("/api/auth/register", {
     method: "POST",
-    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
+    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo, setup_token: setupToken }),
   });
 }
 
@@ -263,7 +291,7 @@ export async function fetchDevicePreview(id: string, refresh = false, signal?: A
   try {
     const resp = await fetch(
       `${getServerTransportBaseUrl(server)}/api/devices/${encodeURIComponent(id)}/preview${q}`,
-      { signal, headers: { Authorization: `Bearer ${token}` } },
+      { signal, headers: sessionHeaders(token), redirect: "error" },
     );
     if (signal?.aborted) return null;
     if (resp.status === 401) handleUnauthorized(token, server);
@@ -303,6 +331,14 @@ export function registerDevice(payload: Partial<Device> & { id: string; name: st
   });
 }
 
+export function assistanceInvite(id: string, revoke: boolean): Promise<{ code: string }> {
+  return timedRequest(`/api/devices/${encodeURIComponent(id)}/assistance`, { method: revoke ? "DELETE" : "POST" });
+}
+
+export function fetchHostCredential(id: string): Promise<{ token: string }> {
+  return timedRequest(`/api/devices/${encodeURIComponent(id)}/host-credential`, { method: "POST" });
+}
+
 export function updateDevice(
   id: string,
   patch: Partial<Pick<Device, "name" | "allow_remote_control" | "resolution" | "refresh_rate" | "gpu" | "codecs" | "group_name" | "notes">>,
@@ -333,6 +369,39 @@ export function sendDeviceCommand(
 
 export function listAuditLogs(last?: AuditLog, signal?: AbortSignal): Promise<{ logs: AuditLog[]; more?: boolean }> {
   return request("/api/audit-logs" + (last ? `?before=${last.created_at}&id=${last.id}` : ""), { signal });
+}
+
+// Browser manifests come from the embedded server even when a client-mode
+// override is set. Use the same HTTPS cookie / bearer handling as other APIs.
+export function fetchUpdateCatalog(channel: "stable" | "preview") {
+  return timedRequest<unknown>(`/api/releases/${channel}`, { cache: "no-store" },
+    { server: window.location.origin, token: getStoredToken(), direct: true });
+}
+
+export interface UpgradeHost {
+  id: string;
+  name: string;
+  owner: string;
+  os: string;
+  version: string;
+  online: boolean;
+  has_grant: boolean;
+  status: "legacy" | "unknown_version" | "approval_required" | "offline" | "outside_window" | "account_access_seen";
+  action: "local_required" | "review" | "candidate" | "current";
+}
+
+export interface UpgradeReport {
+  target: string;
+  minimum_host: string;
+  maximum_target: string;
+  target_in_window: boolean;
+  hosts: UpgradeHost[];
+  disabled: number;
+  at_risk: number;
+}
+
+export function checkUpgradeHosts(tag: string): Promise<UpgradeReport> {
+  return timedRequest("/api/admin/upgrade-check?target=" + encodeURIComponent(tag), { cache: "no-store" });
 }
 
 export function fetchAdminSettings(signal?: AbortSignal): Promise<AdminSettings> {
@@ -414,10 +483,12 @@ export class SignalingSocket {
   private timer: number | null = null;
   private reconnectAttempt = 0;
 
-  constructor(
-    private role: "controller" | "host",
-    private deviceId = "",
-  ) {}
+  private readonly role: "controller" | "host";
+  private readonly deviceId: string;
+  constructor(role: "controller" | "host", deviceId = "") {
+    this.role = role;
+    this.deviceId = deviceId;
+  }
 
   connect(): void {
     if (this.attempt || !getStoredToken()) return;
@@ -640,5 +711,13 @@ export function cancelDeviceUpdateTask(deviceId: string, id: string, endWaiting 
 export function reportDeviceUpdateTask(id: string, status: DeviceUpdateTask["status"], version = "", error = ""): Promise<void> {
   return timedRequest(`/api/update-device/task/${encodeURIComponent(id)}`, {
     method: "POST", body: JSON.stringify({ status, version, error }),
+  });
+}
+
+export function requestAccountPairing(deviceId: string, publicKey: string) {
+  return timedRequest<{sealed: string}>(`/api/devices/${encodeURIComponent(deviceId)}/account-pairing`, {
+    method: "POST",
+    body: JSON.stringify({ public_key: publicKey }),
+    cache: "no-store",
   });
 }

@@ -4,7 +4,8 @@ import { DeviceDetailsDialog, deviceVersionLabel } from "./DeviceDialog";
 import { DeviceActionMenu } from "./DeviceActionMenu";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
-import { tr } from "../../i18n/index.ts";
+import { remoteTools } from "../../lib/remoteTools";
+import { locale, tr } from "../../i18n/index.ts";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { PreviewState } from "../../hooks/useDevicePreviews";
 import {
@@ -43,6 +44,8 @@ interface DeviceCardProps {
   policyMessage: string;
   onRegisterEl: (id: string, el: HTMLElement, notify: (state: PreviewState) => void) => () => void;
   favorite?: boolean;
+  connectedAt?: number;
+  recentRtt?: number;
   onToggleFavorite?: () => void;
   onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode) => void;
@@ -90,6 +93,8 @@ export function DeviceCard({
   policyMessage,
   onRegisterEl,
   favorite,
+  connectedAt,
+  recentRtt,
   onToggleFavorite,
   onConnect,
   onOpenTool,
@@ -144,6 +149,7 @@ export function DeviceCard({
   const blockSelfConnect = mode === "desktop" && isSelf;
   const connectionLabel = isMobileSharing ? tr("watchScreen") : tr("connectLabel");
   const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
+  const tools = remoteTools(d, !canConnect);
   const canPreview = canConnect && !isMobileDevice && d.privacy_active === false;
   const article = useRef<HTMLElement>(null);
   const [{ url: previewUrl, refreshing: refreshingPreview }, setPreview] = useState<PreviewState>({});
@@ -158,7 +164,7 @@ export function DeviceCard({
   const displayDetails = [d.resolution, d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : ""].filter(Boolean);
   const details = [
     ...displayDetails,
-    d.codecs
+    (d.codecs ?? "")
       .split(",")
       .map((c) => c.trim())
       .filter(Boolean)
@@ -353,6 +359,14 @@ export function DeviceCard({
           </div>
         </header>
 
+        {((connectedAt ?? 0) > 0 || recentRtt != null) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+            {!!connectedAt && connectedAt > 0 && <span>{tr("lastConnection", new Date(connectedAt).toLocaleString(locale(), {
+              month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+            }))}</span>}
+            {recentRtt != null && <span>{tr("recentStreamLatency", recentRtt)}</span>}
+          </div>
+        )}
         {(version || secondaryInfo || showForwarding) && (
           <div className="flex min-h-[18px] flex-wrap items-center gap-x-2 gap-y-1">
             {version && (
@@ -501,29 +515,29 @@ export function DeviceCard({
                 </DropdownMenu>
               )}
             </div>
-            {!isMobileDevice && (
-              <>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  className="px-2.5"
-                  aria-label={tr("fileManager")}
-                  onClick={() => onOpenTool(d, "files")}
-                >
-                  <FolderOpen className="w-4 h-4" />
-                  {tr("files")}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  className="px-2.5"
-                  aria-label={tr("remoteTerminal")}
-                  onClick={() => onOpenTool(d, "terminal")}
-                >
-                  <Terminal className="w-4 h-4" />
-                  {tr("terminal")}
-                </Button>
-              </>
+            {tools.files && (
+              <Button
+                variant="secondary"
+                size="md"
+                className="px-2.5"
+                aria-label={tr("fileManager")}
+                onClick={() => onOpenTool(d, "files")}
+              >
+                <FolderOpen className="w-4 h-4" />
+                {tr("files")}
+              </Button>
+            )}
+            {tools.terminal && (
+              <Button
+                variant="secondary"
+                size="md"
+                className="px-2.5"
+                aria-label={tr("remoteTerminal")}
+                onClick={() => onOpenTool(d, "terminal")}
+              >
+                <Terminal className="w-4 h-4" />
+                {tr("terminal")}
+              </Button>
             )}
           </div>
         ) : !isMobileDevice && !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (

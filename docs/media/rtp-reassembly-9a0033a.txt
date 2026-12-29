@@ -1,0 +1,23 @@
+go version go1.27.4 darwin/arm64
+9a0033a7da4b7e74d6579ae0e11aaa01388153b9bccffb347320992eeab02adb
+goos: darwin
+goarch: arm64
+pkg: xdesk/server/internal/viewer/reassembly
+cpu: Apple M1 Pro
+BenchmarkReassembleVideo/H264-24KiB-8         	  179686	      7194 ns/op	3416.34 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H264-24KiB-8         	  141096	     10535 ns/op	2332.79 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H264-24KiB-8         	  115237	     13575 ns/op	1810.34 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H264-24KiB-8         	  169977	      8628 ns/op	2848.44 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H264-24KiB-8         	  175170	      6347 ns/op	3872.37 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-24KiB-8         	  181899	      6323 ns/op	3886.87 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-24KiB-8         	  178020	      6615 ns/op	3715.45 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-24KiB-8         	  182052	      6397 ns/op	3841.99 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-24KiB-8         	  175659	      7612 ns/op	3228.68 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-24KiB-8         	  157393	      7874 ns/op	3121.01 MB/s	   27288 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-256KiB-8        	   15613	     72755 ns/op	3603.11 MB/s	  270375 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-256KiB-8        	   17334	     67632 ns/op	3876.02 MB/s	  270373 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-256KiB-8        	   18172	     67657 ns/op	3874.60 MB/s	  270373 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-256KiB-8        	   16996	     69971 ns/op	3746.45 MB/s	  270374 B/op	       2 allocs/op
+BenchmarkReassembleVideo/H265-256KiB-8        	   15870	     73288 ns/op	3576.92 MB/s	  270374 B/op	       2 allocs/op
+PASS
+ok  	xdesk/server/internal/viewer/reassembly	19.055s

@@ -4,6 +4,9 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/capture"
 )
 
 func TestVideoSendRates(t *testing.T) {
@@ -21,9 +24,9 @@ func TestVideoSendRates(t *testing.T) {
 func TestQUICEncoderBacklogUsesExistingABR(t *testing.T) {
 	a := new(Agent)
 	ps := &peerSession{
-		rootCtx: context.Background(), abr: newHostABR(12000),
+		rootCtx: context.Background(), abr: adaptation.New(12000),
 		videoTrack: &quicSampleWriter{}, bitrateCh: make(chan int, 1),
-		applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
+		applied: capture.State{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
 	}
 	c := newCaptureCounters(ps)
 	t0 := time.Unix(10, 0)
@@ -57,22 +60,18 @@ func TestQUICEncoderBacklogUsesExistingABR(t *testing.T) {
 
 func TestEncoderBacklogDoesNotBlockProducer(t *testing.T) {
 	for _, track := range []SampleWriter{&quicSampleWriter{}, &rtcWriter{}, &wsSampleWriter{}} {
-		c := newCaptureCounters(&peerSession{videoTrack: track, abr: newHostABR(12000)})
-		q := newEncoderOutputQueue[int](c)
+		c := newCaptureCounters(&peerSession{videoTrack: track, abr: adaptation.New(12000)})
 		for range 5 {
-			q.push(1, true)
-			for range 8 {
-				q.push(2, false)
-			}
+			c.RecordOverflow()
 		}
-		if got := c.overflows.Load(); got != 5 {
+		if got := c.DropCount(); got != 5 {
 			t.Fatalf("%T lost %d chains, want 5", track, got)
 		}
 		if _, direct := track.(*quicSampleWriter); direct {
-			if len(c.overflowAt) != 2 {
+			if len(c.Overflows()) != 2 {
 				t.Fatal("missing bounded QUIC congestion notifications")
 			}
-		} else if c.overflowAt != nil {
+		} else if c.Overflows() != nil {
 			t.Fatalf("%T has duplicate congestion feedback", track)
 		}
 	}
@@ -82,17 +81,13 @@ func TestEncoderBacklogRetunesDirectMFTBeforeStatsTick(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ps := &peerSession{
-		rootCtx: ctx, abr: newHostABR(12000),
+		rootCtx: ctx, abr: adaptation.New(12000),
 		videoTrack: &quicSampleWriter{}, bitrateCh: make(chan int, 1),
-		applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "DXGI + D3D11 + Hardware MFT H.264"},
+		applied: capture.State{FPS: 120, Bitrate: 12000, Pipeline: "DXGI + D3D11 + Hardware MFT H.264"},
 	}
 	c := newCaptureCounters(ps)
-	q := newEncoderOutputQueue[int](c)
 	for range 2 {
-		q.push(0, true)
-		for range 4 {
-			q.push(1, false)
-		}
+		c.RecordOverflow()
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); new(Agent).reportRates(ctx, ps, c) }()
@@ -106,4 +101,47 @@ func TestEncoderBacklogRetunesDirectMFTBeforeStatsTick(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestOnDemandIDRRequestPath(t *testing.T) {
+	ps := &peerSession{keyframes: make(chan struct{}, 1)}
+	ps.requestKeyframe()
+	select {
+	case <-ps.keyframes:
+	default:
+		t.Fatal("initial keyframe request was dropped")
+	}
+	// Cooldown suppresses an immediate duplicate.
+	ps.requestKeyframe()
+	select {
+	case <-ps.keyframes:
+		t.Fatal("duplicate request bypassed 300ms cooldown")
+	default:
+	}
+
+}
+func TestActiveAutoAV1Pressure(t *testing.T) {
+	ps := &peerSession{autoAV1: true, targetCodec: codecAV1, applied: capture.State{EncodedCodec: codecAV1}}
+	if !ps.av1Overloaded(true) || ps.av1Overloaded(false) {
+		t.Fatal("pressure did not expire")
+	}
+	ps.probing.Store(true)
+	if ps.av1Overloaded(true) {
+		t.Fatal("pressure from route probe")
+	}
+	ps.probing.Store(false)
+	ps.standby.Store(true)
+	if ps.av1Overloaded(true) {
+		t.Fatal("pressure from standby route")
+	}
+	ps.standby.Store(false)
+	ps.applied.EncodedCodec = codecHEVC
+	if ps.av1Overloaded(true) {
+		t.Fatal("pressure from fallback encoder")
+	}
+	ps.applied.EncodedCodec = codecAV1
+	ps.autoAV1 = false
+	if ps.av1Overloaded(true) {
+		t.Fatal("pressure from manual codecAV1")
+	}
 }

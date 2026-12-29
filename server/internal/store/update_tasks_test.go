@@ -2,9 +2,14 @@ package store
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 func TestUpdateTaskAndroidRebuildRequiresTargetBuild(t *testing.T) {
@@ -253,4 +258,24 @@ func TestScheduleUpdateAfterLocalChannelOverride(t *testing.T) {
 	target.PolicyRevision = policy.Revision
 	_, err = s.CreateUpdateTask(target, audit)
 	must(err)
+}
+
+func TestSharedVersionOrdering(t *testing.T) {
+	data, err := os.ReadFile("../../../config/testdata/semver.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		fields := strings.Fields(line)
+		a, b, want := fields[0], fields[1], fields[2]
+		if want == "invalid" {
+			if ValidUpdateTag("v"+a) || satisfiesUpdateTarget(&UpdateTask{Version: a}, TaskReport{Version: b}) {
+				t.Errorf("invalid version accepted: %s", a)
+			}
+			continue
+		}
+		if !ValidUpdateTag("v"+a) || !ValidUpdateTag("v"+b) || strconv.Itoa(semver.Compare("v"+a, "v"+b)) != want {
+			t.Errorf("version precedence: %s", line)
+		}
+	}
 }

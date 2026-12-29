@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+
+	"xdesk/server/internal/hostagent/capture"
 )
 
 // Keep only the newest visibility change. Both the live graph and its CLI
@@ -47,18 +49,19 @@ func (v *waylandVisibility) current(fallback int) int {
 	switch {
 	case n == 0:
 		return fallback
-	case n == backgroundFPS:
+	case n == capture.BackgroundFPS:
 		return n
-	case v.foreground > backgroundFPS && n == v.initial:
+	case v.foreground > capture.BackgroundFPS && n == v.initial:
 		return v.foreground
 	default:
-		return captureFPS(n, v.refresh())
+		return capture.FPS(n, v.refresh())
 	}
 }
 
-// With gst-launch the graph itself has to reopen. Keep the authorization
-// and input session alive, and always reap the previous child first.
-func (v *waylandVisibility) runLegacy(ctx context.Context, initial int, run func(context.Context, int) error) error {
+// Both gst-launch and the DMA-BUF encoder reopen at a different FPS.
+// Keep the authorization and inputs alive, waiting for the old consumer
+// to release its PipeWire remote before requesting a new one.
+func (v *waylandVisibility) runAtVisibleFPS(ctx context.Context, initial int, run func(context.Context, int) error) error {
 	for ctx.Err() == nil {
 		fps := v.current(initial)
 		child, cancel := context.WithCancel(ctx)

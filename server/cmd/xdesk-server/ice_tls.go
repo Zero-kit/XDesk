@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"xdesk/server/internal/auth"
@@ -75,6 +76,9 @@ func (s *Server) issueEmbeddedTURNCredentials(r *http.Request) (string, string) 
 }
 
 func (s *Server) validTURNSession(sessionID string) bool {
+	if strings.HasPrefix(sessionID, auth.HostGrantPrefix) {
+		return s.store.HostGrantSessionActive(sessionID)
+	}
 	_, err := s.store.GetSession(sessionID)
 	return err == nil
 }

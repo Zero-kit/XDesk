@@ -20,6 +20,8 @@ def release(tag, draft=False):
         "XDesk.dmg", "XDesk.deb", "XDesk.AppImage", f"XDesk-android-{tag}.apk",
         f"XDesk-android-build-17-{'a' * 64}.txt",
     ]
+    names += [name + ".ed25519" for name in names
+              if name.endswith(("-setup.exe", ".msi", ".dmg", ".deb", ".AppImage", ".apk"))]
     return {
         "tagName": tag, "isDraft": draft, "isPrerelease": "-" in tag, "databaseId": 1,
         "assets": [{"name": name, "state": "uploaded", "size": 100, "digest": "sha256:" + "a" * 64} for name in names],
@@ -45,6 +47,14 @@ class PromoteReleaseImageTest(unittest.TestCase):
                 asset["size"] = 0
         with self.assertRaisesRegex(ValueError, r"SHA256SUMS-macos\.txt.*\.msi"):
             promotion.check_release(candidate, tag, draft=False)
+
+    def test_missing_update_signature_blocks_draft(self):
+        tag = "v1.2.3"
+        for name in ("XDesk.dmg", f"XDesk-android-{tag}.apk"):
+            draft = release(tag, draft=True)
+            draft["assets"] = [a for a in draft["assets"] if a["name"] != name + ".ed25519"]
+            with self.assertRaisesRegex(ValueError, "ed25519"):
+                promotion.check_release(draft, tag, draft=True)
 
     def test_compares_all_pages_and_keeps_channels_separate(self):
         pages = [

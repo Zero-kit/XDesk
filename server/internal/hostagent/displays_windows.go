@@ -1,29 +1,24 @@
 package hostagent
 
 import (
+	"context"
 	"fmt"
 	"hash/crc32"
 	"image"
 	"sort"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/winservice"
+	"xdesk/server/internal/winvideo"
+
 	"golang.org/x/sys/windows"
 )
 
-type winOutput struct {
-	DisplayInfo
-	left, top                int
-	adapter, index, rotation int
-	device                   string
-	monitor                  uintptr
-	vendor                   uint32
-}
-
 type winDisplayTopology struct {
-	outputs map[uint32]winOutput
+	outputs map[uint32]capture.Output
 	bounds  image.Rectangle
 }
 
@@ -51,118 +46,21 @@ func init() {
 	}
 }
 
-// Only DXGI_ERROR_NOT_FOUND signals the end of an enumeration. Treating
-// access loss or a device reset as an empty desktop can create a second screen.
-func enumDisplayObject(parent *comObj, index int) (*comObj, error) {
-	var v *comObj
-	hr := uint32(parent.call(7, index, unsafe.Pointer(&v)))
-	if hr == 0x887a0002 {
-		return nil, nil
-	}
-	if int32(hr) < 0 || v == nil {
-		return nil, fmt.Errorf("DXGI enumeration HRESULT=0x%08x", hr)
-	}
-	return v, nil
-}
-
-// Enumerate actual attached DXGI outputs. Device names stay independent of
-// adapter enumeration order. A zero ID always requests the current primary.
-func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func(winOutput, *comObj, *comObj) bool) error {
-	if unsafe.Sizeof(uintptr(0)) != 8 {
-		return fmt.Errorf("DXGI requires a 64-bit host")
-	}
-	if err := procFactory.Find(); err != nil {
-		return err
-	}
-	var f *comObj
-	hr, _, _ := procFactory.Call(uintptr(unsafe.Pointer(&iidFactory)), uintptr(unsafe.Pointer(&f)))
-	if err := checkHR("CreateDXGIFactory1", hr); err != nil {
-		return err
-	}
-	defer f.release()
-	for i := 0; ; i++ {
-		a, e := enumDisplayObject(f, i)
-		if e != nil || a == nil {
-			return e
-		}
-		for j := 0; ; j++ {
-			o, e := enumDisplayObject(a, j)
-			if e != nil {
-				a.release()
-				return e
-			}
-			if o == nil {
-				break
-			}
-			var d outputDesc
-			if hr := o.call(7, unsafe.Pointer(&d)); int32(hr) < 0 {
-				o.release()
-				a.release()
-				return fmt.Errorf("DXGI output description HRESULT=0x%08x", uint32(hr))
-			}
-			if d.Attached != 0 && d.Right > d.Left && d.Bottom > d.Top {
-				name := syscall.UTF16ToString(d.Name[:])
-				id := crc32.ChecksumIEEE([]byte(name))
-				if id == 0 {
-					id = 1
-				}
-				adapter, ok := adapters[id]
-				if !ok {
-					o.release()
-					a.release()
-					return fmt.Errorf("display topology changed during enumeration")
-				}
-				if adapter.owned {
-					id = adapter.ownedID
-				}
-				main := d.Left == 0 && d.Top == 0
-				var dm devModeW
-				dm.DmSize = uint16(unsafe.Sizeof(dm))
-				hz, rotation := 0, 0
-				if ok, _, _ := procEnumDisplaySettings.Call(uintptr(unsafe.Pointer(&d.Name[0])), ^uintptr(0), uintptr(unsafe.Pointer(&dm))); ok != 0 {
-					hz = int(dm.DmDisplayFrequency)
-					rotation = rotationDegreesForDisplayOrientation(dm.DmDisplayOrientation)
-				} else if d.Rotation >= 1 && d.Rotation <= 4 {
-					rotation = int(d.Rotation-1) * 90
-				}
-				info := DisplayInfo{ID: id, IsVirtual: adapter.virtual, Managed: adapter.owned, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
-				if adapter.owned && ownerModeList {
-					if value, ok := vddDevices.Load(id); ok {
-						dev := value.(*virtualDevice)
-						info.Name = fmt.Sprintf("虚拟屏 %d", dev.slot)
-						info.NameEN = fmt.Sprintf("Virtual %d", dev.slot)
-						info.automatic = dev.automatic
-					}
-					info.Modes = supportedWindowsModes(adapter.ownedID, d.Name)
-				}
-				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation, strings.ToUpper(name), d.Monitor, 0}, a, o) {
-					o.release()
-					a.release()
-					return nil
-				}
-			}
-			o.release()
-		}
-		a.release()
-	}
-}
-
 func ListDisplays() []DisplayInfo {
 	list, _ := displaySnapshot()
 	return list
 }
 func displaySnapshot() ([]DisplayInfo, bool) {
 	adapters := windowsAdapters()
-	var outputs []winOutput
-	cache := winDisplayTopology{outputs: make(map[uint32]winOutput)}
-	err := walkOutputs(adapters, true, func(d winOutput, _, _ *comObj) bool {
+	var outputs []capture.Output
+	cache := winDisplayTopology{outputs: make(map[uint32]capture.Output)}
+	err := capture.Outputs(windowsOutputResolver(adapters, true), func(d capture.Output) {
 		outputs = append(outputs, d)
 		cache.outputs[d.ID] = d
-		cache.bounds = cache.bounds.Union(image.Rect(d.left, d.top, d.left+d.Width, d.top+d.Height))
+		cache.bounds = cache.bounds.Union(image.Rect(d.Left, d.Top, d.Left+d.Width, d.Top+d.Height))
 		if d.IsMain {
 			cache.outputs[0] = d
 		}
-		return false
 	})
 	names := windowsMonitorNames()
 	sort.SliceStable(outputs, func(i, j int) bool {
@@ -170,11 +68,11 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 		if a.IsMain != b.IsMain {
 			return a.IsMain
 		}
-		if a.left != b.left {
-			return a.left < b.left
+		if a.Left != b.Left {
+			return a.Left < b.Left
 		}
-		if a.top != b.top {
-			return a.top < b.top
+		if a.Top != b.Top {
+			return a.Top < b.Top
 		}
 		return a.ID < b.ID
 	})
@@ -183,7 +81,7 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 	for _, output := range outputs {
 		d := output.DisplayInfo
 		if !d.Managed {
-			name := names[output.device]
+			name := names[output.Device]
 			if !d.IsVirtual {
 				physical++
 			}
@@ -214,37 +112,6 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 	return list, true
 }
 
-func findOutput(id uint32, owner *desktopGPU) (winOutput, error) {
-	var selected winOutput
-	err := walkOutputs(windowsAdapters(), false, func(d winOutput, a, o *comObj) bool {
-		if d.ID != id && !(id == 0 && d.IsMain) {
-			return false
-		}
-		selected = d
-		if owner == nil {
-			var desc adapterDesc
-			if int32(a.call(8, unsafe.Pointer(&desc))) >= 0 {
-				selected.vendor = desc.Vendor
-			}
-		} else {
-			a.call(1)
-			o.call(1)
-			owner.keep(a)
-			owner.keep(o)
-			owner.adapter = a
-			owner.output = o
-		}
-		return true
-	})
-	if err != nil {
-		return selected, err
-	}
-	if selected.ID == 0 {
-		return selected, fmt.Errorf("display %d is no longer attached", id)
-	}
-	return selected, nil
-}
-
 func injectMouseOnDisplay(id uint32, nx, ny float64) {
 	cache := outputCache.Load()
 	if cache == nil {
@@ -259,11 +126,56 @@ func injectMouseOnDisplay(id uint32, nx, ny float64) {
 		return
 	}
 	// Normalize against the same physical DXGI snapshot as the output.
-	x := absoluteAxis(nx, d.left, d.Width, cache.bounds.Min.X, cache.bounds.Dx())
-	y := absoluteAxis(ny, d.top, d.Height, cache.bounds.Min.Y, cache.bounds.Dy())
+	x := absoluteAxis(nx, d.Left, d.Width, cache.bounds.Min.X, cache.bounds.Dx())
+	y := absoluteAxis(ny, d.Top, d.Height, cache.bounds.Min.Y, cache.bounds.Dy())
 	const virtualDesk = 0x4000
 	in := mouseInputStruct{Type: inputMouse, Mi: mouseInput{Dx: x, Dy: y, DwFlags: mouseEventMove | mouseEventAbsolute | virtualDesk}}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	})
+}
+
+func windowsOutputResolver(adapters map[uint32]adapterInfo, ownerModeList bool) capture.ResolveOutput {
+	return func(d winvideo.OutputDesc) (DisplayInfo, int, error) {
+		name := syscall.UTF16ToString(d.Name[:])
+		id := crc32.ChecksumIEEE([]byte(name))
+		if id == 0 {
+			id = 1
+		}
+		adapter, ok := adapters[id]
+		if !ok {
+			return DisplayInfo{}, 0, fmt.Errorf("display topology changed during enumeration")
+		}
+		if adapter.owned {
+			id = adapter.ownedID
+		}
+		main := d.Left == 0 && d.Top == 0
+		var dm devModeW
+		dm.DmSize = uint16(unsafe.Sizeof(dm))
+		hz, rotation := 0, 0
+		if ok, _, _ := procEnumDisplaySettings.Call(uintptr(unsafe.Pointer(&d.Name[0])), ^uintptr(0), uintptr(unsafe.Pointer(&dm))); ok != 0 {
+			hz = int(dm.DmDisplayFrequency)
+			rotation = capture.RotationDegrees(dm.DmDisplayOrientation)
+		} else if d.Rotation >= 1 && d.Rotation <= 4 {
+			rotation = int(d.Rotation-1) * 90
+		}
+		info := DisplayInfo{ID: id, IsVirtual: adapter.virtual, Managed: adapter.owned, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
+		if adapter.owned && ownerModeList {
+			if value, ok := vddDevices.Load(id); ok {
+				dev := value.(*virtualDevice)
+				info.Name = fmt.Sprintf("虚拟屏 %d", dev.slot)
+				info.NameEN = fmt.Sprintf("Virtual %d", dev.slot)
+				info.Automatic = dev.automatic
+			}
+			info.Modes = supportedWindowsModes(adapter.ownedID, d.Name)
+		}
+
+		return info, rotation, nil
+	}
+}
+func withCapturePlatform(ctx context.Context, _ *Agent, _ *peerSession) context.Context {
+	return capture.WithDesktop(ctx, capture.Desktop{
+		Transitioning: displayTransition.Load,
+		Resolve:       func() capture.ResolveOutput { return windowsOutputResolver(windowsAdapters(), false) },
 	})
 }

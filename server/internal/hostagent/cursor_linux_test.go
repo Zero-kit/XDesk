@@ -49,7 +49,7 @@ func TestNativeWaylandDoesNotSampleXWayland(t *testing.T) {
 	defer s.close()
 	for _, pipeline := range []string{"", "PipeWire", "wf-recorder", "kmsgrab+h264_vaapi"} {
 		o, ok := s.read(0, pipeline)
-		if !ok || !o.CursorShowing || !o.bounds.Empty() || !o.warpTarget.Empty() {
+		if !ok || !o.CursorShowing || !o.Bounds.Empty() || !o.WarpTarget.Empty() {
 			t.Fatalf("unexpected native Wayland sample for %s: %+v", pipeline, o)
 		}
 	}

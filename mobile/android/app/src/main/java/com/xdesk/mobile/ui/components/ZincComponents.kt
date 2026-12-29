@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.xdesk.mobile.ui.theme.BrandBackground
 import com.xdesk.mobile.ui.theme.MotionTokens
 import com.xdesk.mobile.ui.theme.XDeskColors
@@ -299,12 +300,13 @@ fun ZincDialog(
     danger: Boolean = false,
     dismissText: String = msgText(R.string.cancel),
     dismissEnabled: Boolean = true,
+    securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = XDeskColors
     Dialog(
         onDismissRequest = { if (dismissEnabled) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = securePolicy),
     ) {
         Surface(
             modifier = Modifier

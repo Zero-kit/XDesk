@@ -19,6 +19,10 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/capturepipe"
+	hostinput "xdesk/server/internal/hostagent/input"
 	"xdesk/server/internal/messages"
 )
 
@@ -28,25 +32,26 @@ const (
 )
 
 // tryWaylandNativeCapture attempts native Wayland capture without X11:
-// 1. xdg-desktop-portal ScreenCast + PipeWire via GStreamer (GNOME / KDE / wlroots)
+// 1. xdg-desktop-portal ScreenCast + PipeWire via DMA-BUF or GStreamer (GNOME / KDE / wlroots)
 // 2. wf-recorder H.264 video pipe (wlroots: Sway / Hyprland)
 // A handled portal session must never fall back to an unselected source.
-func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitrateKbps int) bool {
-	if !isLinuxWayland() {
+func tryWaylandNativeCapture(ps *peerSession, inputs *heldInputs, ctx context.Context, track SampleWriter, fps, bitrateKbps int) bool {
+	if !capture.IsWayland() {
 		return false
 	}
-	ctrl := controls(ctx)
+	ctrl := capture.OptionsFrom(ctx)
 	limited := func() {
-		if ps := ctrl.peer; ps != nil && ctx.Err() == nil {
+		if ps != nil && ctx.Err() == nil {
 			msg, _ := messages.Marshal(map[string]any{"type": "shortcut.notice", "message": "wayland_input_limited"})
 			ps.sendControl(ctx, msg, false, false)
 		}
 	}
-	if gstPath, err := exec.LookPath("gst-launch-1.0"); err == nil {
-		portal, err := openWaylandPortal(ctx, ctrl.remoteCursor)
+	gstPath, gstErr := exec.LookPath("gst-launch-1.0")
+	if gstErr == nil || capture.WaylandMediaEnabled() {
+		portal, err := openWaylandPortal(ctx, ctrl.RemoteCursor)
 		if err == nil {
 			defer portal.close()
-			if ps := ctrl.peer; ps != nil && ctrl.inputs != nil {
+			if ps != nil && inputs != nil {
 				input := &portalInput{send: portal.send, desktopGranted: portal.granted == 3}
 				if portal.cursorMode == portalCursorMetadata && portal.granted&2 != 0 {
 					input.cursor = portal.readCursor
@@ -63,12 +68,12 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 				if !live {
 					return true
 				}
-				defer portal.releaseOnClose(ctrl.inputs, ps, input)()
+				defer portal.releaseOnClose(inputs, ps, input)()
 				if portal.granted != 3 {
 					limited()
 				}
 			}
-			err = runWaylandGStreamerPipeWire(portal.ctx, gstPath, portal, track, fps, bitrateKbps)
+			err = runAuthorizedWayland(portal, gstPath, track, fps, bitrateKbps)
 			if ctx.Err() == nil {
 				log.Printf("[capture] linux portal stream ended: %v", err)
 			}
@@ -76,13 +81,13 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 			return true
 		}
 		log.Printf("[capture] linux wayland portal unavailable: %v", err)
-		if ctx.Err() != nil || err == errPortalDenied {
+		if ctx.Err() != nil || err == errPortalDenied || capture.WaylandMediaEnabled() {
 			return true
 		}
 	}
 	limited()
 	if wfPath, err := exec.LookPath("wf-recorder"); err == nil {
-		err := refreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, bitrateKbps int) error {
+		err := capture.RefreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, bitrateKbps int) error {
 			return runWaylandWFRecorder(child, wfPath, track, fps, bitrateKbps)
 		})
 		if ctx.Err() != nil {
@@ -91,6 +96,22 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 		log.Printf("[capture] linux wf-recorder exited: %v", err)
 	}
 	return false
+}
+
+// Never change sources after the user selected a portal stream. Each new
+// consumer gets a fresh restricted remote from the same portal session.
+func runAuthorizedWayland(p *waylandPortal, gstPath string, track SampleWriter, fps, rate int) error {
+	if capture.WaylandMediaEnabled() {
+		err := p.visibility.runAtVisibleFPS(p.ctx, fps, func(ctx context.Context, currentFPS int) error {
+			return capture.RunWaylandMedia(ctx, p, track, currentFPS, rate)
+		})
+		if err == nil || p.ctx.Err() != nil || gstPath == "" {
+			return err
+		}
+		log.Printf("[capture] DMA-BUF unavailable, using GStreamer on the same portal: %v", err)
+		fps = p.visibility.current(fps)
+	}
+	return runWaylandGStreamerPipeWire(p.ctx, gstPath, p, track, fps, rate)
 }
 
 //go:embed wayland_portal.py
@@ -114,8 +135,8 @@ type waylandPortal struct {
 	cursorStarted, closed bool
 	watch                 waylandCursorWatch
 	cursorOpenFailed      bool
-	cursorFilter          waylandCursorFilter
-	motion                waylandPointerMotion
+	cursorFilter          hostinput.WaylandFilter
+	motion                hostinput.WaylandMotion
 }
 
 // Portal revocation must release ownership even if the encoder is slow to
@@ -127,29 +148,29 @@ func (p *waylandPortal) releaseOnClose(inputs *heldInputs, ps *peerSession, inpu
 }
 
 type waylandCursorWatch interface {
-	read() cursorObservation
+	read() hostinput.Observation
 	close()
 }
 
-// Start only after GStreamer has negotiated the authorized source. The
+// Start only after video capture has negotiated the authorized source. The
 // observer never blocks the video startup, input reader or sampling tick.
-func (p *waylandPortal) readCursor() cursorObservation {
+func (p *waylandPortal) readCursor() hostinput.Observation {
 	p.cursorMu.Lock()
 	defer p.cursorMu.Unlock()
 	if p.closed || p.ctx == nil || p.ctx.Err() != nil || p.cursorMode != portalCursorMetadata || p.granted&2 == 0 {
-		return cursorObservation{CursorSample: CursorSample{CursorShowing: true}}
+		return hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true}}
 	}
 	if !p.cursorStarted {
 		p.cursorStarted = true
 		p.cursorWG.Add(1)
 		go p.openCursor()
 	}
-	sample := cursorObservation{CursorSample: CursorSample{CursorShowing: true}, cursorMissing: true, cursorLost: p.cursorOpenFailed}
+	sample := hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true}, Missing: true, Lost: p.cursorOpenFailed}
 	if p.watch != nil {
 		sample = p.watch.read()
 	}
-	sample = p.cursorFilter.observe(sample, time.Now(), p.motion.sequence.Load())
-	if sample.cursorLost {
+	sample = p.cursorFilter.Observe(sample, time.Now(), p.motion.Sequence())
+	if sample.Lost {
 		p.cursorOpenFailed = true
 		if watch := p.watch; watch != nil {
 			p.watch = nil
@@ -169,7 +190,7 @@ func (p *waylandPortal) openCursor() {
 	}()
 	// Each PipeWire client requires its own restricted connection. Do not
 	// duplicate the media socket or fall back to a default PipeWire server.
-	fd, err := p.pipewireFD()
+	fd, err := p.PipewireFD()
 	if err != nil {
 		log.Printf("[cursor] portal metadata remote unavailable: %v", err)
 		return
@@ -223,7 +244,7 @@ func openWaylandPortal(ctx context.Context, drawMouse bool) (*waylandPortal, err
 	cursor := "0"
 	if drawMouse {
 		cursor = "1"
-		if waylandCursorSupported && controls(ctx).cursorOverlay {
+		if waylandCursorSupported && capture.OptionsFrom(ctx).CursorOverlay {
 			cursor = "overlay"
 		}
 	} else if waylandCursorSupported {
@@ -289,13 +310,13 @@ func (p *waylandPortal) send(kind byte, x, y float64) {
 	if _, err := p.conn.Write(buf[:]); err != nil {
 		_ = p.conn.Close()
 	} else if p.cursorMode == portalCursorMetadata {
-		p.motion.record(kind, x, y)
+		p.motion.Record(kind, x, y)
 	}
 }
 
 // A node ID is scoped to the portal's PipeWire remote. Obtain a fresh
 // restricted descriptor for every restart, never the global PipeWire socket.
-func (p *waylandPortal) pipewireFD() (*os.File, error) {
+func (p *waylandPortal) PipewireFD() (*os.File, error) {
 	p.remoteMu.Lock()
 	defer p.remoteMu.Unlock()
 	p.writeMu.Lock()
@@ -332,10 +353,10 @@ func (p *waylandPortal) pipewireFD() (*os.File, error) {
 // request on the capture generation so its callback can report a fallback
 // when the portal only offers hidden or separate metadata cursors.
 func (p *waylandPortal) observeCapture(ctx context.Context, track SampleWriter, fps, bitrateKbps int) SampleWriter {
-	ctrl := controls(ctx)
-	ctrl.remoteCursor = p.cursorMode == portalCursorEmbedded
-	ctx = context.WithValue(ctx, captureControlKey{}, ctrl)
-	return observeCLICapture(ctx, track, "Wayland (PipeWire+GStreamer)", fps, bitrateKbps, 0, codecH264)
+	ctrl := capture.OptionsFrom(ctx)
+	ctrl.RemoteCursor = p.cursorMode == portalCursorEmbedded
+	ctx = capture.WithOptions(ctx, ctrl)
+	return capture.ObserveCLI(ctx, track, "Wayland (PipeWire+GStreamer)", fps, bitrateKbps, 0, codecH264)
 }
 
 func waylandGStreamerArgs(portal *waylandPortal, fps, bitrateKbps int) []string {
@@ -353,7 +374,7 @@ func waylandGStreamerArgs(portal *waylandPortal, fps, bitrateKbps int) []string 
 		"!", "x264enc", "name=encoder", "tune=zerolatency", "speed-preset=ultrafast",
 		"bitrate=" + brStr, "key-int-max=" + strconv.Itoa(max(15, fps)), "bframes=0",
 		"!", "video/x-h264,stream-format=byte-stream,alignment=au",
-		"!", "multipartmux", "boundary=" + captureMultipartBoundary,
+		"!", "multipartmux", "boundary=" + capturepipe.MultipartBoundary,
 		"!", "fdsink", "fd=1", "sync=false",
 	}
 }
@@ -368,16 +389,16 @@ func waylandCLIClock(ctx context.Context) bool {
 }
 
 func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *waylandPortal, track SampleWriter, fps, bitrateKbps int) error {
-	fd, err := portal.pipewireFD()
+	fd, err := portal.PipewireFD()
 	if err != nil {
 		return err
 	}
-	rate := controls(ctx).openBitrate(bitrateKbps)
+	rate := capture.OptionsFrom(ctx).OpenBitrate(bitrateKbps)
 	// Keep a foreground timing base even if the session starts hidden.
 	// A 1 Hz videorate clock can delay the next visible frame by a second.
 	foreground := fps
-	if foreground == backgroundFPS {
-		foreground = captureFPS(portal.visibility.initial, 0)
+	if foreground == capture.BackgroundFPS {
+		foreground = capture.FPS(portal.visibility.initial, 0)
 	}
 	used, err := runLiveWaylandGStreamer(ctx, waylandGStreamerArgs(portal, foreground, rate), fd, portal, track, fps, rate)
 	if used || ctx.Err() != nil || errors.Is(err, errWaylandVideoWrite) {
@@ -399,8 +420,8 @@ func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *wa
 		}
 	}()
 	systemClock := waylandCLIClock(ctx)
-	return portal.visibility.runLegacy(ctx, fps, func(ctx context.Context, fps int) error {
-		return refreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, kbps int) error {
+	return portal.visibility.runAtVisibleFPS(ctx, fps, func(ctx context.Context, fps int) error {
+		return capture.RefreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, kbps int) error {
 			if err := child.Err(); err != nil {
 				return err
 			}
@@ -408,7 +429,7 @@ func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *wa
 			fd = nil
 			if mediaFD == nil {
 				var err error
-				mediaFD, err = portal.pipewireFD()
+				mediaFD, err = portal.PipewireFD()
 				if err != nil {
 					return err
 				}
@@ -421,7 +442,7 @@ func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *wa
 				args = append([]string{"-q"}, args...)
 			}
 			obs := portal.observeCapture(child, track, fps, kbps)
-			return streamVideoProcess(child, gstPath, args, readMultipartPacket, obs, fps, mediaFD)
+			return capture.StreamVideoProcess(child, gstPath, args, capturepipe.ReadMultipart, obs, fps, mediaFD)
 		})
 	})
 }
@@ -437,6 +458,18 @@ func runWaylandWFRecorder(ctx context.Context, wfPath string, track SampleWriter
 		"-m", "avi",
 		"-f", "/dev/stdout",
 	}
-	obs := observeCLICapture(ctx, track, "Wayland (wf-recorder)", fps, bitrateKbps, 0, codecH264)
-	return streamVideoProcess(ctx, wfPath, args, readAVIPacket, obs, fps)
+	obs := capture.ObserveCLI(ctx, track, "Wayland (wf-recorder)", fps, bitrateKbps, 0, codecH264)
+	return capture.StreamVideoProcess(ctx, wfPath, args, capturepipe.ReadAVI, obs, fps)
+}
+
+func (p *waylandPortal) NodeID() uint32       { return p.node }
+func (p *waylandPortal) CursorIncluded() bool { return p.cursorMode == portalCursorEmbedded }
+func withCapturePlatform(ctx context.Context, a *Agent, ps *peerSession) context.Context {
+	var inputs *heldInputs
+	if a != nil {
+		inputs = &a.inputs
+	}
+	return capture.WithWayland(ctx, func(child context.Context, track SampleWriter, fps, rate int) bool {
+		return tryWaylandNativeCapture(ps, inputs, child, track, fps, rate)
+	})
 }

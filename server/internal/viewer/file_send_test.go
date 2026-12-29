@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/relayqueue"
 )
 
 func uploadRelay(t *testing.T) (*Session, *websocket.Conn) {
@@ -35,7 +36,7 @@ func uploadRelay(t *testing.T) (*Session, *websocket.Conn) {
 	s := NewSession(Config{ParallelDirect: true}, Callbacks{})
 	s.ctx, s.cancel = context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(s.Close)
-	s.relayWS, s.transportMode = newRelayWriter(conn, &s.inputSent), "ws-relay"
+	s.relayWS, s.transportMode = relayqueue.New(conn, &s.inputSent), "ws-relay"
 	s.connected.Store(true)
 	s.gotFirstFrame.Store(true)
 	s.mainDisplay.Store(true)

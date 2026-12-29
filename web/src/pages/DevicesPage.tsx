@@ -8,45 +8,70 @@ import { isMobileOs } from "../lib/deviceOs";
 import { serverMessage } from "../i18n/errors.ts";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Monitor, Search, X } from "lucide-react";
+import type { MacAccess } from "../hooks/useHostRuntime";
+import { hostLabels, type HostStatus } from "../lib/hostStatus";
+import { MacAccessPrompt } from "../components/host/MacAccessPrompt";
+import { FirstDevice } from "../components/devices/FirstDevice";
+import { Download, Search, X } from "lucide-react";
 import { ApiError, createDeviceUpdateTask, deleteDevice, Device, fetchDeviceUpdateTask, getStoredToken, isDeviceOnline, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode, getServerBaseUrl, invokeTauri } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
 import { Button, ConfirmDialog, InlineFeedback, Input } from "../components/ui";
 import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
+import { Assistance } from "../components/devices/Assistance";
 import { DeviceCard, type DeviceCardEdit } from "../components/devices/DeviceCard";
 
 const filterButtonClass = "block max-w-full truncate rounded-md px-2.5 text-xs [@media(any-pointer:coarse)]:min-h-10 [@media(any-pointer:coarse)]:min-w-10";
 
 interface DevicesPageProps {
   mode: ClientMode;
+  welcome?: boolean;
+  setupAddress?: string;
   devices: Device[];
   loading?: boolean;
   loadFailed?: boolean;
   localDeviceId: string;
   serverVersion?: string;
+  hostState: HostStatus;
+  macAccess?: MacAccess;
+  recentLatency?: (device: string, connectedAt?: number) => number | undefined;
+  onResumeGuide?: () => void;
   onRefresh: () => Promise<void>;
   onOpenHostSettings: () => void;
+  onAssist: (code: string) => void;
   onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => void;
 }
 
 export function DevicesPage({
   mode,
+  welcome,
+  setupAddress,
   devices,
   loading = false,
   loadFailed = false,
   localDeviceId,
   serverVersion,
+  hostState = "unknown",
+  macAccess,
+  recentLatency,
+  onResumeGuide,
   onRefresh,
   onOpenHostSettings,
+  onAssist,
   onConnect,
   onOpenTool,
 }: DevicesPageProps) {
   const forwarding = useContext(ForwardRulesContext);
   const local = mode === "desktop" ? devices.find(device => device.id === localDeviceId) : undefined;
+  const hosting = local?.allow_remote_control && hostState !== "paused";
+  const missingPermissions = hosting && macAccess && (!macAccess.permissions?.screen_recording || !macAccess.permissions.accessibility);
+  const ready = hosting && local.online && hostState === "online" && !missingPermissions;
   const [hostSessions, setHostSessions] = useState(0);
+  const localStatus = !hosting ? "hostingDisabled" : ready
+    ? hostSessions > 0 ? "hostSessionControlling" : "hostReadyForConnections"
+    : hostLabels[hostState];
   const readHostSessions = useCallback(async (signal: AbortSignal) => {
     const count = await invokeTauri<number>("host_session_count");
     if (!signal.aborted && count != null) setHostSessions(count);
@@ -97,13 +122,16 @@ export function DevicesPage({
   const index = useMemo(() => devices.filter(d => d !== local)
     .sort((a, b) =>
       Number(Boolean(preferences[b.id]?.favorite)) - Number(Boolean(preferences[a.id]?.favorite)) ||
-      (preferences[b.id]?.connectedAt ?? 0) - (preferences[a.id]?.connectedAt ?? 0) ||
+      Number(b.online && b.allow_remote_control) - Number(a.online && a.allow_remote_control) ||
       Number(isDeviceOnline(b)) - Number(isDeviceOnline(a)) ||
+      (preferences[b.id]?.connectedAt ?? 0) - (preferences[a.id]?.connectedAt ?? 0) ||
       a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     )
     .map(device => ({ device, mobile: isMobileOs(device.os), text: deviceSearchText(device) })),
   [devices, local, preferences]);
   const hasRemoteDevices = index.length > 0;
+  const permissions = hosting && macAccess && (!hasRemoteDevices || missingPermissions)
+    ? <MacAccessPrompt access={macAccess} onOpenSettings={onOpenHostSettings} /> : null;
   const term = query.trim().toLowerCase();
   const deviceSections = useMemo(() => {
     const computers: Device[] = [];
@@ -264,15 +292,20 @@ export function DevicesPage({
     <div className="flex flex-col gap-5">
       {local && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
-          <span className={`size-2 rounded-full ${local.online ? "bg-online" : "bg-muted-foreground"}`} aria-hidden />
+          <span className={`size-2 rounded-full ${ready ? "bg-online" : hosting && missingPermissions ? "bg-warning" : "bg-muted-foreground"}`} aria-hidden />
           <strong className="min-w-0 truncate font-medium" data-tip={local.name} data-tip-truncate>{tr("thisDevice")} · {local.name}</strong>
-          <span className="secondary-text">{tr(hostSessions > 0 ? "hostSessionControlling" : local.online ? local.allow_remote_control ? "hostReadyForConnections" : "hostingDisabled" : "offline")}</span>
+          <span className="secondary-text">{tr(localStatus)}</span>
           {local.online && local.cpu_percent != null && <span className="secondary-text tabular-nums">CPU {local.cpu_percent}%</span>}
           {local.online && local.mem_percent != null && <span className="secondary-text tabular-nums">RAM {local.mem_percent}%</span>}
           {local.version && <span className="secondary-text font-mono">v{local.version}</span>}
-          <Button size="xs" variant="ghost" className="ml-auto" onClick={onOpenHostSettings}>{tr("hostSettings")}</Button>
+          {(!missingPermissions || macAccess?.permissions) && <Button size="xs" variant="ghost" className="ml-auto" onClick={onOpenHostSettings}>{tr("hostSettings")}</Button>}
         </div>
       )}
+      {hasRemoteDevices && permissions}
+      {onResumeGuide && <Button size="sm" variant="secondary" className="self-start" onClick={onResumeGuide}>{tr("resumeGuide")}</Button>}
+      {!welcome && <div className="order-last">
+        <Assistance local={ready ? local : undefined} onAssist={onAssist} />
+      </div>}
       {hasRemoteDevices && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
           <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
@@ -360,14 +393,10 @@ export function DevicesPage({
           ))}
         </div>
       ) : !hasRemoteDevices ? !loadFailed && (
-        <div className="rounded-lg bg-card border border-border p-12 text-center flex flex-col items-center gap-3">
-          <Monitor className="w-8 h-8 text-muted-foreground" />
-          <div className="section-title" role="status">{tr("noRegisteredDevices")}</div>
-          <ol className="list-inside list-decimal space-y-1 text-left text-[13px] text-muted-foreground">
-            <li>{tr("addRemoteDeviceStep")}</li>
-            <li>{tr("enableRemoteDeviceStep")}</li>
-          </ol>
-        </div>
+        <FirstDevice serverVersion={serverVersion} setupAddress={setupAddress} joined={!local ? undefined : !hosting ? "controller"
+          : missingPermissions ? "permissions" : ready ? "ready" : "waiting"}>
+          {permissions}
+        </FirstDevice>
       ) : deviceSections.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-10 text-center">
           <Search aria-hidden="true" className="size-7 text-muted-foreground" />
@@ -403,6 +432,8 @@ export function DevicesPage({
                   policyMessage={policyMessage}
                   onRegisterEl={previews.watch}
                   onConnect={onConnect}
+                  connectedAt={preferences[d.id]?.connectedAt}
+                  recentRtt={recentLatency?.(d.id, preferences[d.id]?.connectedAt)}
                   favorite={Boolean(preferences[d.id]?.favorite)}
                   onToggleFavorite={() => {
                     setPreferences(updateDevicePreference(d.id, { favorite: !preferences[d.id]?.favorite }));

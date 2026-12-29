@@ -1,42 +1,33 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useHeadlessSession, type HeadlessControlPacket, type HeadlessStatus } from "./useHeadlessSession";
+import { useCallback, useEffect, useRef } from "react";
+import { useHeadlessSession, type HeadlessControlPacket } from "./useHeadlessSession";
 
-export interface TerminalState {
-  status: HeadlessStatus;
-  remoteOS: string;
-  shell: string;
-  exited: boolean;
-  reconnect: () => void;
-}
+type Listener = (pkt: HeadlessControlPacket) => void;
 
-// Each mounted tab owns its signaling socket, relay, and exactly one PTY.
-export function useTerminalSession(deviceId: string, active: boolean) {
-  const listener = useRef<(pkt: HeadlessControlPacket) => void>();
-  const [shell, setShell] = useState("");
-  const [exited, setExited] = useState(false);
+// A window owns one transport. Each tab registers only its current shell;
+// delayed output from a closed or restarted PTY has no destination.
+export function useTerminalSession(deviceId: string, active: number) {
+  const listeners = useRef(new Map<string, Listener>());
   const session = useHeadlessSession({
     initialMode: "terminal",
     deviceId,
     onControlPacket(pkt) {
-      if (pkt.type.startsWith("pty.")) listener.current?.(pkt);
+      if (pkt.type.startsWith("pty.") && typeof pkt.id === "string") {
+        listeners.current.get(pkt.id)?.(pkt);
+      }
     },
   });
-  const subscribe = useCallback((fn: (pkt: HeadlessControlPacket) => void) => {
-    listener.current = fn;
+  const subscribe = useCallback((id: string, listener: Listener) => {
+    listeners.current.set(id, listener);
     return () => {
-      listener.current = undefined;
+      if (listeners.current.get(id) === listener) listeners.current.delete(id);
     };
   }, []);
-  const onShell = useCallback((name: string, ended: boolean) => {
-    setShell(name);
-    setExited(ended);
-  }, []);
-  const wasActive = useRef(active);
+  const previous = useRef(active);
   useEffect(() => {
-    if (active && !wasActive.current && session.status === "connected") {
+    if (active !== previous.current && session.status === "connected") {
       session.sendCtrl(JSON.stringify({ type: "tool.active" }));
     }
-    wasActive.current = active;
+    previous.current = active;
   }, [active, session.status, session.sendCtrl]);
-  return { ...session, shell, exited, subscribe, onShell };
+  return { ...session, subscribe };
 }

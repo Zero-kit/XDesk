@@ -122,6 +122,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    env:
+      XDESK_UPDATE_PUBLIC_KEY: ${{ vars.XDESK_UPDATE_PUBLIC_KEY }}
+      XDESK_UPDATE_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash
@@ -167,7 +170,7 @@ jobs:
       - name: Check Windows HDR10 negotiation and D3D11 pixel output
         if: matrix.target == 'windows'
         working-directory: server
-        run: go test -count=1 -run 'Test(WinHDR10|HDR10|DXGIOutputLayout|ActiveHDR10Output)' ./internal/viewer ./internal/winvideo
+        run: go test -count=1 -run 'Test(WinHDR10|HDR10|DXGIOutputLayout|ActiveHDR10Output|TransformRejectsIncompatibleHDR10)' ./internal/viewer/... ./internal/winvideo
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -179,7 +182,7 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libegl-dev libgles-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config
 
       - name: Read desktop server fallback
         shell: bash
@@ -260,18 +263,14 @@ jobs:
       - name: Download FFmpeg binary for Windows hardware pipeline
         if: matrix.target == 'windows'
         shell: pwsh
+        env:
+          XDESK_WINDOWS_FFMPEG_MIRROR: ${{ vars.XDESK_WINDOWS_FFMPEG_MIRROR }}
         run: |
           $pin = Get-Content -Raw config/windows-ffmpeg.json | ConvertFrom-Json
-          if ($pin.tag -cnotmatch '^autobuild-[0-9]{4}(?:-[0-9]{2}){4}$' -or
-              $pin.asset -cnotmatch '^ffmpeg-N-[0-9]+-g[0-9a-f]+-win64-lgpl\.zip$' -or
-              $pin.sha256 -cnotmatch '^[0-9a-f]{64}$') {
-            throw "Invalid pinned Windows FFmpeg archive metadata."
-          }
-          $zip = "$env:RUNNER_TEMP\ffmpeg-win64.zip"
-          $ext = "$env:RUNNER_TEMP\ffmpeg-win64"
-          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$($pin.tag)/$($pin.asset)"
-          Write-Host "Downloading $($pin.asset) from $($pin.tag)"
-          Invoke-WebRequest -Uri $url -OutFile $zip
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg-win64.zip"
+          $ext = Join-Path $env:RUNNER_TEMP ("ffmpeg-win64-" + [guid]::NewGuid())
+          python scripts/fetch-windows-ffmpeg.py $zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to fetch verified Windows FFmpeg archive." }
           if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne $pin.sha256) {
             throw "FFmpeg archive SHA-256 does not match config/windows-ffmpeg.json."
           }
@@ -387,6 +386,19 @@ jobs:
           print(f"Wrote {len(lines)} checksums to {out}")
           PY
 
+      - name: Sign installer digests with the release key
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          XDESK_UPDATE_SIGNING_KEY: ${{ secrets.XDESK_UPDATE_SIGNING_KEY }}
+        run: |
+          shopt -s nullglob
+          bundle=../client/src-tauri/target/release/bundle
+          cd server
+          go run ./cmd/xdesk-sign-update "$GITHUB_REF_NAME" "$XDESK_UPDATE_BUILD_ID" \
+            "$bundle"/nsis/*.exe "$bundle"/msi/*.msi "$bundle"/dmg/*.dmg \
+            "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
@@ -404,5 +416,5 @@ jobs:
           bundle=client/src-tauri/target/release/bundle
           installers=("$bundle"/nsis/*.exe "$bundle"/msi/*.msi "$bundle"/dmg/*.dmg
                       "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage)
-          bash scripts/upload-release-assets.sh "${installers[@]}"
+          bash scripts/upload-release-assets.sh "${installers[@]}" "${installers[@]/%/.ed25519}"
           bash scripts/upload-release-assets.sh "$bundle/SHA256SUMS-$TARGET_OS.txt"

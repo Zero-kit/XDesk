@@ -1,29 +1,11 @@
 package viewer
 
 import (
-	"bytes"
-	"sync"
 	"sync/atomic"
 	"time"
 
-	"xdesk/server/internal/qstream"
-	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/decoder"
 )
-
-type encodedFrame struct {
-	data     []byte
-	codec    string
-	hdr10    bool
-	owner    *attempt
-	queuedAt time.Time
-}
-
-func nativeKeyframe(data []byte, codec string) bool {
-	if codec == "AV1" {
-		return stream.AV1DecoderReady(data)
-	}
-	return qstream.ContainsIDR(data, codec == "H.265")
-}
 
 // A decoder can request a refresh both from the receive callback and from
 // its render thread. Never wait on a congested control stream from either.
@@ -57,18 +39,7 @@ func (s *Session) requestDecoderKeyframe() {
 	}()
 }
 
-type decoderQueue struct {
-	mu      sync.Mutex
-	frames  chan encodedFrame
-	owner   *attempt
-	codec   string
-	hdr10   bool
-	waitKey bool
-}
-
-func (q *decoderQueue) push(s *Session, data []byte, codec string, hdr10 bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+func (s *Session) enqueueVideo(q *decoder.Queue[*attempt], data []byte, codec string, hdr10 bool) {
 	hdr10 = hdr10 && codec == "H.265"
 	var source *Session
 	var owner *attempt
@@ -82,46 +53,14 @@ func (q *decoderQueue) push(s *Session, data []byte, codec string, hdr10 bool) {
 			return
 		}
 	}
-	// A codec or range change can reset the transform on the same route.
-	// Reserve the queue for the new decoder's keyframe and deltas.
-	switched := q.codec != "" && (q.owner != owner || q.codec != codec || q.hdr10 != hdr10)
-	q.owner, q.codec, q.hdr10 = owner, codec, hdr10
-	if switched || q.waitKey || len(q.frames) == cap(q.frames) {
-		// Keep the intact prefix (it may contain our only IDR). Once a delta
-		// is missing, the following deltas cannot be decoded or usefully queued.
-		if !nativeKeyframe(data, codec) {
-			q.waitKey = true
-			if source != nil {
-				source.droppedFrames.Add(1)
-				if owner != nil && codec == "AV1" {
-					owner.decoderDrops.Add(1)
-				}
-			}
-			s.requestDecoderKeyframe()
-			return
+	dropped, refresh := q.Push(owner, data, codec, hdr10)
+	if source != nil && dropped > 0 {
+		source.droppedFrames.Add(dropped)
+		if owner != nil && codec == "AV1" {
+			owner.decoderDrops.Add(dropped)
 		}
-		// A fresh keyframe supersedes the backlog. A previous route or
-		// decoder's queued frames are not evidence of current overload.
-	drain:
-		for {
-			select {
-			case old := <-q.frames:
-				if source != nil && old.owner == owner && old.codec == codec && old.hdr10 == hdr10 {
-					source.droppedFrames.Add(1)
-					if owner != nil && codec == "AV1" {
-						owner.decoderDrops.Add(1)
-					}
-				}
-			default:
-				break drain
-			}
-		}
-		q.waitKey = false
 	}
-	// Only this producer can grow the queue while mu is held.
-	frame := encodedFrame{data: bytes.Clone(data), codec: codec, hdr10: hdr10, owner: owner}
-	if codec == "AV1" {
-		frame.queuedAt = time.Now()
+	if refresh {
+		s.requestDecoderKeyframe()
 	}
-	q.frames <- frame
 }

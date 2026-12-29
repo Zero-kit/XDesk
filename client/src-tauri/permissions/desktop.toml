@@ -1,0 +1,112 @@
+[[permission]]
+identifier = "window-controls"
+description = "Local XDesk window controls commands."
+commands.allow = [
+    "close_current_window",
+    "window_minimize",
+    "window_close",
+    "window_toggle_maximize",
+    "get_server_tls_state",
+    "controller_pairing",
+    "get_device_info",
+    "get_host_config",
+]
+
+[[permission]]
+identifier = "session-badge"
+description = "Local XDesk session badge commands."
+commands.allow = [
+    "list_host_sessions",
+    "disconnect_host_session",
+    "resize_host_session_badge",
+    "dismiss_host_session_badge",
+    "disable_host_session_badge",
+    "host_session_count",
+]
+
+[[permission]]
+identifier = "stream-tools"
+description = "Local XDesk stream tools commands."
+commands.allow = [
+    "align_stream_cursor",
+    "return_native_display",
+    "return_from_workspace",
+]
+
+[[permission]]
+identifier = "local-files"
+description = "Local XDesk local files commands."
+commands.allow = [
+    "local_browse",
+    "local_entries",
+    "local_read",
+    "local_pin",
+    "local_unpin",
+    "local_action",
+    "local_begin",
+    "local_append",
+    "local_finish",
+    "choose_local_folder",
+]
+
+[[permission]]
+identifier = "forward-controls"
+description = "Local XDesk forward controls commands."
+commands.allow = [
+    "port_forward_request",
+    "open_external_url",
+    "get_port_forward_policy_status",
+]
+
+[[permission]]
+identifier = "manage-desktop"
+description = "Local XDesk manage desktop commands."
+commands.allow = [
+    "apply_port_forward_settings",
+    "can_prompt_important_update",
+    "can_remove_virtual_driver",
+    "check_update",
+    "choose_launcher",
+    "diagnose_https_certificate",
+    "get_macos_permissions",
+    "get_macos_virtual_gamepad",
+    "get_windows_service_status",
+    "host_agent_running",
+    "install_update",
+    "install_virtual_driver",
+    "install_windows_service",
+    "linux_outputs",
+    "local_device_identity",
+    "endpoint_pairing",
+    "open_log_dir",
+    "open_macos_privacy_settings",
+    "probe_hardware_encoders",
+    "read_recent_host_log",
+    "read_recent_viewer_log",
+    "remove_virtual_driver",
+    "request_macos_permission",
+    "reset_native_stream_hint",
+    "restart_app",
+    "saved_server_pin",
+    "set_custom_server_url",
+    "set_language",
+    "set_viewer_theme",
+    "start_host_agent",
+    "start_port_forward",
+    "steam_games",
+    "stop_host_agent",
+    "stop_port_forward",
+    "sync_auto_start",
+    "test_launcher",
+    "test_server_health",
+    "test_pinned_server_health",
+    "uninstall_windows_service",
+    "update_host_config",
+    "update_installer_suffix",
+    "virtual_driver_status",
+]
+
+[[permission]]
+identifier = "open-session-windows"
+description = "Open another desktop, terminal or file window for a remote device."
+commands.allow = ["open_stream_window", "open_tool_window", "open_native_viewer"]

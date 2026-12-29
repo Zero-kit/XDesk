@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/stream"
@@ -35,8 +36,8 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			t.Cleanup(ts.Close)
 			ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
 			defer cancel()
-			code, registered := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]string{
-				"username": "forwarder", "password": "password123",
+			code, registered := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken,
+				"username": "forwarder", "password": "password123-fixture",
 			})
 			if code != http.StatusOK {
 				t.Fatalf("register: %d %v", code, registered)
@@ -48,7 +49,8 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("register device: %d", code)
 			}
-			signaling, _, err := websocket.DefaultDialer.DialContext(ctx, stream.HostSignalURL(ts.URL, device), http.Header{"Authorization": {"Bearer " + token}})
+			hostToken := fixtureHostCredential(t, ts.URL, token, device)
+			signaling, _, err := websocket.DefaultDialer.DialContext(ctx, stream.HostSignalURL(ts.URL, device), http.Header{"Authorization": {"Bearer " + hostToken}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +68,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 				<-hostDone
 			}()
 			var incoming = make(chan portforward.Signal, 16)
-			hostControl := portforward.NewHostSignaling(host, ts.URL, token, func(msg portforward.Signal) {
+			hostControl := portforward.NewHostSignaling(host, ts.URL, hostToken, relayTestPairingKey, func(msg portforward.Signal) {
 				select {
 				case incoming <- msg:
 				case <-ctx.Done():
@@ -78,6 +80,15 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 					var msg portforward.Signal
 					if signaling.ReadJSON(&msg) != nil {
 						return
+					}
+					if msg.Type == "account.pair.request" {
+						payload, err := endpointkey.SealAccountPairing(relayTestPairingKey, device, msg.Payload)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						incoming <- portforward.Signal{Type: "account.pair.response", SessionID: msg.SessionID, Payload: payload}
+						continue
 					}
 					if strings.HasSuffix(msg.Type, ".offer") || msg.Type == "relay.request" {
 						if msg.Type != mode {
@@ -384,7 +395,7 @@ func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, base
 		}
 		return data
 	}
-	viewer := request("POST", "/api/auth/login", "", map[string]string{"username": "forwarder", "password": "password123"})["token"].(string)
+	viewer := request("POST", "/api/auth/login", "", map[string]string{"username": "forwarder", "password": "password123-fixture"})["token"].(string)
 	socket, _, err := websocket.DefaultDialer.DialContext(ctx, stream.ControllerSignalURL(baseURL),
 		http.Header{"Authorization": {"Bearer " + viewer}})
 	if err != nil {

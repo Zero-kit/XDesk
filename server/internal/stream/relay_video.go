@@ -24,6 +24,12 @@ const (
 	RelayRetry
 )
 
+type RelayVideoStats struct {
+	Dwell       LatencySummary
+	Dropped     uint64
+	KeyRequests uint64
+}
+
 // RelayVideoQueue protects a single writer's video FIFO. T carries the local
 // arrival time because the sender's protocol timestamp uses a different clock.
 // The byte counter may be shared with other queues on the same connection.
@@ -33,6 +39,17 @@ type RelayVideoQueue[T interface{ RelayVideoInfo() ([]byte, time.Time) }] struct
 	requested   bool
 	lastRequest time.Time
 	newestKey   time.Time
+	dwell       LatencyWindow
+	dropped     atomic.Uint64
+	keyReqs     atomic.Uint64
+}
+
+func (q *RelayVideoQueue[T]) Stats() RelayVideoStats {
+	return RelayVideoStats{
+		Dwell:       q.dwell.Snapshot(),
+		Dropped:     q.dropped.Load(),
+		KeyRequests: q.keyReqs.Load(),
+	}
 }
 
 func (q *RelayVideoQueue[T]) discard(ch chan T, queued *atomic.Int64) {
@@ -41,6 +58,7 @@ func (q *RelayVideoQueue[T]) discard(ch chan T, queued *atomic.Int64) {
 		case msg := <-ch:
 			data, _ := msg.RelayVideoInfo()
 			queued.Add(-int64(len(data)))
+			q.dropped.Add(1)
 		default:
 			return
 		}
@@ -58,6 +76,7 @@ func (q *RelayVideoQueue[T]) request(now time.Time) RelayRefresh {
 		return RelayOK
 	}
 	q.lastRequest = now
+	q.keyReqs.Add(1)
 	if q.requested {
 		return RelayRetry
 	}
@@ -74,9 +93,11 @@ func (q *RelayVideoQueue[T]) Skip(ch chan T, queued *atomic.Int64, size int, key
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if size > relayVideoBytes {
+		q.dropped.Add(1)
 		return true, q.oversize(ch, queued, now, key)
 	}
 	if !key && q.waitKey.Load() {
+		q.dropped.Add(1)
 		return true, q.request(now)
 	}
 	return false, RelayOK
@@ -98,29 +119,37 @@ func (q *RelayVideoQueue[T]) oversize(ch chan T, queued *atomic.Int64, now time.
 // recovery frame outside the lock. A new random access picture can replace
 // the entire unsent reference chain, including a previously queued keyframe.
 func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bool) RelayRefresh {
+	data, _ := msg.RelayVideoInfo()
+	complete, disposable := false, false
+	if len(data) > RelayVideoHeader {
+		if data[1]&RelayFlagAV1 != 0 {
+			complete = key && AV1DecoderReady(data[RelayVideoHeader:])
+		} else {
+			hevc := data[1]&RelayFlagHEVC != 0
+			complete = key && DecoderAccessUnitReady(data[RelayVideoHeader:], hevc)
+			disposable = !key && AnnexBDroppableNonRef(data[RelayVideoHeader:], hevc)
+		}
+	}
+	return q.PushClassified(ch, queued, msg, key, complete, disposable)
+}
+
+// PushClassified queues ciphertext without inspecting any codec payload.
+func (q *RelayVideoQueue[T]) PushClassified(ch chan T, queued *atomic.Int64, msg T, key, complete, disposable bool) RelayRefresh {
 	data, now := msg.RelayVideoInfo()
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(data) > relayVideoBytes {
+		q.dropped.Add(1)
 		return q.oversize(ch, queued, now, key)
 	}
 	if key {
-		// A bare IDR may depend on parameter sets just queued separately.
-		// Keep their original order while the FIFO still has room.
-		complete := false
-		if len(data) > RelayVideoHeader {
-			if data[1]&RelayFlagAV1 != 0 {
-				complete = AV1DecoderReady(data[RelayVideoHeader:])
-			} else {
-				complete = DecoderAccessUnitReady(data[RelayVideoHeader:], data[1]&RelayFlagHEVC != 0)
-			}
-		}
 		if complete || len(ch) == cap(ch) {
 			q.discard(ch, queued)
 			q.newestKey = now
 		}
 		q.waitKey.Store(false)
 	} else if q.waitKey.Load() {
+		q.dropped.Add(1)
 		return q.request(now)
 	}
 	n := int64(len(data))
@@ -135,6 +164,10 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 		}
 	}
 	queued.Add(-n)
+	q.dropped.Add(1)
+	if !key && disposable {
+		return RelayOK
+	}
 	q.discard(ch, queued)
 	q.waitKey.Store(true)
 	return q.request(now)
@@ -149,12 +182,15 @@ func (q *RelayVideoQueue[T]) Take(ch chan T, queued *atomic.Int64, msg T, now ti
 	queued.Add(-int64(len(data)))
 	// A producer may supersede the frame between the channel read and Take.
 	if q.waitKey.Load() || at.Before(q.newestKey) {
+		q.dropped.Add(1)
 		return false, RelayOK
 	}
 	if now.Sub(at) > RelayVideoQueueAge && len(ch) > 0 {
+		q.dropped.Add(1)
 		q.discard(ch, queued)
 		q.waitKey.Store(true)
 		return false, q.request(now)
 	}
+	q.dwell.Record(now.Sub(at))
 	return true, RelayOK
 }

@@ -3,13 +3,14 @@ import { tr } from "../../i18n/index.ts";
 import { useEffect, useState } from "react";
 import { ClipboardCopy, FolderOpen } from "lucide-react";
 import { Button, Card, InlineFeedback } from "../ui";
-import { getDesktopInfo, getServerBaseUrl, invokeTauriStrict } from "../../lib/platform";
+import { invokeTauriStrict } from "../../lib/platform";
 import type { LocalHostConfig } from "../../lib/prefs";
-import { APP_VERSION } from "../../lib/product";
+import { diagnosticReport } from "../../lib/diagnostics";
+import type { HealthInfo } from "../../lib/api";
 
 type Feedback = { text: string; tone: "info" | "success" | "error" };
 
-export function DiagnosticsCard({ config }: { config: LocalHostConfig }) {
+export function DiagnosticsCard({ config, health }: { config: LocalHostConfig; health?: HealthInfo | null }) {
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -29,22 +30,11 @@ export function DiagnosticsCard({ config }: { config: LocalHostConfig }) {
           : { tone: "error", text: tr("localFolderFailed") });
         return;
       }
-      const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
-        getDesktopInfo(),
+      const [recentHostLog, recentViewerLog] = await Promise.all([
         invokeTauriStrict<string>("read_recent_host_log", { maxLines: 60 }),
         invokeTauriStrict<string>("read_recent_viewer_log", { maxLines: 60 }),
       ]);
-      const report = [
-        `XDesk v${APP_VERSION}`,
-        `Server: ${getServerBaseUrl()}`,
-        `Host: ${devInfo ? `${devInfo.hostname} (${devInfo.os}/${devInfo.arch})` : navigator.userAgent}`,
-        `Config: encoder=${config.encoder}, allow_remote=${config.allow_remote_control}, virtual_display=${config.virtual_display}`,
-        "--- host.log (tail 60) ---",
-        recentHostLog || "(empty)",
-        "--- viewer.log (tail 60) ---",
-        recentViewerLog || "(empty)",
-      ].join("\n");
-      await copyText(report);
+      await copyText(diagnosticReport(health, { config, host: recentHostLog, viewer: recentViewerLog }));
       setFeedback({ tone: "success", text: tr("diagnosticsCopied") });
     } catch {
       setFeedback({ tone: "error", text: tr(action === "open" ? "localFolderFailed" : "diagnosticsCopyFailed") });

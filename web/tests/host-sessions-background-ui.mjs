@@ -1,11 +1,10 @@
 // Run after npm run build with the same Playwright setup as i18n-layout.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { resolve, sep } from "node:path";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
 const dist = resolve("../server/internal/webui/dist");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width: 272, height: 140 } });

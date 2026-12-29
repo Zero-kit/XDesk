@@ -44,7 +44,8 @@ import com.xdesk.mobile.ui.components.XDeskBrandMark
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.ui.components.ZincInput
-import com.xdesk.mobile.ui.components.ZincSwitchRow
+import com.xdesk.mobile.data.ServerPin
+import com.xdesk.mobile.data.probeServerPin
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 
@@ -55,40 +56,55 @@ internal data class LoginServer(
     val draft: String? = null,
     val testing: String? = null,
     val addressError: Int = 0,
-    val insecureTlsUrl: String = "",
-    val draftInsecureTlsUrl: String = "",
+    val pin: ServerPin? = null,
+    val draftPin: ServerPin? = null,
+    val probing: String? = null,
+    val candidate: ServerPin? = null,
 ) {
     fun edit(value: String?): LoginServer {
-        val normalized = value?.let(::normalizeServerUrl).orEmpty()
-        val optedIn = normalized.startsWith("https://") &&
-            (normalized == insecureTlsUrl || normalized == draftInsecureTlsUrl)
+        val normalized = value?.let(::normalizeServerUrl)
         return copy(
             draft = value,
             testing = null,
+            probing = null,
+            candidate = null,
             addressError = 0,
-            draftInsecureTlsUrl = if (optedIn) normalized else "",
+            draftPin = if (draft != null && normalized == normalizeServerUrl(draft)) draftPin
+                else pin?.takeIf { it.url == normalized },
         )
     }
 
-    fun allowDraftInsecureTls(allowed: Boolean): LoginServer {
-        val target = draft?.let(::normalizeServerUrl)?.takeIf { it.startsWith("https://") }.orEmpty()
-        return copy(
-            draftInsecureTlsUrl = if (allowed) target else "",
-            addressError = 0,
-        )
+    fun probe(lanGranted: Boolean): LoginServer {
+        val target = draft?.let(::normalizeServerUrl) ?: return this
+        if (!target.startsWith("https://") || (!lanGranted && isLanServer(target)) ||
+            testing != null || draftPin != null || candidate != null
+        ) return this
+        return copy(probing = target, addressError = 0)
+    }
+
+    fun inspected(observed: ServerPin?): LoginServer {
+        if (probing == null) return this
+        if (observed == null || observed.url != probing) {
+            return copy(probing = null, addressError = R.string.certificate_read_failed)
+        }
+        return copy(probing = null, candidate = observed)
+    }
+
+    fun confirmPin(): LoginServer {
+        if (candidate == null || candidate.url != draft?.let(::normalizeServerUrl)) return this
+        return copy(draftPin = candidate, candidate = null, addressError = 0)
     }
 
     fun test(value: String, lanGranted: Boolean): LoginServer {
-        if (draft == null || testing != null) return this
+        if (draft == null || testing != null || probing != null || candidate != null) return this
         val target = normalizeServerUrl(value) ?: return copy(
             addressError = if (value.isBlank()) R.string.enter_server_address_first else R.string.server_address_invalid,
         )
         if (!lanGranted && isLanServer(target)) return edit(target)
-        val optedIn = target.startsWith("https://") && target == draftInsecureTlsUrl
         return copy(
             testing = target,
             addressError = 0,
-            draftInsecureTlsUrl = if (optedIn) target else "",
+            draftPin = if (normalizeServerUrl(draft) == target) draftPin else pin?.takeIf { it.url == target },
         )
     }
 
@@ -101,23 +117,22 @@ internal data class LoginServer(
         return target.takeIf { lanGranted || !isLanServer(it) }
     }
 
-    fun checked(result: HealthInfo?, persist: (String, Boolean) -> Unit): LoginServer {
-        if (testing == null) return copy(health = result, failed = result == null)
-        if (result == null) return copy(testing = null, addressError = R.string.server_check_failed)
-        val insecure = testing.startsWith("https://") && draftInsecureTlsUrl == testing
-        persist(testing, insecure)
-        return LoginServer(
-            url = testing,
-            health = result,
-            insecureTlsUrl = testing.takeIf { insecure }.orEmpty(),
-        )
+    fun checked(result: HealthInfo?, persist: (String, ServerPin?) -> Unit): LoginServer {
+        val tested = testing ?: return copy(health = result, failed = result == null)
+        val failure = if (draftPin != null) R.string.pinned_server_failed else R.string.server_check_failed
+        if (result == null) return copy(testing = null, addressError = failure)
+        try {
+            persist(tested, draftPin)
+        } catch (_: Exception) {
+            return copy(testing = null, addressError = failure)
+        }
+        return LoginServer(url = tested, health = result, pin = draftPin)
     }
 }
 
 // The status bar represents the saved address, even while a draft is being tested.
 internal fun LoginServer.connectionWarning(): Int? = when {
     url.startsWith("http://") -> R.string.server_http_warning
-    url.startsWith("https://") && insecureTlsUrl == url -> R.string.server_insecure_https_warning
     else -> null
 }
 
@@ -125,12 +140,12 @@ internal fun LoginServer.connectionWarning(): Int? = when {
 @Composable
 fun LoginScreen(
     initialServerUrl: String,
-    initialInsecureTlsUrl: String = "",
+    initialPin: ServerPin? = null,
     themeMode: String,
     onThemeModeChange: (String) -> Unit,
     api: XDeskApi,
     lanAction: LocalNetworkAction?,
-    onServerUrlChange: (String, Boolean) -> Unit = { _, _ -> },
+    onServerUrlChange: (String, ServerPin?) -> Unit = { _, _ -> },
     onLoginSuccess: (AuthSession) -> Unit,
 ) {
     val colors = XDeskColors
@@ -139,7 +154,7 @@ fun LoginScreen(
     var server by remember {
         val initial = LoginServer(
             url = normalizeServerUrl(initialServerUrl).orEmpty(),
-            insecureTlsUrl = normalizeServerUrl(initialInsecureTlsUrl).orEmpty(),
+            pin = initialPin?.takeIf { it.url == normalizeServerUrl(initialServerUrl) },
         )
         mutableStateOf(if (initial.url.isBlank()) initial.edit(initial.url) else initial)
     }
@@ -155,16 +170,27 @@ fun LoginScreen(
     val checkingHealth = !editingServer && target != null
 
     var isRegister by remember(serverUrl) { mutableStateOf(false) }
+    val isSetup = isRegister && health?.registrationOpen == false
+    var setupToken by remember(serverUrl, server.pin, isSetup) { mutableStateOf("") }
+    var factor by remember(serverUrl, server.pin, isRegister) { mutableStateOf("") }
+    var showFactor by remember(serverUrl, server.pin, isRegister) { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
-    var password by remember(serverUrl) { mutableStateOf("") }
+    var password by remember(serverUrl, server.pin) { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
 
+    val probe = server.probing
+    if (probe != null) {
+        val request = server
+        LaunchedEffect(request) {
+            val observed = probeServerPin(probe)
+            if (server == request) server = request.inspected(observed)
+        }
+    }
     if (target != null) {
         val request = server
         LaunchedEffect(request) {
-            val allowInsecureDraft = if (request.draft != null) request.draftInsecureTlsUrl == target else null
-            val result = api.fetchHealth(target, allowInsecureDraft).getOrNull()
+            val result = api.fetchHealth(target, draft = request.draft != null, pin = request.draftPin).getOrNull()
             // An edit can arrive before Compose disposes the previous effect.
             if (server != request) return@LaunchedEffect
             server = request.checked(result, onServerUrlChange)
@@ -374,6 +400,13 @@ fun LoginScreen(
                             }
                         }
 
+                        if (!editingServer && server.pin != null) {
+                            Text(
+                                msgText(if (server.failed) R.string.pinned_server_failed else R.string.server_pin_active),
+                                color = if (server.failed) colors.danger else colors.muted,
+                                fontSize = 12.sp,
+                            )
+                        }
                         if (!editingServer && connectionWarning != null) {
                             Text(
                                 msgText(connectionWarning),
@@ -391,7 +424,7 @@ fun LoginScreen(
                             val draftUrl = remember(serverDraft) { normalizeServerUrl(serverDraft) }
                             val draftNeedsLan = !lanGranted && draftUrl != null &&
                                 isLanServer(draftUrl)
-                            val testing = target != null
+                            val testing = target != null || server.probing != null || server.candidate != null
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(6.dp),
@@ -417,16 +450,36 @@ fun LoginScreen(
                                         Text(msgText(R.string.server_http_warning), color = colors.warning, fontSize = 12.sp)
                                     }
                                     if (draftUrl?.startsWith("https://") == true) {
-                                        val insecureChecked = server.draftInsecureTlsUrl == draftUrl
-                                        ZincSwitchRow(
-                                            label = msgText(R.string.allow_insecure_https),
-                                            checked = insecureChecked,
-                                            enabled = !testing,
-                                        ) { enabled ->
-                                            server = server.allowDraftInsecureTls(enabled)
+                                        val candidate = server.candidate
+                                        val selected = server.draftPin
+                                        val fingerprint = candidate ?: selected
+                                        if (fingerprint != null) {
+                                            Text(
+                                                msgText(if (candidate != null) R.string.confirm_server_certificate else R.string.server_pin_selected),
+                                                color = if (candidate != null) colors.warning else colors.muted,
+                                                fontSize = 12.sp,
+                                            )
+                                            Text("SHA-256\n" + fingerprint.display, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                                         }
-                                        if (insecureChecked) {
-                                            Text(msgText(R.string.server_insecure_https_warning), color = colors.warning, fontSize = 12.sp)
+                                        if (candidate != null) {
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TextButton(onClick = { server = server.copy(candidate = null) }) {
+                                                    Text(msgText(R.string.cancel))
+                                                }
+                                                TextButton(onClick = { server = server.confirmPin() }) {
+                                                    Text(msgText(R.string.trust_certificate))
+                                                }
+                                            }
+                                        } else {
+                                            TextButton(
+                                                enabled = !testing && !draftNeedsLan,
+                                                onClick = {
+                                                    server = if (selected == null) server.probe(lanGranted)
+                                                        else server.copy(draftPin = null, addressError = 0)
+                                                },
+                                            ) {
+                                                Text(msgText(if (selected == null) R.string.inspect_certificate else R.string.use_system_trust))
+                                            }
                                         }
                                     }
                                     val error = server.addressError
@@ -461,7 +514,7 @@ fun LoginScreen(
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                         ) {
                                             Text(
-                                                msgText(if (testing) R.string.checking else R.string.test_and_save),
+                                                msgText(if (testing && server.candidate == null) R.string.checking else R.string.test_and_save),
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
                                             )
@@ -485,11 +538,28 @@ fun LoginScreen(
                                 value = password,
                                 onValueChange = { password = it },
                                 label = msgText(R.string.password),
-                                placeholder = msgText(R.string.password_at_least6_characters),
+                                placeholder = msgText(if (isRegister) R.string.password_at_least15_characters else R.string.password),
                                 isPassword = true,
                             )
                         }
 
+                        if (isSetup) {
+                            ZincInput(
+                                value = setupToken,
+                                onValueChange = { setupToken = it },
+                                label = msgText(R.string.setup_token),
+                                placeholder = msgText(R.string.setup_token_hint),
+                                isPassword = true,
+                            )
+                        }
+                        if (showFactor) {
+                            ZincInput(
+                                value = factor,
+                                onValueChange = { factor = it },
+                                label = msgText(R.string.factor_code),
+                                placeholder = msgText(R.string.factor_code),
+                            )
+                        }
                         if (errorMsg.isNotEmpty()) {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -509,7 +579,7 @@ fun LoginScreen(
                         ZincButton(
                             onClick = {
                                 if (loading || server.draft != null || server.health == null) return@ZincButton
-                                if (username.trim().length < 2 || password.length < 6) {
+                                if (username.trim().length < 2 || password.isEmpty()) {
                                     errorMsg = msgText(R.string.invalid_credentials_length)
                                     return@ZincButton
                                 }
@@ -517,16 +587,22 @@ fun LoginScreen(
                                 errorMsg = ""
                                 scope.launch {
                                     val res = if (isRegister) {
-                                        api.register(serverUrl, username, password)
+                                        api.register(serverUrl, username, password, if (isSetup) setupToken else "")
                                     } else {
-                                        api.login(serverUrl, username, password)
+                                        api.login(serverUrl, username, password, factor)
                                     }
                                     loading = false
                                     res.onSuccess(onLoginSuccess)
-                                        .onFailure { errorMsg = it.message ?: msgText(R.string.request_failed) }
+                                        .onFailure {
+                                            errorMsg = it.message ?: msgText(R.string.request_failed)
+                                            if (!isRegister && errorMsg == msgText(R.string.factor_required)) {
+                                                showFactor = true
+                                                factor = ""
+                                            }
+                                        }
                                 }
                             },
-                            enabled = !loading && !editingServer && !needsLan && health != null,
+                            enabled = !loading && !editingServer && !needsLan && health != null && (!isSetup || setupToken.isNotBlank()),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 2.dp)
@@ -540,6 +616,7 @@ fun LoginScreen(
                             Text(
                                 when {
                                     loading -> msgText(R.string.processing)
+                                    isSetup -> msgText(R.string.setup_admin)
                                     isRegister -> msgText(R.string.register_and_sign_in)
                                     else -> msgText(R.string.sign_in_label)
                                 },
@@ -550,13 +627,17 @@ fun LoginScreen(
                     }
 
                     // Register / Login toggle
-                    if (health?.registrationOpen == true) {
+                    if (health != null) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                if (isRegister) msgText(R.string.already_registered_sign_in) else msgText(R.string.need_an_account_register),
+                                when {
+                                    isRegister -> msgText(R.string.already_registered_sign_in)
+                                    health.registrationOpen -> msgText(R.string.need_an_account_register)
+                                    else -> msgText(R.string.setup_admin)
+                                },
                                 color = colors.muted,
                                 fontSize = 12.sp,
                                 textDecoration = TextDecoration.Underline,

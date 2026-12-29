@@ -1,3 +1,4 @@
 {
-  "entry": ["tests/*.mjs"]
+  "ignoreBinaries": ["go"],
+  "entry": ["tests/*.mjs", "public/mic-capture.js", "public/relay-audio.js"]
 }

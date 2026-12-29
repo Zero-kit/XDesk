@@ -55,8 +55,6 @@
 @property (nonatomic, strong) NSVisualEffectView *streamHint;
 @property (nonatomic, copy) NSString *currentQuality;
 @property (nonatomic, assign) int currentFPS;
-@property (nonatomic, copy) NSString *currentTransportMode;
-@property (nonatomic, strong) NSMenu *transportMenu;
 @property (nonatomic, strong) NSMenuItem *remoteCursorMenuItem;
 @property (nonatomic, assign) BOOL chroma444Mode;
 @property (nonatomic, strong) NSMenuItem *chroma444MenuItem;
@@ -183,7 +181,7 @@
     self.devLabel.frame = name;
     CGFloat tabX = NSMaxX(name) + 8;
     CGFloat available = MAX(0, NSWidth(self.leftGroup.bounds) - tabX);
-    // Collapse tabs to the display menu before losing the transport control.
+    // Collapse tabs to the display menu before losing the status indicator.
     if (show && available >= 24 + 8 + 96) available -= 8 + 96;
     CGFloat extra = hasAdd ? 54 : 30;
     BOOL compact = available < count * 38 + extra;
@@ -930,43 +928,6 @@
 - (void)selectMouseMode:(NSMenuItem *)sender {
     [self changeMouseMode:sender.tag];
 }
-- (void)refreshTransportMenuStates {
-    NSString *cur = self.currentTransportMode ?: @"auto";
-    NSArray<NSString *> *keys = @[@"auto", @"turn", @"ws-relay"];
-    for (NSMenuItem *item in self.transportMenu.itemArray) {
-        if (item.tag >= 0 && item.tag < (NSInteger)keys.count) {
-            item.state = [cur isEqualToString:keys[item.tag]] ? NSControlStateValueOn : NSControlStateValueOff;
-        }
-    }
-}
-- (void)selectTransportMode:(NSMenuItem *)sender {
-    NSArray<NSString *> *keys = @[@"auto", @"turn", @"ws-relay"];
-    if (sender.tag < 0 || sender.tag >= (NSInteger)keys.count) return;
-    NSString *mode = keys[sender.tag];
-    self.currentTransportMode = mode;
-    [self refreshTransportMenuStates];
-    xdeskViewerOnTransportMode((char *)mode.UTF8String);
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)showTransportMenu:(id)sender {
-    xdeskAnimatePress(self.hudPill);
-    NSView *anchor = self.hudPill ?: self.hudLabel;
-    if (!anchor || !self.window) return;
-    __weak typeof(self) weakSelf = self;
-    NSString *cur = self.currentTransportMode ?: @"auto";
-    void (^pick)(NSString *) = ^(NSString *mode) {
-        weakSelf.currentTransportMode = mode;
-        [weakSelf refreshTransportMenuStates];
-        xdeskViewerOnTransportMode((char *)mode.UTF8String);
-        [weakSelf.window makeFirstResponder:weakSelf.videoView];
-    };
-    NSArray<XDeskMenuItemSpec *> *items = @[
-        [XDeskMenuItemSpec itemWithTitle:XDText(@"自动 (优先直连)", @"Auto (prefer direct)") hint:nil checked:[cur isEqualToString:@"auto"] danger:NO handler:^{ pick(@"auto"); }],
-        [XDeskMenuItemSpec itemWithTitle:XDText(@"TURN 中继 (UDP)", @"TURN relay (UDP)") hint:nil checked:[cur isEqualToString:@"turn"] danger:NO handler:^{ pick(@"turn"); }],
-        [XDeskMenuItemSpec itemWithTitle:XDText(@"WS 中转 (单端口)", @"WS relay (single port)") hint:nil checked:[cur isEqualToString:@"ws-relay"] danger:NO handler:^{ pick(@"ws-relay"); }],
-    ];
-    xdeskShowShadcnMenu(self.window, anchor, items);
-}
 - (void)toggleMetricsOverlay:(id)sender {
     if (self.metricsPanel) {
         self.metricsPanel.hidden = !self.metricsPanel.hidden;
@@ -1118,7 +1079,6 @@ void xdesk_viewer_set_max_fps(int max_fps) {
     });
 }
 
-static NSString *gInitialTransportMode = @"auto";
 static BOOL gHasInitWin = NO;
 static BOOL gInitWinHasPos = NO;
 static BOOL gInitWinMax = NO;
@@ -1133,20 +1093,6 @@ void xdesk_viewer_set_initial_window(int x, int y, int w, int h, int has_pos, in
     }
 }
 
-void xdesk_viewer_set_transport_mode(const char *mode) {
-    NSString *val = mode && mode[0] ? [NSString stringWithUTF8String:mode] : @"auto";
-    if (![val isEqualToString:@"turn"] && ![val isEqualToString:@"ws-relay"]) {
-        val = @"auto";
-    }
-    void (^apply)(void) = ^{
-        gInitialTransportMode = val;
-        if (!gController) return;
-        gController.currentTransportMode = val;
-        [gController refreshTransportMenuStates];
-    };
-    if ([NSThread isMainThread]) apply();
-    else dispatch_async(dispatch_get_main_queue(), apply);
-}
 
 static void setViewerAppearance(int theme) {
     if (@available(macOS 10.14, *)) {
@@ -1170,7 +1116,6 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         applyXDeskAppIcon();
 
         gController = [XDeskViewerController new];
-        gController.currentTransportMode = gInitialTransportMode ?: @"auto";
         gController.qualityButtons = [NSMutableArray array];
         gController.fpsButtons = [NSMutableArray array];
         gController.actionButtons = [NSMutableArray array];
@@ -1232,18 +1177,6 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         [mouseModeItem setSubmenu:mouseModeMenu];
         [actMenu addItem:mouseModeItem];
 
-        NSMenuItem *transportMenuItem = [[NSMenuItem alloc] initWithTitle:XDText(@"连接模式", @"Connection mode") action:nil keyEquivalent:@""];
-        NSMenu *transportMenu = [[NSMenu alloc] initWithTitle:XDText(@"连接模式", @"Connection mode")];
-        NSArray<NSString *> *tTitles = @[XDText(@"自动 (优先直连)", @"Auto (prefer direct)"), XDText(@"TURN 中继 (UDP)", @"TURN relay (UDP)"), XDText(@"WS 中转 (单端口)", @"WS relay (single port)")];
-        for (NSInteger i = 0; i < (NSInteger)tTitles.count; i++) {
-            NSMenuItem *ti = [transportMenu addItemWithTitle:tTitles[i] action:@selector(selectTransportMode:) keyEquivalent:@""];
-            ti.tag = i;
-            ti.target = gController;
-        }
-        gController.transportMenu = transportMenu;
-        [gController refreshTransportMenuStates];
-        [transportMenuItem setSubmenu:transportMenu];
-        [actMenu addItem:transportMenuItem];
         [actMenu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *privItem = [actMenu addItemWithTitle:XDText(@"远端隐私黑屏", @"Blank remote screen") action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
         privItem.state = NSControlStateValueOff;
@@ -1397,8 +1330,8 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         hudPill.wantsLayer = YES;
         hudPill.layer.cornerRadius = 6.0;
         hudPill.layer.borderWidth = 1.0;
-        hudPill.toolTip = XDText(@"点击实时切换连接模式（自动 / TURN 中继 / WS 中转）", @"Change connection mode (Auto / TURN / WS relay)");
-        [hudPill addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(showTransportMenu:)]];
+        hudPill.toolTip = XDText(@"点击切换性能监控", @"Toggle performance panel");
+        [hudPill addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(toggleMetricsOverlay:)]];
 
         NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(8, 9.5, 7, 7)];
         dot.wantsLayer = YES;
@@ -1415,7 +1348,7 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         [hudPill addSubview:hudLabel];
         gController.hudLabel = hudLabel;
 
-        NSTextField *hudChevron = [NSTextField labelWithString:@"▾"];
+        NSTextField *hudChevron = [NSTextField labelWithString:@"ⓘ"];
         hudChevron.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
         hudChevron.alignment = NSTextAlignmentCenter;
         hudChevron.bordered = NO;
@@ -1615,7 +1548,7 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
                     displayHud = [NSString stringWithFormat:@"%@ · %d×%d", hdStr, gController.videoView.videoWidth, gController.videoView.videoHeight];
                 }
                 gController.hudLabel.stringValue = displayHud;
-                gController.hudPill.toolTip = [displayHud stringByAppendingString:XDText(@"\n点击切换连接模式（自动 / TURN 中继 / WS 中转）", @"\nChange connection mode (Auto / TURN / WS relay)")];
+                gController.hudPill.toolTip = [displayHud stringByAppendingString:XDText(@"\n点击切换性能监控", @"\nToggle performance panel")];
                 [gController layoutHudPill];
                 gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0].CGColor;
             }

@@ -7,15 +7,18 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/capture"
+	hostinput "xdesk/server/internal/hostagent/input"
 )
 
 func TestCursorOverlayPreferences(t *testing.T) {
-	ps := &peerSession{applied: captureState{Pipeline: "Wayland"}}
+	ps := &peerSession{applied: capture.State{Pipeline: "Wayland"}}
 	flag := true
 	if _, overlay := ps.cursorPreferences(&flag, &flag); overlay {
 		t.Fatal("overlay accepted outside Wayland")
 	}
-	portal := &portalInput{cursor: func() cursorObservation { return cursorObservation{} }}
+	portal := &portalInput{cursor: func() hostinput.Observation { return hostinput.Observation{} }}
 	ps.portal.Store(portal)
 	remote, layer := ps.cursorPreferences(&flag, &flag)
 	if !remote || !layer || ps.updateCursorMode(remote, layer) || !ps.applied.CursorOverlay || ps.applied.CursorUnavailable {
@@ -39,7 +42,7 @@ func TestCursorOverlayPreferences(t *testing.T) {
 	if !ps.applied.CursorUnavailable || ps.applied.CursorOverlay {
 		t.Fatal("claimed failed cursor observer")
 	}
-	ps.applied.cursorIncluded = true
+	ps.applied.CursorIncluded = true
 	ps.confirmCursor(&ps.applied, true)
 	if ps.applied.CursorUnavailable || ps.applied.CursorOverlay {
 		t.Fatal("duplicated an embedded cursor")
@@ -48,10 +51,10 @@ func TestCursorOverlayPreferences(t *testing.T) {
 
 func TestCursorOverlayPositionBounded(t *testing.T) {
 	portal := &portalInput{}
-	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 1), applied: captureState{CursorOverlay: true}}
+	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 1), applied: capture.State{CursorOverlay: true}}
 	ps.portal.Store(portal)
 	pos := overlayPositionSync{source: portal}
-	sample := cursorObservation{CursorSample: CursorSample{CursorShowing: true, X: 50, Y: 99}, bounds: image.Rect(0, 0, 101, 100)}
+	sample := hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true, X: 50, Y: 99}, Bounds: image.Rect(0, 0, 101, 100)}
 	then := time.Now()
 	send := func(ms int, lock bool) {
 		pos.send(t.Context(), ps, sample, lock, then.Add(time.Duration(ms)*time.Millisecond))
@@ -99,9 +102,9 @@ func TestCursorOverlayPositionBounded(t *testing.T) {
 func TestCursorOverlayObserverFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var failed atomic.Bool
-	ps := &peerSession{rootCtx: ctx, relayCtrlCh: make(chan []byte, 16), applied: captureState{Pipeline: "Wayland"}}
-	ps.portal.Store(&portalInput{cursor: func() cursorObservation {
-		return cursorObservation{CursorSample: CursorSample{CursorShowing: true, X: 1, Y: 1}, bounds: image.Rect(0, 0, 5, 5), cursorLost: failed.Load()}
+	ps := &peerSession{rootCtx: ctx, relayCtrlCh: make(chan []byte, 16), applied: capture.State{Pipeline: "Wayland"}}
+	ps.portal.Store(&portalInput{cursor: func() hostinput.Observation {
+		return hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true, X: 1, Y: 1}, Bounds: image.Rect(0, 0, 5, 5), Lost: failed.Load()}
 	}})
 	a := new(Agent)
 	done := make(chan struct{})
@@ -126,7 +129,7 @@ func TestCursorOverlayObserverFailure(t *testing.T) {
 		return pkt
 	}
 	next("cursor.state")
-	time.Sleep(3 * cursorSampleInterval)
+	time.Sleep(3 * hostinput.SampleInterval)
 	ps.capLock.Lock()
 	ps.updateCursorMode(true, true)
 	ps.cursorAckPending.Store(true)
@@ -139,15 +142,15 @@ func TestCursorOverlayObserverFailure(t *testing.T) {
 	if p := next("stream.state"); p.Overlay == nil || *p.Overlay || !p.Unavailable {
 		t.Fatal("missing fallback acknowledgement")
 	}
-	time.Sleep(3 * cursorSampleInterval)
+	time.Sleep(3 * hostinput.SampleInterval)
 	if len(ps.relayCtrlCh) != 0 {
 		t.Fatal("duplicate notification or position after failure")
 	}
 }
 
 func TestCursorOverlayDefersConfirmationUntilPositionSendFinishes(t *testing.T) {
-	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4), applied: captureState{Pipeline: "Wayland", CursorOverlay: true}}
-	ps.portal.Store(&portalInput{cursor: func() cursorObservation { return cursorObservation{} }})
+	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4), applied: capture.State{Pipeline: "Wayland", CursorOverlay: true}}
+	ps.portal.Store(&portalInput{cursor: func() hostinput.Observation { return hostinput.Observation{} }})
 	a := new(Agent)
 	ps.cursorPositionSend.Lock()
 	done := make(chan struct{})
@@ -173,7 +176,7 @@ func TestCursorOverlayDefersConfirmationUntilPositionSendFinishes(t *testing.T) 
 	if ps.cursorAckPending.Load() || len(ps.relayCtrlCh) != 1 {
 		t.Fatal("latest capture state wasn't retried after sending the position")
 	}
-	var ack captureState
+	var ack capture.State
 	if raw := <-ps.relayCtrlCh; json.Unmarshal(raw[1:], &ack) != nil || ack.Type != "stream.state" || ack.CursorOverlay {
 		t.Fatalf("unexpected cancellation confirmation: %s", raw)
 	}
@@ -181,12 +184,12 @@ func TestCursorOverlayDefersConfirmationUntilPositionSendFinishes(t *testing.T) 
 
 func TestCursorOverlayDoesNotHoldCaptureLockDuringPositionSend(t *testing.T) {
 	portal := &portalInput{}
-	ps := &peerSession{rootCtx: t.Context(), applied: captureState{CursorOverlay: true}}
+	ps := &peerSession{rootCtx: t.Context(), applied: capture.State{CursorOverlay: true}}
 	ps.portal.Store(portal)
 	position := overlayPositionSync{source: portal}
-	sample := cursorObservation{
-		bounds:       image.Rect(0, 0, 10, 10),
-		CursorSample: CursorSample{CursorShowing: true, X: 4, Y: 4},
+	sample := hostinput.Observation{
+		Bounds:       image.Rect(0, 0, 10, 10),
+		CursorSample: hostinput.CursorSample{CursorShowing: true, X: 4, Y: 4},
 	}
 	// Stall a first position at the WebRTC control-channel lookup.
 	ps.ctrlLock.Lock()
@@ -215,51 +218,9 @@ func TestCursorOverlayDoesNotHoldCaptureLockDuringPositionSend(t *testing.T) {
 	ps.capLock.Unlock()
 }
 
-func TestWaylandCursorHiddenMotion(t *testing.T) {
-	var f waylandCursorFilter
-	var d SmartMouseDetector
-	var motion waylandPointerMotion
-	start := time.Now()
-	hidden := cursorObservation{CursorSample: CursorSample{X: 4, Y: 5}, bounds: image.Rect(0, 0, 20, 20)}
-	visible := hidden
-	visible.CursorShowing = true
-	observe := func(s cursorObservation, ms int64) bool {
-		o := f.observe(s, start.Add(time.Duration(ms)*time.Millisecond), motion.sequence.Load())
-		o.RecentlyTyped = true
-		state, _ := d.observe(o, ms)
-		return state.Locked
-	}
-	motion.record('A', .3, .5)
-	motion.record('A', .3, .5)
-	if observe(hidden, 0) {
-		t.Fatal("missing initial sprite or repeated absolute click forced a lock")
-	}
-	motion.record('A', .35, .5)
-	if !observe(hidden, 8) {
-		t.Fatal("motion with fixed hidden pointer and WASD did not lock")
-	}
-	missing := cursorObservation{cursorMissing: true}
-	if !observe(missing, 16) || !observe(missing, 56) {
-		t.Fatal("one missing cursor frame released a game lock")
-	}
-	motion.record('R', 30, 0)
-	if !observe(visible, 64) || observe(visible, 104) {
-		t.Fatal("explicit visible cursor must unlock after debounce despite relative input")
-	}
-	if observe(missing, 110) {
-		t.Fatal("missing data created a lock")
-	}
-	if !f.observe(missing, start.Add(3*time.Second), 0).cursorLost {
-		t.Fatal("metadata timeout left overlay enabled")
-	}
-	if f.observe(cursorObservation{}, start.Add(4*time.Second), 0).cursorLost {
-		t.Fatal("outside pointer treated as failed metadata")
-	}
-}
-
 func TestCursorOverlayControlHotSwitch(t *testing.T) {
-	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 2), applied: captureState{Pipeline: "Wayland"}}
-	ps.portal.Store(&portalInput{cursor: func() cursorObservation { return cursorObservation{} }})
+	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 2), applied: capture.State{Pipeline: "Wayland"}}
+	ps.portal.Store(&portalInput{cursor: func() hostinput.Observation { return hostinput.Observation{} }})
 	a := new(Agent)
 	for _, enabled := range []bool{true, false, true} {
 		raw, _ := json.Marshal(map[string]any{"type": "stream.prefs", "remote_cursor": enabled, "cursor_overlay": enabled})
@@ -277,21 +238,5 @@ func TestCursorOverlayControlHotSwitch(t *testing.T) {
 	}
 	if ps.cursorOverlayRev != 3 {
 		t.Fatal("missing resync on a rapid disable/re-enable")
-	}
-}
-
-func TestWaylandCursorNoPositionAfterMotion(t *testing.T) {
-	var f waylandCursorFilter
-	start := time.Now()
-	for _, ms := range []int{0, 4000, 8100} {
-		if f.observe(cursorObservation{}, start.Add(time.Duration(ms)*time.Millisecond), 0).cursorLost {
-			t.Fatal("idle pointer outside the output cannot prove a failed grant")
-		}
-	}
-	if f.observe(cursorObservation{}, start.Add(9*time.Second), 1).cursorLost {
-		t.Fatal("motion must wait for a new metadata sample")
-	}
-	if !f.observe(cursorObservation{}, start.Add(11*time.Second), 2).cursorLost {
-		t.Fatal("never received a valid pointer after motion, expected fallback")
 	}
 }

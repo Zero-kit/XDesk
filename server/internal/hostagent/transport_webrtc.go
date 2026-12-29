@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/hostnet"
+	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/rtcmedia"
 
@@ -17,6 +20,8 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/transport/v3/stdnet"
 	"github.com/pion/webrtc/v4"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func rtcOfferCodec(sdp, requested string) string {
@@ -72,10 +77,10 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		Chroma444 bool   `json:"chroma_444"`
 	}
 	_ = json.Unmarshal(env.Payload, &prefs)
-	nativeOnly := runtime.GOOS == "windows" && prefs.Codec == codecAV1 && nativeWindowsCapture(captureEncoderPreference(a.cfg.SessionSettings))
-	codec := rtcCaptureCodec(offer.SDP, prefs.Codec, runtime.GOOS, isLinuxWayland(), nativeOnly)
+	nativeOnly := runtime.GOOS == "windows" && prefs.Codec == codecAV1 && capture.NativeWindows(winservice.EncoderPreference(a.cfg.SessionSettings))
+	codec := rtcCaptureCodec(offer.SDP, prefs.Codec, runtime.GOOS, capture.IsWayland(), nativeOnly)
 
-	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token, env.Candidate)
+	a.ice.EnsureFresh(rootCtx, a.cfg.ServerURL, a.token, env.Candidate)
 	if rootCtx.Err() != nil {
 		return
 	}
@@ -109,8 +114,8 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	var settings webrtc.SettingEngine
-	settings.SetNet(sessionNet{Net: network, ctx: sessCtx})
-	servers := a.ice.snapshot()
+	settings.SetNet(hostnet.SessionNet(sessCtx, network))
+	servers := a.ice.Snapshot()
 	if env.Candidate {
 		// A relay-to-direct upgrade cannot promote a TURN pair. Do not
 		// allocate a second relay or start capture for that unusable route.
@@ -161,7 +166,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		chroma444:          codec == codecH264 && prefs.Chroma444,
 		audioTrack:         audioTrack,
 		rootCtx:            sessCtx,
-		abr:                newHostABR(a.cfg.BitrateKbps),
+		abr:                adaptation.New(a.cfg.BitrateKbps),
 	}
 	ps.probing.Store(env.Candidate)
 

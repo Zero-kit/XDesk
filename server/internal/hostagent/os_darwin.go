@@ -333,6 +333,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	hostinput "xdesk/server/internal/hostagent/input"
 )
 
 // Pointer datagrams and reliable controls arrive on different goroutines.
@@ -363,7 +365,7 @@ type cursorSampler struct{}
 
 func (*cursorSampler) close() {}
 
-func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool) {
+func (*cursorSampler) read(displayID uint32, _ string) (hostinput.Observation, bool) {
 	id := C.CGDirectDisplayID(displayID)
 	if id == 0 {
 		id = C.CGMainDisplayID()
@@ -374,31 +376,16 @@ func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool)
 	left, top := int(b.origin.x), int(b.origin.y)
 	bounds := image.Rect(left, top, left+int(b.size.width), top+int(b.size.height))
 	pt := C.xdesk_mac_cursor_pos()
-	o := cursorObservation{
-		CursorSample: CursorSample{X: int(pt.x), Y: int(pt.y), CursorShowing: C.xdesk_mac_cursor_is_visible() != 0},
-		bounds:       bounds,
-		warpTarget:   bounds,
+	o := hostinput.Observation{
+		CursorSample: hostinput.CursorSample{X: int(pt.x), Y: int(pt.y), CursorShowing: C.xdesk_mac_cursor_is_visible() != 0},
+		Bounds:       bounds,
+		WarpTarget:   bounds,
 	}
 	if o.CursorShowing {
-		o.img, _ = CaptureCursorImage()
-		o.shape = CurrentCursorShape()
+		o.Image, _ = CaptureCursorImage()
+		o.Shape = CurrentCursorShape()
 	}
 	return o, true
-}
-
-func muteOutput() (restoreMute, error) {
-	state, err := audioCommand("osascript", "-e", "output muted of (get volume settings)")
-	if err != nil {
-		return nil, err
-	}
-	return muteCommand(state, "true", "false", recordedMute(privacyUndo{Kind: "mac-audio"}, func(on bool) error {
-		flag := "false"
-		if on {
-			flag = "true"
-		}
-		_, err := audioCommand("osascript", "-e", "set volume output muted "+flag)
-		return err
-	}))
 }
 
 func InjectMouseRelative(dx, dy int) {
@@ -491,11 +478,11 @@ var (
 	macLastCursorSeed int32
 	macHasCursorSeed  bool
 	macLastCursorHash string
-	macLastCursorImg  CursorImage
+	macLastCursorImg  hostinput.CursorImage
 	macLastCursorAt   time.Time
 )
 
-func CaptureCursorImage() (CursorImage, bool) {
+func CaptureCursorImage() (hostinput.CursorImage, bool) {
 	macCursorMu.Lock()
 	defer macCursorMu.Unlock()
 	seed := int32(C.xdesk_mac_cursor_seed())
@@ -516,7 +503,7 @@ func CaptureCursorImage() (CursorImage, bool) {
 		}
 		macHasCursorSeed = false
 		macLastCursorAt = time.Time{}
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 	byteLen := int(w) * int(h) * 4
 	raw := C.GoBytes(unsafe.Pointer(ptr), C.int(byteLen))
@@ -530,7 +517,7 @@ func CaptureCursorImage() (CursorImage, bool) {
 		}
 	}
 
-	hash := cursorImageHash(raw, int(hx), int(hy), int(w), int(h))
+	hash := hostinput.CursorImageHash(raw, int(hx), int(hy), int(w), int(h))
 
 	if hash == macLastCursorHash {
 		macLastCursorAt = time.Now()
@@ -538,7 +525,7 @@ func CaptureCursorImage() (CursorImage, bool) {
 		return macLastCursorImg, true
 	}
 
-	out := CursorImage{
+	out := hostinput.CursorImage{
 		HotX:  int(hx),
 		HotY:  int(hy),
 		W:     int(w),
@@ -554,7 +541,7 @@ func CaptureCursorImage() (CursorImage, bool) {
 		}
 		var pngBuf bytes.Buffer
 		if err := png.Encode(&pngBuf, img); err != nil {
-			return CursorImage{}, false
+			return hostinput.CursorImage{}, false
 		}
 		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
 	}

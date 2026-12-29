@@ -98,10 +98,10 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。后续�
 | --- | --- | --- |
 | ICE 配置缓存 | `server/internal/hostagent/hostnet/ice_cache.go` | 被控端每 5 分钟后台刷新，合法空列表也可缓存。缓存满 10 分钟或内置 TURN 凭据提前过期会触发刷新。刷新失败时过滤失效的 TURN 条目，保留 STUN。QUIC 应答无需等待刷新 |
 | QUIC 双栈候选与过滤 | `server/internal/qstream/qstream.go` | 保留私网 IPv4、IPv6 ULA 和全局 IPv6，发现地址和拨号时均过滤 `198.18.0.0/15` |
-| 关键帧完整性校验 | `server/internal/hostagent/native_gpu.go` | `decoderReady()` 已检查 H.264（SPS/PPS/IDR）与 H.265（VPS/SPS/PPS/IRAP），可提取至公共媒体包 |
+| 关键帧完整性校验 | `server/internal/stream/decoder_access.go` | `DecoderAccessUnitReady()` 统一检查 H.264（SPS/PPS/IDR）与 H.265（VPS/SPS/PPS/IRAP） |
 | 渲染确认与断流恢复 | `server/internal/viewer/video_watch.go` | 已有 `VideoPresented()` 渲染确认与关键帧/采集重启恢复机制 |
 | WS 退避探测 | `server/internal/viewer/native_handover.go` | `probeNativeDirect()` 在保留中转的同时建立候选连接，失败后从 8 秒开始指数退避，最长 128 秒 |
-| 硬件编码共享池 | `server/internal/hostagent/capture_pool.go` | 已有 `gpuPool` / `gpuGroup` / `gpuSubscriber` 跨会话共享输出基础 |
+| 硬件编码共享池 | `server/internal/hostagent/capture/capture_pool.go` | 已有 `capture.Pool` / `gpuGroup` / `gpuSubscriber` 跨会话共享输出基础 |
 | WS 心跳保活 | `server/internal/relay/ws_relay.go` | 已有心跳机制，可直接支撑空连接热备 |
 | TURN 临时凭证 | `server/internal/relay/turn.go` | 内置凭证分别绑定控制端的登录会话或被控端的设备授权，有效期最长 12 小时。登录会话过期或设备授权撤销后，已签发凭证的分配和续期请求会被拒绝 |
 | 桌面 WS Relay 授权 | `server/internal/signaling/desktop_relay.go`、`server/internal/relay/ws_relay.go` | 会话归属和路由在同一临界区登记。关闭被控权限、替换被控端信令连接或结束会话时关闭对应中继 |
@@ -165,7 +165,7 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。后续�
                              (Active / Probing / Standby)
 ```
 
-- **与现有 `gpuPool` 的边界**：`capture_pool.go` 中的 `gpuPool` 继续负责**跨会话**的硬件编码共享；同一 `DesktopSession` 内部的多通道升级直接复用当前会话的单一编码输出，避免因 `gpuProfile` 包含 `kbps` 字段而为中转/直连分别拉起两组编码器。
+- **与现有 `capture.Pool` 的边界**：`capture_pool.go` 中的 `capture.Pool` 继续负责**跨会话**的硬件编码共享；同一 `DesktopSession` 内部的多通道升级直接复用当前会话的单一编码输出，避免因 `gpuProfile` 包含 `kbps` 字段而为中转/直连分别拉起两组编码器。
 - **切换期间参数约束**：
 
 | 参数 | 通道切换期间策略 |
@@ -229,7 +229,7 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。后续�
 
 ## 4. 后续演进方向
 
-已落地的底座能力（ICE 异步缓存、并发 STUN 探测、Fake-IP 过滤、WS 退避探测、`gpuPool` 与授权隔离）见第 1 节。以下事项属于后续演进，详细里程碑与传输双轨决策见[串流性能优化计划](stream-optimization-plan.md)：
+已落地的底座能力（ICE 异步缓存、并发 STUN 探测、Fake-IP 过滤、WS 退避探测、`capture.Pool` 与授权隔离）见第 1 节。以下事项属于后续演进，详细里程碑与传输双轨决策见[串流性能优化计划](stream-optimization-plan.md)：
 
 | 阶段 | 核心工作内容 | 主要涉及位置 | 风险 |
 | --- | --- | --- | --- |

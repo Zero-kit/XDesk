@@ -8,12 +8,12 @@
 
 | 路径 | 文件 | B 帧 | Lookahead / 延迟 | VBV / 码控 | GOP | 审计结论与处理 |
 |---|---|---|---|---|---|---|
-| Windows 原生 MFT (H.264/HEVC) | `server/internal/hostagent/mft_windows.go` | `0` (`AVEncMPVDefaultBP=0`) | `MF_LOW_LATENCY=1` | Mean + Max=1.5x；支持 `retune` 热调码率 | 原为 `max(15, fps)` (~1s) → **已改为默认 10s** (`nativeGOPFrames`) | 已消除 1s 周期性 IDR 尖峰；支持 `XDESK_GOP_SECONDS` / `XDESK_RECOVERY_BASELINE=1` 回退；静止桌面由 `desktopDue` 1s 节拍维持 |
-| macOS VideoToolbox (H.264/HEVC) | `server/internal/hostagent/capture_darwin.m` | `AllowFrameReordering=false` | `RealTime=true`, `MaxFrameDelayCount=0` | `AverageBitRate` + `DataRateLimits=1.5x/1s` | 原为 `max(15, fps*2)` (~2s) → **已改为默认 10s** (`gopSeconds`) | 已降低周期性 IDR 频率；`scheduleIdleRefresh` 在画面静止 1s 后补发一帧静帧刷新 |
-| Linux X11 `av1_nvenc` / `av1_vaapi` | `server/internal/hostagent/capture_linux.go` | `-bf 0` | NVENC: `-preset p1 -tune ull -zerolatency 1 -delay 0`; VAAPI: `-async_depth 1` | `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 低延迟标志完整；ffmpeg 子进程无运行中动态 IDR 接口，保留 1s GOP 直至阶段 3.2 进程内化 |
-| Linux X11 `h264_nvenc` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture_linux.go` | `-bf 0` | 原有 `-preset p1 -tune ull -zerolatency 1`，**缺少 `-delay 0`** → **已补齐** | `-rc vbr`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-delay 0`，与 `av1_nvenc` 对齐，消除驱动端额外帧缓冲 |
-| Linux X11/KMS `h264_vaapi` | `server/internal/hostagent/capture_linux.go` | `-bf 0` | 原**缺少 `-async_depth 1`** → **已补齐** | `-rc_mode VBR`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-async_depth 1`，与 `av1_vaapi` 对齐 |
-| Linux `libx264` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture_linux.go` | `-bf 0` | `-preset ultrafast -tune zerolatency` | `-bufsize = x264Buffer(kbps)` (0.5s) | `max(15, fps)` (~1s) | 参数已最优（零 lookahead + 半秒 VBV）；二期替换为进程内 OpenH264 |
+| Windows 原生 MFT (H.264/HEVC) | `server/internal/hostagent/capture/mft_windows.go` | `0` (`AVEncMPVDefaultBP=0`) | `MF_LOW_LATENCY=1` | Mean + Max=1.5x；支持 `retune` 热调码率 | 原为 `max(15, fps)` (~1s) → **已改为默认 10s** (`nativeGOPFrames`) | 已消除 1s 周期性 IDR 尖峰；支持 `XDESK_GOP_SECONDS` / `XDESK_RECOVERY_BASELINE=1` 回退；静止桌面由 `desktopDue` 1s 节拍维持 |
+| macOS VideoToolbox (H.264/HEVC) | `server/internal/hostagent/capture/capture_darwin.m` | `AllowFrameReordering=false` | `RealTime=true`, `MaxFrameDelayCount=0` | `AverageBitRate` + `DataRateLimits=1.5x/1s` | 原为 `max(15, fps*2)` (~2s) → **已改为默认 10s** (`gopSeconds`) | 已降低周期性 IDR 频率；`scheduleIdleRefresh` 在画面静止 1s 后补发一帧静帧刷新 |
+| Linux X11 `av1_nvenc` / `av1_vaapi` | `server/internal/hostagent/capture/capture_linux.go` | `-bf 0` | NVENC: `-preset p1 -tune ull -zerolatency 1 -delay 0`; VAAPI: `-async_depth 1` | `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 低延迟标志完整；ffmpeg 子进程无运行中动态 IDR 接口，保留 1s GOP 直至阶段 3.2 进程内化 |
+| Linux X11 `h264_nvenc` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture/capture_linux.go` | `-bf 0` | 原有 `-preset p1 -tune ull -zerolatency 1`，**缺少 `-delay 0`** → **已补齐** | `-rc vbr`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-delay 0`，与 `av1_nvenc` 对齐，消除驱动端额外帧缓冲 |
+| Linux X11/KMS `h264_vaapi` | `server/internal/hostagent/capture/capture_linux.go` | `-bf 0` | 原**缺少 `-async_depth 1`** → **已补齐** | `-rc_mode VBR`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-async_depth 1`，与 `av1_vaapi` 对齐 |
+| Linux `libx264` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture/capture_linux.go` | `-bf 0` | `-preset ultrafast -tune zerolatency` | `-bufsize = x264Buffer(kbps)` (0.5s) | `max(15, fps)` (~1s) | 参数已最优（零 lookahead + 半秒 VBV）；二期替换为进程内 OpenH264 |
 | Linux Wayland GStreamer | `server/internal/hostagent/capture_linux_wayland.go` | 无 B 帧 (`tune=zerolatency`) | `x264enc tune=zerolatency speed-preset=ultrafast` | 固定码率 | 默认 | 保留为默认路径和同一授权内的回退路径 |
 
 ---
@@ -84,6 +84,36 @@ OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包�
 
 ## v0.6.4 本机回归记录
 
+### 被控端的模块与测试入口
+
+在 `server` 下运行 `go test -race ./internal/hostagent/...`。主包协调会话授权、路由、设备状态与平台回调。采集和编码生命周期由子包管理。
+
+| 路径（相对 `internal/hostagent`） | 复查内容 |
+| --- | --- |
+| `capture`、`capturepipe`、`capturetest`、`encode` | 平台采集、帧读取、共享编码池、调码和回退，测试用媒体源与断言 |
+| `adaptation`、`rtpsend`、`hostnet`、`retry`、`sysmetrics` | 带宽控制、分包、ICE 与唤醒、重试、负载采样 |
+| `input`、`gamepad`、`audio`、`microphone`、`privacy` | 输入顺序和光标状态、手柄、音频与麦克风、黑屏静音和恢复 |
+| `consent`、`controlwire`、`terminal`、`filetransfer`、`consoleuser`、`winservice`、`hostlang` | 本机确认、控制消息、终端与文件会话、Windows 用户与服务身份、本地化 |
+
+在 Linux 安装媒体测试依赖后，按 [CI 的 C11 编码步骤](../.github/workflows/ci.yml) 运行 Xvfb 测试。将 `XDESK_MEDIA_LIBRARY` 指向专用共享库的绝对路径。X11 采集测试与链接系统 FFmpeg 的 Viewer 联调使用独立的测试进程，避免同名动态库影响编码器选择。
+
+### 原生 Viewer 的模块与测试入口
+
+在 `server` 目录执行 `go test -race ./internal/viewer/...`。末尾的 `/...` 会覆盖下表中的子包。顶层 `viewer` 负责会话和线路切换、输入授权、窗口事件及渲染线程调度。
+
+| 路径（相对 `internal/viewer`） | 复查内容 |
+| --- | --- |
+| `reassembly`、`recovery`、`relayqueue` | RTP 重排与丢包反馈、修复等待时间、中继写队列和背压 |
+| `decoder`、`audio` | 线路切换后的帧归属与关键帧恢复、Windows MFT 格式协商与样本收发、Opus 乱序及丢包补偿、WASAPI 与 AudioQueue 输出 |
+| `inputqueue`、`gamepad`、`cursor`、`viewport` | 按键与鼠标事件顺序、手柄采样、光标图像、视口和坐标换算 |
+| `display` | 屏幕清单、分辨率分组、标签切换与撤回、显示器操作应答和超时 |
+| `clipboard` | 同步偏好、图片分片权限检查、文件通道去重和降权清理 |
+| `desktop`、`upload`、`screenshot` | 桌面 IPC 和偏好保存、上传源校验与续传、截图转色和 PNG 写入 |
+
+执行 `go test -race -count=10 ./internal/viewer/display ./internal/viewer/clipboard` 可单独复测切屏超时、过期应答和剪贴板权限切换。文件通道测试使用内存连接，不访问系统剪贴板。窗口事件和真实剪贴板读写仍需在对应平台验证。
+
+Windows 的采集、解码、绘制和音频共用 `internal/wincom`。在 Windows 运行 `go test ./internal/wincom ./internal/viewer/...` 可检查 COM 初始化、MFT 结构布局和窗口集成。D3D11 纹理呈现、HDR10 输出和硬件解码仍需在具备相应能力的机器上验证。
+
 ### RTP 重组与码率控制
 
 从 `server` 执行 `XDESK_LONG_REPLAY=1 go test -count=1 -v ./internal/viewer/reassembly -run '^TestRTPImpairedReplay$'`。每组在虚拟时钟上回放 7200 秒，每秒 60 帧，每帧 3 个合成 AVC 分片。固定种子 604，单向时间偏移 50 ms，抖动 ±4 ms，四分之一概率交换同帧后两个包。首帧与末尾 6 帧保证完整，以检查丢包后的恢复。短回归默认回放 120 秒。
@@ -96,7 +126,7 @@ OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包�
 
 三组均按序恢复到最后一帧，待处理队列清空。这里统计重组器输出，未涉及解码、呈现、真实网络往返或连续运行两小时的资源占用。
 
-另用 `go test ./internal/hostagent/adaptation -run TestJitterLossAndRecovery` 验证模拟 100 ms RTT、抖动、丢包和排队延迟下的降码率与恢复。Xvfb 回归 `TestMediaX11Retune` 对已确认的采集管线发送 0%、1%、5% 的丢包反馈，最后一次经 Host 码率通道将目标从 2400 调至 1800 kbps，并检查切换首包。连续三次通过。
+另用 `go test ./internal/hostagent/adaptation -run TestJitterLossAndRecovery` 验证模拟 100 ms RTT、抖动、丢包和排队延迟下的降码率与恢复。使用同一组 0%、1%、5% 丢包反馈分两层复查。`TestMediaX11HotBitrate` 验证 Host 把目标码率从 2400 调至 1800 kbps 并写入采集通道。`TestMediaX11Retune` 从 Host 采集入口启动 Xvfb 回归，用同样的反馈驱动编码器，并检查切换首包。两项均连续三次通过。
 
 ### 编解码与合成画质
 

@@ -15,7 +15,9 @@ try {
     "/api/auth/ws-ticket": { ticket: "local-fixture" },
     "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION },
     "/api/account/sync": { sync_rev: 0, preferences: { onboarding_completed: true, language: "zh", stream_hint_seen: true }, device_preferences: [] },
-    "/api/auth/me": { user: { id: "1", username: "demo" } },
+    "/api/auth/me": { user: { id: "1", username: "demo", is_admin: true } },
+    "/api/admin/settings": { total_users: 1, stun_url: "", turn_url: "", turn_user: "", turn_pass: "" },
+    "/api/admin/users": { users: [{ id: "1", username: "demo", is_admin: true }] },
     "/api/devices": { devices: [
       { id: "work", name: "Office", os: "darwin", group_name: "ALL", online: true, privacy_active: false, allow_remote_control: true, codecs: "h264", resolution: "1920x1080", version: APP_VERSION },
     ] },
@@ -163,9 +165,12 @@ try {
   await theme.getByRole("radio", { checked: true }).press("End");
   assert.equal(await theme.getByRole("radio", { name: "System" }).getAttribute("aria-checked"), "true");
   const copyServer = sidebar.getByRole("button", { name: /Copy server address/ });
-  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
-    configurable: true, value: { writeText: async () => { throw new Error("denied"); } },
-  }));
+  await page.evaluate(() => {
+    document.execCommand = () => false;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async () => { throw new Error("denied"); } },
+    });
+  });
   await copyServer.click();
   const copyError = sidebar.getByRole("alert").filter({ hasText: "Copy failed" });
   assert.ok(await copyError.evaluate(el => {
@@ -180,11 +185,94 @@ try {
   assert.notEqual(await copied.evaluate(el => getComputedStyle(el).color), errorColor);
   assert.equal(await copyError.count(), 0);
   await page.evaluate(() => { delete navigator.clipboard; });
+  const releaseHistoryChunk = page.waitForRequest(/\/assets\/ReleaseHistory-.*\.js$/);
+  await page.getByText("Release history", { exact: true }).click();
+  await releaseHistoryChunk;
+  await page.locator(".group\\/history").getByText("Current", { exact: true }).waitFor();
   await page.getByRole("tab", { name: "Sessions and security" }).click();
   await page.getByText("Signed-in sessions").waitFor();
   assert.doesNotMatch(await page.locator("[data-tip]").evaluateAll(els => els.map(el => el.dataset.tip).join(" ")), /\p{Script=Han}/u);
   assert.match(await page.locator("body").innerText(), /Desktop · Windows \(x86_64\) · Active just now/);
   assert.match(await page.locator("body").innerText(), /Mobile · Android · Active 2 h ago/);
+  async function submitTwice(url, button, respond) {
+    const gate = Promise.withResolvers();
+    let calls = 0;
+    const handler = async route => {
+      if (route.request().method() === "GET") return route.fallback();
+      calls++;
+      await gate.promise;
+      await route.fulfill({ json: respond ? respond() : { ok: true } });
+    };
+    await page.route(url, handler);
+    const matchesMutation = request => request.method() !== "GET" && request.url().endsWith(url.slice(2));
+    const requested = page.waitForRequest(matchesMutation);
+    await button.evaluate(el => {
+      const form = el.type === "submit" ? el.form : null;
+      for (let i = 0; i < 2; i++) {
+        if (form) form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        else el.click();
+      }
+    });
+    await requested;
+    assert.ok(await button.isDisabled());
+    const response = page.waitForResponse(result => matchesMutation(result.request()));
+    gate.resolve();
+    await response;
+    await page.unroute(url, handler);
+    assert.equal(calls, 1);
+  }
+
+  await page.getByLabel("Current password", { exact: true }).fill("old-password");
+  let passwordPosts = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/auth/password") passwordPosts++;
+  });
+  await page.getByLabel(/New password/).fill("界".repeat(25));
+  await page.getByRole("button", { name: "Update password" }).click();
+  await page.getByRole("alert").filter({ hasText: "Password must be at most 72 bytes (UTF-8)" }).waitFor();
+  assert.equal(passwordPosts, 0);
+  await page.getByLabel(/New password/).fill("new-password");
+  await submitTwice("**/api/auth/password", page.getByRole("button", { name: "Update password" }));
+  await page.getByRole("status").filter({ hasText: "Password updated" }).waitFor();
+  const signOutSession = page.getByRole("button", { name: "Sign out", exact: true }).first();
+  await submitTwice("**/api/auth/sessions/3", signOutSession);
+
+  const serverTab = page.getByRole("tab", { name: "Server configuration" });
+  const usersURL = "**/api/admin/users";
+  const preloadGate = Promise.withResolvers();
+  const started = page.waitForRequest(usersURL);
+  await page.route(usersURL, async route => {
+    await preloadGate.promise;
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+  await serverTab.click();
+  const initialUsers = await started;
+  const cancelled = page.waitForEvent("requestfailed", request => request === initialUsers);
+  await page.getByRole("tab", { name: "Sessions and security" }).click();
+  await cancelled;
+  preloadGate.resolve();
+  await serverTab.click();
+  const create = page.getByRole("button", { name: "Create user" });
+  await page.getByLabel("New username").fill("remote-user");
+  await page.getByLabel("Initial password").fill("initial-password");
+  const created = { id: "new", username: "remote-user", is_admin: false };
+  await submitTwice(usersURL, create, () => {
+    data["/api/admin/users"].users.push(created);
+    return { user: created };
+  });
+  await page.getByRole("status").filter({ hasText: "Account created" }).waitFor();
+  const userRow = page.getByText("remote-user", { exact: true }).locator("../..");
+  await userRow.getByRole("button", { name: "Reset password" }).click();
+  await userRow.getByPlaceholder("New password (6+ characters)").fill("reset-password");
+  await submitTwice("**/api/admin/users/new/password", userRow.getByRole("button", { name: "Confirm" }));
+  await page.getByRole("status").filter({ hasText: "Password reset" }).waitFor();
+  await userRow.getByRole("button", { name: "Delete" }).click();
+  await submitTwice("**/api/admin/users/new", userRow.getByRole("button", { name: "Confirm deletion" }), () => {
+    data["/api/admin/users"].users.pop();
+    return { ok: true };
+  });
+  await userRow.waitFor({ state: "detached" });
+  await page.getByRole("tab", { name: "Sessions and security" }).click();
   const search = page.getByRole("button", { name: "Commands or jump…", exact: true });
   const tip = page.getByRole("tooltip");
   await search.hover();
@@ -280,7 +368,12 @@ try {
   assert.equal(await dialog.getByText("vundefined", { exact: false }).count(), 0);
   const dialogBox = await dialog.boundingBox();
   assert.ok(dialogBox.y >= 0 && dialogBox.y + dialogBox.height <= 220);
-  assert.ok(await dialog.evaluate(el => el.scrollHeight > el.clientHeight));
+  const dialogBody = dialog.locator(".overflow-y-auto");
+  assert.ok(await dialogBody.evaluate(el => el.scrollHeight > el.clientHeight));
+  assert.ok(await dialog.getByRole("button", { name: "Cancel", exact: true }).evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }));
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await dialog.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1240, height: 720 });
@@ -411,7 +504,8 @@ try {
   assert.equal(await emptyMappings.count(), 0);
   await page.waitForFunction(() => !!window.forwardRead);
   await page.evaluate(() => window.forwardRead.resolve([{
-    id: "mapping", device_id: "work", name: "Demo mapping", local_port: 8000, target_port: 80, target_host: "", listening: false,
+    id: "mapping", device_id: "work", name: "Demo mapping", protocol: "tcp",
+    local_port: 8000, target_port: 80, target_host: "", listening: false, active_connections: 0,
   }]));
   const mapping = page.getByRole("heading", { name: "Demo mapping" });
   await mapping.waitFor();

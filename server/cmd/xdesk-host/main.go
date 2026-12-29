@@ -28,6 +28,12 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "-service-elevation-worker" {
+		if err := hostagent.RunWindowsServiceElevationWorker(os.Args[2]); err != nil {
+			log.Fatalf("[service] elevated helper failed: %v", err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "-privacy-recovery-worker" {
 		if err := hostagent.RunPrivacyRecoveryWorker(os.Stdin, os.Stdout); err != nil {
 			log.Fatalf("[privacy] recovery worker: %v", err)
@@ -59,11 +65,20 @@ func main() {
 	serviceUninstall := flag.Bool("service-uninstall", false, "Stop and uninstall Windows SYSTEM host service")
 	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
 	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
+	serviceCredential := flag.String("service-credential", "", "Internal reference to the Windows service credential")
+	serviceStopEvent := flag.String("service-stop-event", "", "Internal Windows service worker shutdown event")
 	forwardController := flag.String("port-forward-controller", "", "Run the local port forwarding controller using the specified rules file")
 	forwardSettings := flag.String("port-forward-settings", "", "Desktop host settings file for port forwarding")
 	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
 	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
 	flag.Parse()
+	if *serviceCredential != "" && (*serviceRun || *serviceWorker) {
+		value, err := hostagent.ReadWindowsServiceCredential(*serviceCredential)
+		if err != nil {
+			log.Fatalf("[service] credential: %v", err)
+		}
+		*token = value
+	}
 	if *gamepadCapability {
 		result := "unavailable\n"
 		if hostagent.VirtualGamepadEntitled() {
@@ -129,9 +144,6 @@ func main() {
 		if *insecureTLS {
 			args = append(args, "-insecure-tls")
 		}
-		if *token != "" {
-			args = append(args, "-token", *token)
-		}
 		if *deviceID != "" && !*serviceRun {
 			args = append(args, "-id", *deviceID)
 		}
@@ -177,14 +189,14 @@ func main() {
 		if err != nil {
 			log.Fatalf("[service] resolve executable failed: %v", err)
 		}
-		if err := hostagent.InstallWindowsService(exePath, buildWorkerArgs()); err != nil {
+		if err := hostagent.InstallWindowsService(exePath, buildWorkerArgs(), *token); err != nil {
 			log.Fatalf("[service] install failed: %v", err)
 		}
 		return
 	}
 	if *serviceRun {
 		hostagent.InitServiceLog()
-		if err := hostagent.RunAsWindowsService(buildWorkerArgs(), *serverURL, *token, *forwardSettings, *deviceID); err != nil {
+		if err := hostagent.RunAsWindowsService(buildWorkerArgs(), *serverURL, *token, *forwardSettings, *deviceID, *serviceCredential); err != nil {
 			log.Fatalf("[service] run failed: %v", err)
 		}
 		return
@@ -201,7 +213,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *serviceWorker {
-		if err := hostagent.WatchServiceParent(stop); err != nil {
+		if err := hostagent.WatchServiceParent(stop, *serviceStopEvent); err != nil {
 			log.Fatalf("[service] parent: %v", err)
 		}
 	}
@@ -219,34 +231,13 @@ func main() {
 		go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); stop() }()
 	}
 
-	if *ppid > 0 && runtime.GOOS != "windows" {
-		go func(expected int) {
-			t := time.NewTicker(1 * time.Second)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					if os.Getppid() != expected {
-						log.Printf("[host] parent process %d exited; shutting down", expected)
-						stop()
-						return
-					}
-				}
-			}
-		}(*ppid)
+	if *ppid > 0 {
+		if err := watchParent(ctx, *ppid, stop); err != nil {
+			log.Fatalf("[host] parent process %d: %v", *ppid, err)
+		}
 	}
 
-	vw, vh := product.VirtualWidth, product.VirtualHeight
-	if parts := strings.Split(strings.ToLower(strings.TrimSpace(*virtualRes)), "x"); len(parts) == 2 {
-		if w, err := strconv.Atoi(parts[0]); err == nil && w >= 640 && w <= 7680 {
-			vw = w
-		}
-		if h, err := strconv.Atoi(parts[1]); err == nil && h >= 480 && h <= 4320 {
-			vh = h
-		}
-	}
+	vw, vh := virtualDimensions(*virtualRes)
 
 	var forwardHost *portforward.Host
 	if *forwardSettings != "" {
@@ -289,6 +280,16 @@ func main() {
 			log.Fatalf("host agent exited with error: %v", err)
 		}
 	})
+}
+
+func virtualDimensions(value string) (int, int) {
+	width, height, ok := strings.Cut(strings.ToLower(strings.TrimSpace(value)), "x")
+	w, wErr := strconv.Atoi(width)
+	h, hErr := strconv.Atoi(height)
+	if ok && wErr == nil && hErr == nil && w >= 640 && w <= 7680 && h >= 480 && h <= 4320 {
+		return w, h
+	}
+	return product.VirtualWidth, product.VirtualHeight
 }
 
 func envOr(k, fallback string) string {

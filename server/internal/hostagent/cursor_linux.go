@@ -43,6 +43,8 @@ type xPointer struct {
 }
 
 func (x *xPointer) close() {
+	// XGB Close drains the queued writes and waits for an X11 round trip.
+	// Closing the underlying socket directly could lose the last key-up.
 	x.conn.Close()
 	// XGB registers extension events globally. Wait for this reader to
 	// finish before initializing extensions on a replacement connection.
@@ -297,6 +299,9 @@ func (x *xPointer) loadKeys() {
 }
 
 func InjectKey(vk uint16, down bool) {
+	if int(vk) >= len(xPointer{}.pressed) {
+		return
+	}
 	sym := linuxKeysym(vk)
 	if sym == 0 {
 		return

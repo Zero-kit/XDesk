@@ -64,7 +64,7 @@ class PromoteReleaseImageTest(unittest.TestCase):
             with (self.subTest(tag=tag),
                   patch.dict("os.environ", {"GITHUB_REPOSITORY": repo}),
                   patch("sys.argv", ["promote-release-image.py", tag, "--publish-draft"]),
-                  patch.object(promotion, "gh_json", side_effect=[release(tag, draft=True), release(tag)["assets"], [[]]]),
+                  patch.object(promotion, "gh_json", side_effect=[release(tag, draft=True), [release(tag)["assets"]], [[]]]),
                   patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
                   patch.object(promotion.subprocess, "check_output", return_value="release-commit\n"),
                   patch.object(promotion, "wait_for_stable_ci") as wait_for_ci,
@@ -89,7 +89,7 @@ class PromoteReleaseImageTest(unittest.TestCase):
             with (self.subTest(draft=candidate["isDraft"]),
                   patch.dict("os.environ", {"GITHUB_REPOSITORY": "Zero-kit/XDesk"}),
                   patch("sys.argv", ["promote-release-image.py", tag, "--publish-draft"]),
-                  patch.object(promotion, "gh_json", side_effect=[candidate, candidate["assets"]]),
+                  patch.object(promotion, "gh_json", side_effect=[candidate, [candidate["assets"]]]),
                   patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
                   patch.object(promotion.subprocess, "run") as publish):
                 if candidate["isDraft"]:
@@ -98,6 +98,21 @@ class PromoteReleaseImageTest(unittest.TestCase):
                 else:
                     promotion.main()
                 publish.assert_not_called()
+
+    def test_draft_validates_assets_on_later_pages(self):
+        tag = "v0.6.2"
+        repo = "Zero-kit/XDesk"
+        candidate = release(tag, draft=True)
+        assets = candidate.pop("assets")
+        extra = [{"name": f"extra-{i}", "state": "uploaded", "size": 1} for i in range(100)]
+        with (patch.dict("os.environ", {"GITHUB_REPOSITORY": repo}),
+              patch("sys.argv", ["promote-release-image.py", tag, "--check-draft"]),
+              patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
+              patch.object(promotion, "gh_json", side_effect=[candidate, [extra, assets]]) as query):
+            promotion.main()
+        self.assertEqual(query.call_args.args, (
+            "api", "--paginate", "--slurp", f"repos/{repo}/releases/1/assets?per_page=100",
+        ))
 
     def test_main_ci_waits_for_success_on_the_exact_push(self):
         run = {"status": "completed", "conclusion": "success", "html_url": "https://example.com/ci"}
@@ -127,7 +142,7 @@ class PromoteReleaseImageTest(unittest.TestCase):
               patch("sys.argv", ["promote-release-image.py", tag, "--publish-draft"]),
               patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
               patch.object(promotion, "gh_json", side_effect=[
-                  release(tag, draft=True), release(tag)["assets"], [[previous]],
+                  release(tag, draft=True), [release(tag)["assets"]], [[previous]],
               ]),
               patch.object(promotion.subprocess, "check_output", return_value="release-commit"),
               patch.object(promotion, "wait_for_stable_ci"),
@@ -146,7 +161,7 @@ class PromoteReleaseImageTest(unittest.TestCase):
             with (self.subTest(tag=tag, newer=newer),
                   patch.dict("os.environ", {"GITHUB_REPOSITORY": "Zero-kit/XDesk"}),
                   patch("sys.argv", ["promote-release-image.py", tag]),
-                  patch.object(promotion, "gh_json", side_effect=[release(tag), pages]),
+                  patch.object(promotion, "gh_json", side_effect=[release(tag), [release(tag)["assets"]], pages]),
                   patch.object(promotion.subprocess, "run") as docker):
                 promotion.main()
                 if newer:

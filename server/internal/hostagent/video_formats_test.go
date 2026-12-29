@@ -100,7 +100,8 @@ func TestRTCVideoNegotiation(t *testing.T) {
 	for _, codec := range []string{codecAV1, codecHEVC} {
 		w.codec = codec
 		expected := codec + "_unavailable"
-		new(Agent).sendCaptureState(ps, captureState{Error: captureError(w, "")})
+		ps.applied = captureState{Error: captureError(w, "")}
+		new(Agent).publishCaptureState(ps, nil)
 		if len(ps.relayCtrlCh) != 1 {
 			t.Fatal("expected a single codec fallback notification")
 		}

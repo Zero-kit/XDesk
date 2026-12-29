@@ -51,10 +51,11 @@ def main():
     repo = os.environ["GITHUB_REPOSITORY"]
     try:
         release = gh_json("release", "view", args.tag, "--repo", repo,
-                          "--json", "tagName,isDraft,isPrerelease,assets,databaseId")
+                          "--json", "tagName,isDraft,isPrerelease,databaseId")
+        pages = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/releases/{release['databaseId']}/assets?per_page=100")
+        release["assets"] = [asset for page in pages for asset in page]
         if args.publish_draft or args.check_draft:
-            assets = gh_json("api", f"repos/{repo}/releases/{release['databaseId']}/assets?per_page=100")
-            build_code = android_build_code(assets, args.tag)
+            build_code = android_build_code(release["assets"], args.tag)
             with open("config/release.json", encoding="utf-8") as config:
                 expected_code = json.load(config)["androidVersionCode"]
             if build_code != expected_code:

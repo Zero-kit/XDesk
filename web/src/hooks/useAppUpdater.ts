@@ -30,7 +30,29 @@ export function useAppUpdater(mode: ClientMode, version: string | undefined, cmd
   const channelRef = useRef(channel);
   channelRef.current = channel;
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
-  const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
+  const [updateStatus, setUpdateStatus] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
+  const mounted = useRef(false);
+  const hintTimer = useRef<number>();
+  const stopProgress = useRef<() => void>();
+  const detachProgress = () => {
+    const stop = stopProgress.current;
+    stopProgress.current = undefined;
+    try { stop?.(); } catch { /* Best-effort listener removal. */ }
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      window.clearTimeout(hintTimer.current);
+      detachProgress();
+    };
+  }, []);
+  const setUpdateHint = (status: typeof updateStatus, temporary = false) => {
+    window.clearTimeout(hintTimer.current);
+    if (!mounted.current) return;
+    setUpdateStatus(status);
+    hintTimer.current = temporary ? window.setTimeout(() => setUpdateStatus(""), 3000) : undefined;
+  };
   const updateHint = updateStatus && tr(updateStatus);
   const updateFailed = updateStatus === "updateFailed" || updateStatus === "checkFailed" || updateStatus === "installerNotReady";
   const updateCheckClass = `inline-flex items-center gap-1 text-[11px] transition-colors ${
@@ -69,25 +91,23 @@ export function useAppUpdater(mode: ClientMode, version: string | undefined, cmd
     if (manual) setUpdateHint("");
     try {
       const res = await checkForUpdates(mode === "web" ? version : undefined, requestedChannel);
-      if (!requestIsCurrent()) return;
+      if (!mounted.current || !requestIsCurrent()) return;
       setUpdateInfo(res);
       if (manual && mode === "desktop" && res.hasUpdate) setShowUpdate(true);
       if (manual && !res.hasUpdate && !res.isBuilding) {
-        setUpdateHint("upToDate");
-        window.setTimeout(() => setUpdateHint(""), 3000);
+        setUpdateHint("upToDate", true);
       }
     } catch (err) {
-      if (!requestIsCurrent() || background) return;
+      if (!mounted.current || !requestIsCurrent() || background) return;
       const detail = err instanceof Error ? err.message : String(err || "");
       setUpdateErrorDetail(detail && detail !== tr("checkFailed") ? detail : () => tr("checkFailed"));
       if (manual) {
-        setUpdateHint("checkFailed");
-        window.setTimeout(() => setUpdateHint(""), 3000);
+        setUpdateHint("checkFailed", true);
       }
     } finally {
       checking.current = false;
       backgroundUpdateCheck.current = false;
-      setCheckingUpdate(false);
+      if (mounted.current) setCheckingUpdate(false);
     }
   };
 
@@ -122,42 +142,45 @@ export function useAppUpdater(mode: ClientMode, version: string | undefined, cmd
     setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
     setUpdateHint("");
     setUpdateErrorDetail("");
-    const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
     try {
+      stopProgress.current = await subscribeUpdateProgress(p => {
+        if (mounted.current) setUpdateProgress(p);
+      });
+      if (!mounted.current) return;
       const fresh = await checkForUpdates(undefined, requestedChannel);
-      if (channelRef.current !== requestedChannel) return;
+      if (!mounted.current || channelRef.current !== requestedChannel) return;
       setUpdateInfo(fresh);
       if (!fresh.hasUpdate || !fresh.downloadUrl) {
-        setUpdateHint("installerNotReady");
+        setUpdateHint("installerNotReady", true);
         setUpdateErrorDetail(() =>
           fresh.isBuilding
             ? tr("desktopBuildPending", fresh.latestVersion)
             : tr("noUpdatePackageAvailable"),
         );
-        window.setTimeout(() => setUpdateHint(""), 3000);
         return;
       }
       installerStarted = await installSilentUpdate(fresh.downloadUrl, requestedChannel);
+      if (!mounted.current) return;
       if (installerStarted && fresh.manualInstall) {
         installerStarted = false;
         setUpdateHint("guidePackageManagerOpened");
       } else if (!installerStarted) {
-        setUpdateHint("updateFailed");
+        setUpdateHint("updateFailed", true);
         setUpdateErrorDetail(() => tr("installationDidNotSucceed"));
-        window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch (err) {
-      if (channelRef.current !== requestedChannel) return;
+      if (!mounted.current || channelRef.current !== requestedChannel) return;
       const detail = err instanceof Error ? err.message : String(err || "");
-      setUpdateHint("updateFailed");
+      setUpdateHint("updateFailed", true);
       setUpdateErrorDetail(detail === tr("checkFailed") ? () => tr("checkFailed") : detail || (() => tr("updateFailed")));
-      window.setTimeout(() => setUpdateHint(""), 3000);
     } finally {
-      unlisten();
+      detachProgress();
       if (!installerStarted) {
         installing.current = false;
-        setUpdating(false);
-        setUpdateProgress(null);
+        if (mounted.current) {
+          setUpdating(false);
+          setUpdateProgress(null);
+        }
       }
     }
   };

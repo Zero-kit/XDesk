@@ -33,6 +33,19 @@ static inline CGFloat xdeskMetricsPanelY(CGFloat videoHeight, CGFloat panelHeigh
     return MAX(0, videoHeight - panelHeight - 14 - (fullscreen && !hidden ? barHeight : 0));
 }
 
+static inline CGFloat xdeskMetricsFallbackHeight(BOOL hasFallback) {
+    return hasFallback ? 16.0 : 0.0;
+}
+
+static inline CGFloat xdeskMetricsPanelHeight(BOOL hasFallback) {
+    return 284.0 + xdeskMetricsFallbackHeight(hasFallback);
+}
+
+static inline NSRect xdeskMetricsChartRect(NSSize size, CGFloat pad, CGFloat chartTop, BOOL hasFallback) {
+    CGFloat top = chartTop + xdeskMetricsFallbackHeight(hasFallback);
+    return NSMakeRect(pad, top, MAX(0, size.width - 2 * pad), MAX(0, size.height - top - 10.0));
+}
+
 static inline void xdeskMetricsBadges(CGFloat right, CGFloat titleRight, CGFloat codecWidth,
                                        CGFloat modeWidth, NSRect *codec, NSRect *mode) {
     CGFloat available = MAX(0, right - titleRight - 8 - 6);
@@ -123,11 +136,13 @@ void applyXDeskAppIcon(void);
 void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items);
 void xdeskShowShadcnSubmenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items);
 void xdeskDismissShadcnMenu(void);
+void xdeskDismissShadcnConfirm(void);
 BOOL xdeskShadcnMenuContainsPointer(void);
 void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void));
 
 @interface XDeskMetricsCardView : NSView
 - (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh hdr10:(BOOL)hdr10;
+- (CGFloat)preferredHeight;
 @end
 
 extern NSInteger xdeskLastSyncedChangeCount;

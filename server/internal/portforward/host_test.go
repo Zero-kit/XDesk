@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 type fixedResolver []netip.Addr
@@ -47,6 +48,66 @@ func TestPolicyPresets(t *testing.T) {
 	} {
 		if _, err := Compile(s); err == nil {
 			t.Errorf("accepted invalid settings %+v", s)
+		}
+	}
+}
+
+func TestCustomPolicyAlwaysDeniesLinkLocalAndMetadata(t *testing.T) {
+	policy, err := Compile(Settings{Enabled: true, Addresses: "custom", CIDRs: "0.0.0.0/0 ::/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"169.254.169.254:80", "[::ffff:169.254.169.254]:80", "[fe80::1]:80", "[fd00:ec2::254]:80", "100.100.100.200:80"} {
+		if policy.allows(netip.MustParseAddrPort(address)) {
+			t.Errorf("allowed reserved destination %s", address)
+		}
+	}
+	for _, address := range []string{"100.100.100.201:80", "[fd00:ec2::255]:80", "127.0.0.1:80"} {
+		if !policy.allows(netip.MustParseAddrPort(address)) {
+			t.Errorf("denied ordinary custom destination %s", address)
+		}
+	}
+}
+
+func TestPolicyEventsAreSerializedThroughRevocation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	events := make(chan policyEvent, 4)
+	session := &Session{notify: func(event policyEvent) {
+		if event.reason == "first" {
+			close(started)
+			<-release
+		}
+		events <- event
+	}}
+	session.report(policyEvent{reason: "first"})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("first event was not delivered")
+	}
+	session.report(policyEvent{reason: "second"})
+	session.report(policyEvent{reason: "revoked", revoked: true})
+	session.report(policyEvent{reason: "after revocation"})
+	if len(events) != 0 {
+		t.Fatal("notification overlapped the first delivery")
+	}
+	close(release)
+	for _, want := range []string{"first", "second", "revoked"} {
+		select {
+		case event := <-events:
+			if event.reason != want {
+				t.Fatalf("got %q before %q", event.reason, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing %q", want)
 		}
 	}
 }

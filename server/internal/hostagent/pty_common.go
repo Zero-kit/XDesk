@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 
 	"xdesk/server/internal/messages"
 )
@@ -21,18 +20,24 @@ type ptyHandle interface {
 }
 
 type ptySession struct {
-	id     string
-	handle ptyHandle
-	once   sync.Once
-	done   chan struct{}
-	input  chan []byte
+	id         string
+	handle     ptyHandle
+	once       sync.Once
+	done       chan struct{}
+	input      chan []byte
+	closeError string
 }
 
 func (p *ptySession) close() {
+	p.closeWithError("")
+}
+
+func (p *ptySession) closeWithError(code string) {
 	p.once.Do(func() {
+		p.closeError = code
 		close(p.done)
 		if p.handle != nil {
-			_ = p.handle.Close()
+			go p.handle.Close()
 		}
 	})
 }
@@ -106,6 +111,11 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 			case <-ps.rootCtx.Done():
 				return
 			case data := <-sess.input:
+				select {
+				case <-sess.done:
+					return
+				default:
+				}
 				n, err := h.Write(data)
 				if err != nil || n != len(data) {
 					sess.close()
@@ -150,6 +160,7 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 			}
 		}
 		code := h.Wait()
+		sess.close()
 		a.auditTool(ps, "terminal.close")
 		ps.ptyMu.Lock()
 		current := ps.ptys[id] == sess
@@ -158,11 +169,15 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 		}
 		ps.ptyMu.Unlock()
 		if current && ps.rootCtx.Err() == nil {
-			exitMsg, _ := json.Marshal(map[string]any{
+			exit := map[string]any{
 				"type": "pty.exit",
 				"id":   id,
 				"code": code,
-			})
+			}
+			if sess.closeError != "" {
+				exit["error"] = sess.closeError
+			}
+			exitMsg, _ := messages.Marshal(exit)
 			a.sendCtrlJSON(ps, exitMsg)
 		}
 		log.Printf("[pty] closed id=%s code=%d", id, code)
@@ -188,12 +203,19 @@ func (a *Agent) handlePTYInput(ps *peerSession, id, b64Data string) {
 		return
 	}
 	select {
+	case <-sess.done:
+		return
+	case <-ps.rootCtx.Done():
+		return
+	default:
+	}
+	select {
 	case sess.input <- data:
 	case <-sess.done:
 	case <-ps.rootCtx.Done():
-	case <-time.After(10 * time.Second):
+	default:
 		// Never skip input and continue with a partial command.
-		sess.close()
+		sess.closeWithError("pty_input_overflow")
 	}
 }
 

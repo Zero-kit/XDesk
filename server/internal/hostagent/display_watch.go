@@ -68,6 +68,9 @@ func (a *Agent) watchDisplays(parent context.Context) func() {
 		stop := displayEvents()
 		defer stop()
 		watch := newDisplayWatch(a)
+		watch.set = func(enabled bool, w, h, hz int) uint32 {
+			return setWatchedVirtualDisplay(ctx, enabled, w, h, hz)
+		}
 		defer watch.close()
 		if runtime.GOOS == "darwin" {
 			defer func() {
@@ -102,14 +105,23 @@ type displayWatch struct {
 }
 
 func newDisplayWatch(a *Agent) *displayWatch {
-	return &displayWatch{agent: a, snapshot: displaySnapshot, set: SetVirtualDisplay, epochNow: displayEpoch, switchTo: a.switchDisplayLocked}
+	return &displayWatch{
+		agent: a, snapshot: displaySnapshot, set: SetVirtualDisplay, epochNow: displayEpoch,
+		switchTo: func(ps *peerSession, id uint32) { a.switchDisplayLocked(ps, id, nil, false) },
+	}
 }
 
 func (w *displayWatch) close() {
 	m := &w.agent.extension
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.closed = true
+	if op := m.operation; op != nil {
+		op.cancel()
+		m.mu.Unlock()
+		<-op.done
+		m.mu.Lock()
+	}
+	defer m.mu.Unlock()
 	w.release(m)
 }
 
@@ -143,7 +155,7 @@ func (w *displayWatch) poll(now time.Time) {
 	// Serialize snapshots with manual extension creation, selection and removal.
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if m.closed || m.operation != nil {
 		return
 	}
 	if !a.cfg.AutoVirtualDisplay && !a.cfg.VirtualDisplay && m.owned == 0 && len(m.manual) == 0 && len(a.displayPeers()) == 0 {

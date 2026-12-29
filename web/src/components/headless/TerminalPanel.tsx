@@ -2,10 +2,18 @@ import { controlError } from "../../i18n/errors.ts";
 import { useLocalizedText } from "../../i18n/useLocalizedText";
 import { tr } from "../../i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Button } from "../ui";
+import { isApplePlatform } from "../../lib/platform";
+
+const lightANSI = {
+  black: "#18181b", red: "#b91c1c", green: "#166534", yellow: "#854d0e",
+  blue: "#1d4ed8", magenta: "#9d174d", cyan: "#155e75", white: "#52525b",
+  brightBlack: "#71717a", brightRed: "#dc2626", brightGreen: "#047857", brightYellow: "#a16207",
+  brightBlue: "#2563eb", brightMagenta: "#a21caf", brightCyan: "#0e7490", brightWhite: "#3f3f46",
+} satisfies ITheme;
 
 interface TerminalPanelProps {
   active: boolean;
@@ -39,13 +47,20 @@ export default function TerminalPanel({
     const element = host.current;
     if (!connected || !element) return;
     const id = `term_${generation}`;
-    const terminalTheme = () => {
-      const { backgroundColor, color } = getComputedStyle(element);
-      return { background: backgroundColor, foreground: color, cursor: color, cursorAccent: backgroundColor };
+    const terminalTheme = (): ITheme => {
+      const style = getComputedStyle(element);
+      return {
+        ...(element.closest(".dark") ? {} : lightANSI),
+        background: style.backgroundColor,
+        foreground: style.color,
+        cursor: style.color,
+        cursorAccent: style.backgroundColor,
+        selectionBackground: style.getPropertyValue("--terminal-selection").trim(),
+      };
     };
     const term = new Terminal({
       cursorBlink: true,
-      fontFamily: 'Menlo, Consolas, "Liberation Mono", monospace',
+      fontFamily: getComputedStyle(element).fontFamily,
       fontSize: 14,
       scrollback: 5000,
       theme: terminalTheme(),
@@ -82,7 +97,7 @@ export default function TerminalPanel({
     const size = term.onResize(({ cols, rows }) => send("pty.resize", { cols, rows }));
     let live = true;
     term.attachCustomKeyEventHandler((event) => {
-      if (/Mac|iPhone|iPad/.test(navigator.platform) || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+      if (isApplePlatform() || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
         return true;
       }
       const key = event.key.toLowerCase();
@@ -181,7 +196,7 @@ export default function TerminalPanel({
       )}
       {/* FitAddon measures the full host box, so keep padding outside it. */}
       <div className="flex-1 min-h-0 px-3 pt-2.5 pb-2">
-        <div ref={host} className="h-full overflow-hidden bg-background text-foreground" />
+        <div ref={host} className="h-full overflow-hidden bg-background font-mono text-foreground" />
       </div>
     </section>
   );

@@ -67,16 +67,13 @@ func vigemX360Notify(_, _, largeMotor, smallMotor, _, userData uintptr) uintptr 
 	small := uint8(smallMotor)
 
 	rumbleMu.Lock()
-	defer rumbleMu.Unlock()
-	if notifyToken[idx] != userData {
-		return 0
-	}
-	prev := lastRumbleState[idx]
-	if prev[0] == large && prev[1] == small {
+	if notifyToken[idx] != userData || lastRumbleState[idx] == [2]uint8{large, small} {
+		rumbleMu.Unlock()
 		return 0
 	}
 	lastRumbleState[idx] = [2]uint8{large, small}
 	fn := rumbleHandler
+	rumbleMu.Unlock()
 
 	if fn != nil {
 		// The router coalesces callbacks without blocking on network I/O.

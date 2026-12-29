@@ -19,6 +19,7 @@ export class RelayVideo {
   private lastKeyRequest = -Infinity;
   private backlogSince?: number;
   private pending?: VideoFrame;
+  private presentedFrame?: VideoFrame;
   private scheduled?: number;
   private closed = false;
   private gl?: WebGL2FrameRenderer;
@@ -34,7 +35,7 @@ export class RelayVideo {
     try {
       if (!force2D) gl = canvas.getContext("webgl2", {
         alpha: false, antialias: false, depth: false, stencil: false, desynchronized: true,
-        powerPreference: "high-performance", preserveDrawingBuffer: true,
+        powerPreference: "high-performance", preserveDrawingBuffer: false,
       });
     } catch { /* 2D is still usable if WebGL was disabled. */ }
     if (gl) {
@@ -69,11 +70,17 @@ export class RelayVideo {
     this.closed = true;
     if (this.gl) this.canvas.removeEventListener("webglcontextlost", this.renderFailed);
     this.reset();
+    this.presentedFrame?.close();
+    this.presentedFrame = undefined;
     if (this.scheduled !== undefined) {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.scheduled);
       else clearTimeout(this.scheduled);
     }
     this.gl?.dispose();
+  }
+
+  captureFrame(): VideoFrame | null {
+    return this.presentedFrame?.clone() ?? null;
   }
 
   private requestKeyframe() {
@@ -107,11 +114,12 @@ export class RelayVideo {
       if (canvas.height !== h) canvas.height = h;
       if (this.gl) this.gl.draw(frame, w, h);
       else this.ctx!.drawImage(frame, 0, 0, w, h);
+      this.presentedFrame?.close();
+      this.presentedFrame = frame;
     } catch {
+      frame.close();
       this.renderFailed();
       return;
-    } finally {
-      frame.close();
     }
     if (!this.closed) this.notify("presented");
   };

@@ -91,6 +91,9 @@ func (r *padRouter) write(ps *peerSession, pad stream.GamepadState) string {
 	}
 	r.slots[unused].Store(&padBinding{peer: ps, local: pad.Index, device: device})
 	if failure := device.write(pad); failure != "" {
+		r.slots[unused].Store(nil)
+		device.close()
+		ps.unavailablePads[pad.Index] = failure
 		return failure
 	}
 	return notice

@@ -117,12 +117,13 @@ func winDisplayRemovable(id uint32) bool {
 }
 
 func confirmWinDisplayRemoval(hwnd uintptr, s *Session, tab DisplayTab) {
-	if s == nil || s.displayBusy() != "" || !winDisplayRemovable(tab.ID) {
+	if s == nil || s.ViewOnly() || s.displayBusy() != "" || !winDisplayRemovable(tab.ID) {
 		return
 	}
 	title := fmt.Sprintf(Localized("移除 %s？", "Remove %s?"), tab.Name)
 	description := Localized("此屏幕上的窗口将移到主屏或另一块可用屏幕。", "Windows on this display will move to the primary or another available display.")
-	if showShadcnWinConfirm(hwnd, title, description, Localized("移除副屏", "Remove display")) && winDisplayRemovable(tab.ID) {
+	if showShadcnWinConfirm(hwnd, title, description, Localized("移除副屏", "Remove display")) &&
+		!s.ViewOnly() && winDisplayRemovable(tab.ID) {
 		s.requestDisplayOperation("display.remove", tab.ID, DisplayMode{}, refreshWinDisplayUI)
 	}
 }

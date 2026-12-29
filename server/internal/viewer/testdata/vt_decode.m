@@ -4,7 +4,7 @@
 - (void)updateVideoLayerLayout { self.videoLayer.bounds = CGRectMake(0, 0, self.videoWidth, self.videoHeight); }
 @end
 static XDeskVideoView *source;
-static int stage, testErrors, rejectedCodec, rejectedChroma, rejectedHDR;
+static int stage, testErrors, rejectedHEVC, rejectedAV1, rejectedChroma, rejectedHDR;
 static BOOL burst, switching;
 static NSArray<NSData *> *samples;
 static void submit(void) {
@@ -39,7 +39,9 @@ void xdeskViewerOnDecoderUnavailable(uint64_t owner, int format) {
     if (testErrors) {
         if (format == XDeskAVC) ++rejectedChroma;
         else if (format == XDeskHDR10) ++rejectedHDR;
-        else ++rejectedCodec;
+        else if (format == XDeskAV1) ++rejectedAV1;
+        else if (format == XDeskHEVC) ++rejectedHEVC;
+        else exit(32);
         return;
     }
     if (format != XDeskHDR10) exit(10);
@@ -89,13 +91,14 @@ int main(int argc, const char **argv) {
             NSData *normal = [NSData dataWithBytes:(uint8_t[]){0x67,100} length:2];
             if (!rejectVTFormat(1, XDeskAVC, full) || rejectVTFormat(1, XDeskAVC, normal) || rejectVTFormat(1, XDeskAVC, nil)) return 11;
             xdeskVTDecodeCallback((__bridge void *)route, (void *)&avc444FrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
-            xdeskVTDecodeCallback((__bridge void *)route, (void *)&otherFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
+            xdeskVTDecodeCallback((__bridge void *)route, (void *)&hevcFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
+            xdeskVTDecodeCallback((__bridge void *)route, (void *)&av1FrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
             xdeskVTDecodeCallback((__bridge void *)route, NULL, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
             if (!rejectVTFormat(1, XDeskHDR10, nil)) return 13;
             xdeskVTDecodeCallback((__bridge void *)route, (void *)&hdrFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
             source.frameRoute = nil;
-            xdeskVTDecodeCallback((__bridge void *)route, (void *)&otherFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
-            return rejectedChroma == 2 && rejectedCodec == 1 && rejectedHDR == 2 ? 0 : 12;
+            xdeskVTDecodeCallback((__bridge void *)route, (void *)&hevcFrameKey, -1, 0, NULL, kCMTimeZero, kCMTimeZero);
+            return rejectedChroma == 2 && rejectedHEVC == 1 && rejectedAV1 == 1 && rejectedHDR == 2 ? 0 : 12;
         }
         if (argc == 2 && strcmp(argv[1], "backlog") == 0) {
             BOOL passed = YES;

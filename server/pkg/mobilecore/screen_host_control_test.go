@@ -1,9 +1,81 @@
 package mobilecore
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
+
+func TestScreenHostStopReturnsWhileRegistrationStaysOrdered(t *testing.T) {
+	registrations := make(chan bool, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Enabled bool `json:"allow_remote_control"`
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		registrations <- request.Enabled
+		if !request.Enabled {
+			<-release
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	cfg := &ScreenHostConfig{ServerURL: server.URL, DeviceID: "screen"}
+	h := NewScreenHost(cfg, nil)
+	stop := func() <-chan struct{} {
+		done := make(chan struct{})
+		go func() { h.Stop(); close(done) }()
+		return done
+	}
+	first := stop()
+	select {
+	case enabled := <-registrations:
+		if enabled {
+			t.Fatal("stopping enabled the device")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stopping did not queue unregistration")
+	}
+	for _, done := range []<-chan struct{}{first, stop()} {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("local stop waited for the server")
+		}
+	}
+	restart := NewScreenHost(cfg, nil).queueRegistration(context.Background(), true)
+	select {
+	case <-registrations:
+		t.Fatal("restart overtook the in-flight unregistration")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-restart:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("restart did not register")
+	}
+	if enabled := <-registrations; !enabled {
+		t.Fatal("duplicate unregistration")
+	}
+}
 
 type shareKeyframes struct{ count int }
 

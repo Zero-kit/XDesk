@@ -28,7 +28,7 @@ export function UpdateChannelSettings() {
   if (!policies.snapshot) {
     return policies.bindingError ? (
       <Card>
-        <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{policies.bindingError}</p>
+        <p role="alert" className="text-xs text-error-text">{policies.bindingError}</p>
       </Card>
     ) : null;
   }
@@ -72,7 +72,7 @@ export function UpdateChannelSettings() {
             </div>
           } />
       )}
-      {(error || policies.bindingError) && <p role="alert" className="py-4 text-xs text-error-text dark:text-hud-danger">{error || policies.bindingError}</p>}
+      {(error || policies.bindingError) && <p role="alert" className="py-4 text-xs text-error-text">{error || policies.bindingError}</p>}
     </Card>
   );
 }

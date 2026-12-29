@@ -144,7 +144,7 @@ export function TouchControlBar({
             onClick={() => setTypeDirect((v) => !v)}
             className={`h-8 px-2 rounded text-[11px] font-medium border shrink-0 transition-colors ${
               typeDirect
-                ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
+                ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40"
                 : "bg-muted/80  border-border  text-muted-foreground "
             }`}
           >
@@ -200,7 +200,7 @@ export function TouchControlBar({
           onClick={() => onTouchModeChange(touchMode === "trackpad" ? "direct" : "trackpad")}
           className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium border shrink-0 transition-colors ${
             touchMode === "trackpad"
-              ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
+              ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40"
               : "bg-muted/80  border-border  text-card-foreground "
           }`}
         >
@@ -213,7 +213,7 @@ export function TouchControlBar({
             type="button"
             data-tip={tr("resetZoomTo100")}
             onClick={onResetZoom}
-            className="px-1.5 py-1 rounded text-[11px] font-mono font-medium bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online shrink-0"
+            className="px-1.5 py-1 rounded text-[11px] font-mono font-medium bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 shrink-0"
           >
             {zoomScale.toFixed(1)}×
           </button>
@@ -232,7 +232,7 @@ export function TouchControlBar({
               aria-label={tip} data-tip={tip} aria-pressed={active}
               className={`px-2 py-1 rounded text-[12px] font-medium border shrink-0 transition-colors ${
                 active
-                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40"
                   : "bg-muted/80  border-border  text-card-foreground "
               }`}
             >
@@ -307,7 +307,7 @@ export function TouchControlBar({
           onClick={() => setTextOpen((open) => !open)}
           className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium border shrink-0 ${
             textOpen
-              ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
+              ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40"
               : "bg-muted/80  border-border  text-card-foreground "
           }`}
         >

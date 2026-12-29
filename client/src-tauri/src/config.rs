@@ -152,10 +152,23 @@ fn write_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn is_silent_argument(arg: &str) -> bool {
+    matches!(arg, "--autostart" | "--login-autostart" | "--silent" | "--minimized")
+}
+
 pub fn is_silent_launch() -> bool {
-    std::env::args()
-        .skip(1)
-        .any(|a| a == "--autostart" || a == "--silent" || a == "--minimized")
+    std::env::args().skip(1).any(|arg| is_silent_argument(&arg))
+}
+
+#[cfg(windows)]
+pub(crate) fn allow_windows_startup_launch() -> bool {
+    if std::env::args_os().any(|arg| arg == "--autostart") {
+        // The old highest-privilege task can remove itself on its next run.
+        let _ = sync_auto_start(false);
+    } else if !std::env::args_os().any(|arg| arg == "--login-autostart") {
+        return true;
+    }
+    load_host_config().auto_start
 }
 
 // Only startup operations share this lock. Other host settings can still
@@ -267,39 +280,21 @@ fn apply_auto_start(enabled: bool) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn apply_auto_start(enabled: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    const TASK_NAME: &str = "XDesk";
-    let mut command = Command::new("schtasks");
-    command.creation_flags(CREATE_NO_WINDOW);
-    if enabled {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let tr = format!("\"{}\" --autostart", exe.display());
-        command.args([
-            "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR", &tr, "/F",
-        ]);
-    } else {
-        // Avoid launching schtasks on every run for users who opted out.
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            let task = PathBuf::from(root)
-                .join("System32")
-                .join("Tasks")
-                .join(TASK_NAME);
-            if matches!(task.try_exists(), Ok(false)) {
-                return Ok(());
-            }
-        }
-        command.args(["/Delete", "/TN", TASK_NAME, "/F"]);
-    }
-    let result = command.output().map_err(|e| e.to_string())?;
+    let root = std::env::var_os("SystemRoot").ok_or("Windows system directory missing")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let result = std::process::Command::new(
+        PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    )
+    .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("windows_autostart.ps1")])
+    .env("XDESK_STARTUP_EXE", exe)
+    .env("XDESK_STARTUP_ENABLED", if enabled { "1" } else { "0" })
+    .creation_flags(0x08000000)
+    .output()
+    .map_err(|e| e.to_string())?;
     if result.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "schtasks {}: {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr).trim()
-        ))
+        Err(String::from_utf8_lossy(&result.stderr).trim().to_string())
     }
 }
 

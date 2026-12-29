@@ -5,6 +5,8 @@ import type { DesktopInfo } from "../lib/deviceOs";
 import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 import { useVisiblePoll } from "../hooks/useVisiblePoll";
+import { useSubmitLock } from "../hooks/useSubmitLock";
+import { passwordTooLong } from "../lib/password";
 import React, { useCallback, useEffect, useState } from "react";
 import { LogOut, Trash2 } from "lucide-react";
 import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
@@ -48,6 +50,8 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [pwMsg, setPwMsg] = useState<AccountMessage | null>(null);
+  const passwordSubmit = useSubmitLock();
+  const sessionSubmit = useSubmitLock();
 
   useEffect(() => {
     if (tab !== "sessions" || mode !== "desktop" || localDesktop) return;
@@ -77,29 +81,40 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPwMsg(null);
-    try {
-      await changePassword(curPw, newPw);
-      setCurPw("");
-      setNewPw("");
-      setPwMsg({ kind: "success", text: () => tr("passwordUpdated") });
-    } catch (err) {
-      setPwMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("changeFailed") });
-    }
+    await passwordSubmit.run(async (signal) => {
+      if (passwordTooLong(newPw)) {
+        setPwMsg({ kind: "error", text: () => tr("passwordTooLong") });
+        return;
+      }
+      setPwMsg(null);
+      try {
+        await changePassword(curPw, newPw, signal);
+        if (signal.aborted) return;
+        setCurPw("");
+        setNewPw("");
+        setPwMsg({ kind: "success", text: () => tr("passwordUpdated") });
+      } catch (err) {
+        if (!signal.aborted) setPwMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("changeFailed") });
+      }
+    });
   };
 
   const handleKick = async (id: string) => {
-    setSessionMsg(null);
-    try {
-      await deleteSession(id);
-      if (id === currentSid) {
-        onLogout();
-        return;
+    await sessionSubmit.run(async (signal) => {
+      setConfirmKickSessionId(null);
+      setSessionMsg(null);
+      try {
+        await deleteSession(id, signal);
+        if (signal.aborted) return;
+        if (id === currentSid) {
+          onLogout();
+          return;
+        }
+        refreshSessions(n => n + 1);
+      } catch (err) {
+        if (!signal.aborted) setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
       }
-      refreshSessions(n => n + 1);
-    } catch (err) {
-      setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
-    }
+    });
   };
 
   return (
@@ -147,16 +162,16 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
         <header>
           <h2 className="section-title">{tr("changePassword")}</h2>
         </header>
-        <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3 items-end">
+        <form onSubmit={handlePasswordSubmit} aria-busy={passwordSubmit.pending} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3 items-end">
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-muted-foreground">{tr("currentPassword")}</span>
-            <Input type="password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} />
+            <Input type="password" required readOnly={passwordSubmit.pending} value={curPw} onChange={(e) => setCurPw(e.target.value)} />
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-muted-foreground">{tr("newPasswordAtLeast6Characters")}</span>
-            <Input type="password" required minLength={6} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+            <Input type="password" required minLength={6} readOnly={passwordSubmit.pending} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
           </label>
-          <Button type="submit" variant="primary" size="md">
+          <Button type="submit" variant="primary" size="md" disabled={passwordSubmit.pending}>
             {tr("updatePassword")}
           </Button>
         </form>
@@ -183,7 +198,7 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
         ) : !sessions?.length && (
           <p role="status" className="secondary-text">{tr(sessions ? "noSignedInSessions" : "loadingSessions")}</p>
         )}
-        <div className="divide-y divide-border border-t border-border empty:hidden">
+        <div aria-busy={sessionSubmit.pending} className="divide-y divide-border border-t border-border empty:hidden">
           {sessions?.map((s) => {
             const { title, client } = sessionIdentity(s.device_name, s.user_agent, s.id === currentSid ? localDesktop : null);
             return (
@@ -194,7 +209,7 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
                       {title}
                     </span>
                     {s.id === currentSid && (
-                      <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px]">
+                      <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-surface border border-emerald-border text-emerald-text text-[11px]">
                         {tr("currentSession")}
                       </span>
                     )}
@@ -212,10 +227,8 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
                     <Button
                       variant="danger"
                       size="sm"
-                      onClick={() => {
-                        setConfirmKickSessionId(null);
-                        void handleKick(s.id);
-                      }}
+                      disabled={sessionSubmit.pending}
+                      onClick={() => void handleKick(s.id)}
                     >
                       {tr("confirmSignOut")}
                     </Button>
@@ -225,9 +238,9 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
                   </div>
                 ) : (
                   <Button
-                    variant="secondary"
+                    variant="danger-secondary"
                     size="sm"
-                    className="shrink-0 !text-error-text dark:!text-hud-danger"
+                    disabled={sessionSubmit.pending}
                     onClick={() => {
                       if (s.id === currentSid) {
                         setConfirmKickSessionId(s.id);

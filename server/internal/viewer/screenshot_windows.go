@@ -3,25 +3,23 @@
 package viewer
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"image"
-	"image/draw"
-	"image/png"
+	"math"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/winclipboard"
 )
 
 const cfDIB = 8
 
 var (
 	procGlobalFree = kernel32DLL.NewProc("GlobalFree")
-	procGetDC      = user32DLL.NewProc("GetDC")
-	procReleaseDC  = user32DLL.NewProc("ReleaseDC")
-	procGetDIBitsW = gdi32DLL.NewProc("GetDIBits")
 	procGlobalSize = kernel32DLL.NewProc("GlobalSize")
 )
 
@@ -41,19 +39,14 @@ type winBitmapInfoHeader struct {
 
 // writeWinClipboardNRGBA writes an NRGBA image as a bottom-up 32-bit CF_DIB to the Windows clipboard.
 func writeWinClipboardNRGBA(img *image.NRGBA) bool {
-	if img == nil {
-		return false
-	}
-	w := img.Bounds().Dx()
-	h := img.Bounds().Dy()
-	if w <= 0 || h <= 0 {
-		return false
-	}
-	hdrSize := int(unsafe.Sizeof(winBitmapInfoHeader{}))
-	pixSize := w * h * 4
-	total := hdrSize + pixSize
+	return writeWinClipboardDIB(winclipboard.PackDIB(img))
+}
 
-	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(total))
+func writeWinClipboardDIB(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(raw)))
 	if hMem == 0 {
 		return false
 	}
@@ -62,29 +55,8 @@ func writeWinClipboardNRGBA(img *image.NRGBA) bool {
 		procGlobalFree.Call(hMem)
 		return false
 	}
-	bih := (*winBitmapInfoHeader)(unsafe.Pointer(ptr))
-	*bih = winBitmapInfoHeader{
-		BiSize:      uint32(hdrSize),
-		BiWidth:     int32(w),
-		BiHeight:    int32(h), // bottom-up DIB for maximum Windows app compatibility
-		BiPlanes:    1,
-		BiBitCount:  32,
-		BiSizeImage: uint32(pixSize),
-	}
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr+uintptr(hdrSize))), pixSize)
-	for y := 0; y < h; y++ {
-		srcY := h - 1 - y
-		for x := 0; x < w; x++ {
-			so := img.PixOffset(img.Bounds().Min.X+x, img.Bounds().Min.Y+srcY)
-			do := (y*w + x) * 4
-			dst[do+0] = img.Pix[so+2] // B
-			dst[do+1] = img.Pix[so+1] // G
-			dst[do+2] = img.Pix[so+0] // R
-			dst[do+3] = img.Pix[so+3] // A
-		}
-	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(raw)), raw)
 	procGlobalUnlock.Call(hMem)
-
 	return publishWinClipboard(cfDIB, hMem)
 }
 
@@ -117,149 +89,117 @@ func publishWinClipboard(format, hMem uintptr) (published bool) {
 
 // writeWinClipboardPNG decodes PNG bytes and writes them to the Windows clipboard as CF_DIB.
 func writeWinClipboardPNG(pngBytes []byte) {
-	if len(pngBytes) == 0 {
-		return
-	}
-	decoded, err := png.Decode(bytes.NewReader(pngBytes))
-	if err != nil {
-		return
-	}
-	b := decoded.Bounds()
-	nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(nrgba, nrgba.Bounds(), decoded, b.Min, draw.Src)
-	writeWinClipboardNRGBA(nrgba)
+	writeWinClipboardDIB(winclipboard.DIBFromPNG(pngBytes))
 }
 
-// readWinClipboardPNG reads a CF_DIB (24-bit or 32-bit uncompressed) image from the Windows clipboard as PNG.
 func readWinClipboardPNG() []byte {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if ok, _, _ := procOpenClipboard.Call(0); ok == 0 {
-		return nil
-	}
-	defer procCloseClipboard.Call()
-
-	hMem, _, _ := procGetClipboardData.Call(cfDIB)
-	if hMem == 0 {
-		return nil
-	}
-	sz, _, _ := procGlobalSize.Call(hMem)
-	if sz < 40 || sz > 32<<20 {
-		return nil
-	}
-	ptr, _, _ := procGlobalLock.Call(hMem)
-	if ptr == 0 {
-		return nil
-	}
-	defer procGlobalUnlock.Call(hMem)
-
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), sz)
-	hdrSize := int(binary.LittleEndian.Uint32(raw[0:4]))
-	w := int(int32(binary.LittleEndian.Uint32(raw[4:8])))
-	rawH := int(int32(binary.LittleEndian.Uint32(raw[8:12])))
-	bpp := int(binary.LittleEndian.Uint16(raw[14:16]))
-	comp := binary.LittleEndian.Uint32(raw[16:20])
-
-	topDown := rawH < 0
-	h := rawH
-	if topDown {
-		h = -rawH
-	}
-	if w <= 0 || h <= 0 || w > 4096 || h > 4096 || (bpp != 24 && bpp != 32) || (comp != 0 && comp != 3) {
-		return nil
-	}
-	pixOff := hdrSize
-	if comp == 3 && hdrSize == 40 {
-		pixOff += 12 // BI_BITFIELDS masks
-	}
-	stride := ((w*bpp + 31) / 32) * 4
-	if pixOff+stride*h > len(raw) {
-		return nil
-	}
-
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		srcRow := y
-		if !topDown {
-			srcRow = h - 1 - y
+	var raw []byte
+	func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if ok, _, _ := procOpenClipboard.Call(0); ok == 0 {
+			return
 		}
-		rowOff := pixOff + srcRow*stride
-		for x := 0; x < w; x++ {
-			so := rowOff + x*(bpp/8)
-			do := (y*w + x) * 4
-			img.Pix[do+0] = raw[so+2] // R
-			img.Pix[do+1] = raw[so+1] // G
-			img.Pix[do+2] = raw[so+0] // B
-			img.Pix[do+3] = 255
+		defer procCloseClipboard.Call()
+		hMem, _, _ := procGetClipboardData.Call(cfDIB)
+		if hMem == 0 {
+			return
 		}
-	}
-
-	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil || out.Len() > viewerClipImgMaxBytes {
-		return nil
-	}
-	return out.Bytes()
+		sz, _, _ := procGlobalSize.Call(hMem)
+		if sz < 40 || sz > winclipboard.MaxDIBBytes {
+			return
+		}
+		ptr, _, _ := procGlobalLock.Call(hMem)
+		if ptr == 0 {
+			return
+		}
+		defer procGlobalUnlock.Call(hMem)
+		raw = append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(ptr)), sz)...)
+	}()
+	return winclipboard.PNGFromDIB(raw, viewerClipImgMaxBytes)
 }
 
-// captureWinScreenshot captures the current video child window to ~/Desktop/XDesk_<timestamp>.png
-// and copies the screenshot to the Windows clipboard.
-func captureWinScreenshot(targetHwnd uintptr) (string, error) {
-	if targetHwnd == 0 {
+type winScreenshot struct {
+	width, height int
+	hdr           bool
+	pixels        []byte
+	err           error
+}
+
+// Runs only on the renderer thread. Re-draw before copying the flip-model
+// backbuffer, whose contents are undefined after Present(FLIP_DISCARD).
+func (r *winRenderer) snapshotBackBuffer() winScreenshot {
+	if r.presentedCount == 0 || !r.drawCurrentVideo() {
+		return winScreenshot{err: errors.New(Localized("暂无可截取的视频画面", "No frame to capture"))}
+	}
+	backBuffer, err := r.swapChain.object("GetBuffer(screenshot)", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
+	if err != nil {
+		return winScreenshot{err: err}
+	}
+	defer backBuffer.release()
+	var desc d3d11Texture2DDesc
+	backBuffer.call(10, unsafe.Pointer(&desc))
+	if desc.Width == 0 || desc.Height == 0 || desc.Width > 8192 || desc.Height > 8192 ||
+		(desc.Format != 87 && desc.Format != 24) {
+		return winScreenshot{err: errors.New(Localized("画面格式无效", "Invalid screenshot frame format"))}
+	}
+	desc.Usage, desc.CPUAccessFlags = 3, 0x20000 // STAGING, CPU read
+	desc.BindFlags, desc.MiscFlags = 0, 0
+	staging, err := r.dev.object("CreateTexture2D(screenshot)", 5, unsafe.Pointer(&desc), 0)
+	if err != nil {
+		return winScreenshot{err: err}
+	}
+	defer staging.release()
+	r.dc.call(33, 0, 0, 0) // Unbind the render target before copying it.
+	r.dc.call(47, staging, backBuffer)
+	var mapped struct {
+		data                 unsafe.Pointer
+		rowPitch, depthPitch uint32
+	}
+	if err := r.dc.invoke("Map(screenshot)", 14, staging, 0, 1, 0, unsafe.Pointer(&mapped)); err != nil {
+		r.checkDeviceRemoved()
+		return winScreenshot{err: err}
+	}
+	defer r.dc.call(15, staging, 0)
+	rowBytes := int(desc.Width) * 4
+	if mapped.data == nil || mapped.rowPitch < uint32(rowBytes) {
+		return winScreenshot{err: errors.New(Localized("读取像素失败", "Could not read pixels"))}
+	}
+	pixels := make([]byte, rowBytes*int(desc.Height))
+	for y := range int(desc.Height) {
+		row := unsafe.Slice((*byte)(unsafe.Add(mapped.data, y*int(mapped.rowPitch))), rowBytes)
+		copy(pixels[y*rowBytes:], row)
+	}
+	return winScreenshot{width: int(desc.Width), height: int(desc.Height), hdr: desc.Format == 24, pixels: pixels}
+}
+
+func captureWinScreenshot(r *winRenderer) (string, error) {
+	if r == nil {
 		return "", errors.New(Localized("窗口未就绪", "Window not ready"))
 	}
-	var rc winRect
-	procGetClientRect.Call(targetHwnd, uintptr(unsafe.Pointer(&rc)))
-	w := int(rc.Right - rc.Left)
-	h := int(rc.Bottom - rc.Top)
-	if w <= 0 || h <= 0 {
-		return "", errors.New(Localized("画面尺寸无效", "Invalid frame size"))
+	request := make(chan winScreenshot, 1)
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
+	select {
+	case r.screenshots <- request:
+	case <-r.doneCh:
+		return "", errors.New(Localized("窗口未就绪", "Window not ready"))
+	case <-timeout.C:
+		return "", errors.New(Localized("截取画面超时", "Screenshot timed out"))
+	}
+	var shot winScreenshot
+	select {
+	case shot = <-request:
+		if shot.err != nil {
+			return "", shot.err
+		}
+	case <-r.doneCh:
+		return "", errors.New(Localized("窗口未就绪", "Window not ready"))
+	case <-timeout.C:
+		return "", errors.New(Localized("截取画面超时", "Screenshot timed out"))
 	}
 
-	hdcSrc, _, _ := procGetDC.Call(targetHwnd)
-	if hdcSrc == 0 {
-		return "", errors.New(Localized("获取窗口 DC 失败", "Could not get window DC"))
-	}
-	defer procReleaseDC.Call(targetHwnd, hdcSrc)
-
-	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcSrc)
-	if hdcMem == 0 {
-		return "", errors.New(Localized("创建内存 DC 失败", "Could not create memory DC"))
-	}
-	defer procDeleteDC.Call(hdcMem)
-
-	hBmp, _, _ := procCreateCompatibleBitmap.Call(hdcSrc, uintptr(w), uintptr(h))
-	if hBmp == 0 {
-		return "", errors.New(Localized("创建位图失败", "Could not create bitmap"))
-	}
-	defer procDeleteObject.Call(hBmp)
-
-	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
-	ok, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcSrc, 0, 0, 0x00CC0020) // SRCCOPY
-	procSelectObject.Call(hdcMem, oldObj)
-	if ok == 0 {
-		return "", errors.New(Localized("获取视频画面失败", "Could not capture the video"))
-	}
-
-	bih := winBitmapInfoHeader{
-		BiSize:     uint32(unsafe.Sizeof(winBitmapInfoHeader{})),
-		BiWidth:    int32(w),
-		BiHeight:   int32(-h), // top-down
-		BiPlanes:   1,
-		BiBitCount: 32,
-	}
-	buf := make([]byte, w*h*4)
-	r, _, _ := procGetDIBitsW.Call(hdcMem, hBmp, 0, uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bih)), 0)
-	if r == 0 {
-		return "", errors.New(Localized("读取像素失败", "Could not read pixels"))
-	}
-
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for i := 0; i < len(buf); i += 4 {
-		img.Pix[i] = buf[i+2]
-		img.Pix[i+1] = buf[i+1]
-		img.Pix[i+2] = buf[i]
-		img.Pix[i+3] = 255
-	}
+	img := shot.sdrImage()
 
 	desktop, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0)
 	if err != nil {
@@ -273,4 +213,47 @@ func captureWinScreenshot(targetHwnd uintptr) (string, error) {
 		return fileName, errors.New("clipboard unavailable")
 	}
 	return fileName, nil
+}
+
+// Convert HDR10 PQ/BT.2020 into a displayable SDR screenshot. This conversion
+// and PNG encoding run outside the render loop.
+func (shot winScreenshot) sdrImage() *image.NRGBA {
+	img := &image.NRGBA{Pix: shot.pixels, Stride: shot.width * 4, Rect: image.Rect(0, 0, shot.width, shot.height)}
+	if !shot.hdr {
+		for i := 0; i < len(img.Pix); i += 4 {
+			img.Pix[i], img.Pix[i+2] = img.Pix[i+2], img.Pix[i]
+			img.Pix[i+3] = 255
+		}
+		return img
+	}
+	var pq [1024]float64
+	for i := range pq {
+		const m1, m2 = 2610.0 / 16384, 2523.0 / 32
+		const c1, c2, c3 = 3424.0 / 4096, 2413.0 / 128, 2392.0 / 128
+		p := math.Pow(float64(i)/1023, 1/m2)
+		pq[i] = math.Pow(max(0, (p-c1)/(c2-c3*p)), 1/m1) * (10000.0 / 203)
+	}
+	for i := 0; i < len(img.Pix); i += 4 {
+		pixel := binary.LittleEndian.Uint32(img.Pix[i:])
+		r, g, b := pq[pixel&1023], pq[pixel>>10&1023], pq[pixel>>20&1023]
+		red := max(0, 1.6605*r-0.5876*g-0.0728*b)
+		green := max(0, -0.1246*r+1.1329*g-0.0083*b)
+		blue := max(0, -0.0182*r-0.1006*g+1.1187*b)
+		peak := max(red, green, blue)
+		if peak > 0.75 {
+			scale := (1 - 0.0625/(peak-0.5)) / peak // Smooth highlight roll-off above SDR white.
+			red, green, blue = red*scale, green*scale, blue*scale
+		}
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = screenshotSRGB(red), screenshotSRGB(green), screenshotSRGB(blue), 255
+	}
+	return img
+}
+
+func screenshotSRGB(v float64) byte {
+	if v > 0.0031308 {
+		v = 1.055*math.Pow(v, 1.0/2.4) - 0.055
+	} else {
+		v *= 12.92
+	}
+	return byte(math.Round(min(1, max(0, v)) * 255))
 }

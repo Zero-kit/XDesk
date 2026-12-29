@@ -130,9 +130,11 @@ func TestControllerAuditInvalidSuccessor(t *testing.T) {
 			case "legacy-hangup":
 				msg.SuccessorSessionID = ""
 			case "ambiguous":
-				another := *next
-				another.id = "sibling"
-				h.registerPeer(&another)
+				h.registerPeer(&peer{
+					id: "sibling", role: next.role, userID: next.userID, sessionID: next.sessionID,
+					auditSessionID: next.auditSessionID, auditTargetID: next.auditTargetID,
+					candidateOf: next.candidateOf, sendCh: make(chan []byte, 32), done: make(chan struct{}),
+				})
 			}
 			h.relaySignaling(root, msg)
 			if next.activeAudit != nil || root.activeAudit != nil {

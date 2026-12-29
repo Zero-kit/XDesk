@@ -4,6 +4,11 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <time.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,6 +24,9 @@
 // Fallback constants for older CommandLineTools SDKs that do not ship AudioHardwareTaps.h.
 #ifndef kAudioTapPropertyUID
 #define kAudioTapPropertyUID 'tuid'
+#endif
+#ifndef kAudioTapPropertyFormat
+#define kAudioTapPropertyFormat 'tfmt'
 #endif
 #ifndef kAudioAggregateDeviceTapListKey
 #define kAudioAggregateDeviceTapListKey "taps"
@@ -61,19 +69,43 @@ static XDeskDestroyProcessTapFn resolveDestroyProcessTap(void) {
     return fn;
 }
 
-@interface XDeskCoreAudioTapSession : NSObject
-@property (nonatomic, assign) uint64_t handle;
+enum { TapSlots = 8, TapMaxFrames = 8192, TapPlaneBytes = TapMaxFrames * 2 * sizeof(float) };
+
+typedef struct {
+    UInt32 frames;
+    UInt32 channels;
+    bool separateRight;
+    _Alignas(float) unsigned char left[TapPlaneBytes];
+    _Alignas(float) unsigned char right[TapPlaneBytes];
+} TapPacket;
+
+typedef struct {
+    _Atomic uint32_t readIndex;
+    _Atomic uint32_t writeIndex;
+    _Atomic bool started;
+    _Atomic bool stopping;
+    uint64_t handle;
+    double sampleRate;
+    UInt32 channels;
+    bool floatingPoint;
+    bool planar;
+    TapPacket packets[TapSlots];
+} TapRing;
+
+@interface XDeskCoreAudioTapSession : NSObject {
+@public
+    TapRing *ring;
+}
 @property (nonatomic, assign) AudioObjectID tapID;
 @property (nonatomic, assign) AudioObjectID aggID;
 @property (nonatomic, assign) AudioDeviceIOProcID ioProcID;
-@property (nonatomic, assign) double sampleRate;
-@property (nonatomic, assign) UInt32 channels;
-@property (nonatomic, assign) BOOL isFloat;
-@property (nonatomic, assign) BOOL isNonInterleaved;
-@property (nonatomic, assign) BOOL loggedFirst;
+@property (nonatomic, assign) pthread_t worker;
 @end
 
 @implementation XDeskCoreAudioTapSession
+- (void)dealloc {
+    free(ring);
+}
 @end
 
 static NSMutableDictionary<NSNumber *, XDeskCoreAudioTapSession *> *gTapSessions = nil;
@@ -101,120 +133,143 @@ int xdesk_mac_coreaudio_tap_supported(void) {
     return 0;
 }
 
-static void convertAndDispatchTapAudio(XDeskCoreAudioTapSession *sess, const AudioBufferList *abl) {
-    if (!abl || abl->mNumberBuffers == 0) return;
+// Single producer (device IOProc), single consumer (worker). The IOProc
+// touches only preallocated storage and does not call Objective-C or Go.
+static void queueTapAudio(TapRing *ring, const AudioBufferList *abl) {
+    if (!abl || abl->mNumberBuffers == 0 || atomic_load_explicit(&ring->stopping, memory_order_relaxed)) return;
+    uint32_t write = atomic_load_explicit(&ring->writeIndex, memory_order_relaxed);
+    uint32_t read = atomic_load_explicit(&ring->readIndex, memory_order_acquire);
+    if (write - read >= TapSlots) return;
 
-    UInt32 numBufs = abl->mNumberBuffers;
-    UInt32 ch = sess.channels > 0 ? sess.channels : 2;
-    UInt32 bytesPerSample = sess.isFloat ? 4 : 2;
-    UInt32 srcFrames = 0;
+    const AudioBuffer *left = &abl->mBuffers[0];
+    const AudioBuffer *right = ring->planar && abl->mNumberBuffers > 1 ? &abl->mBuffers[1] : NULL;
+    if (!left->mData || (right && !right->mData)) return;
+    if (ring->planar && (left->mNumberChannels > 1 || (right && right->mNumberChannels > 1))) return;
+    UInt32 channels = ring->planar ? 1 : (left->mNumberChannels ?: ring->channels);
+    if (channels == 0 || channels > 32) return;
+    UInt32 sampleBytes = ring->floatingPoint ? sizeof(float) : sizeof(int16_t);
+    UInt32 stride = channels * sampleBytes;
+    UInt32 frames = left->mDataByteSize / stride;
+    if (right && right->mDataByteSize / sampleBytes < frames) frames = right->mDataByteSize / sampleBytes;
+    if (frames == 0 || frames > TapMaxFrames || frames > TapPlaneBytes / stride) return;
 
-    if (sess.isNonInterleaved && numBufs >= 1) {
-        srcFrames = abl->mBuffers[0].mDataByteSize / bytesPerSample;
-    } else {
-        UInt32 bufCh = abl->mBuffers[0].mNumberChannels > 0 ? abl->mBuffers[0].mNumberChannels : ch;
-        srcFrames = abl->mBuffers[0].mDataByteSize / (bytesPerSample * bufCh);
-        ch = bufCh;
+    TapPacket *packet = &ring->packets[write % TapSlots];
+    memcpy(packet->left, left->mData, frames * stride);
+    if (right) memcpy(packet->right, right->mData, frames * sampleBytes);
+    packet->frames = frames;
+    packet->channels = channels;
+    packet->separateRight = right != NULL;
+    atomic_store_explicit(&ring->writeIndex, write + 1, memory_order_release);
+}
+
+static float tapSample(const TapRing *ring, const unsigned char *plane, size_t index) {
+    // The source is a byte buffer, including on hosts that require aligned PCM.
+    if (ring->floatingPoint) {
+        float value;
+        memcpy(&value, plane + index * sizeof(value), sizeof(value));
+        return isfinite(value) ? value : 0;
     }
-    if (srcFrames == 0) return;
+    int16_t value;
+    memcpy(&value, plane + index * sizeof(value), sizeof(value));
+    return (float)value / 32768.0f;
+}
 
-    // Normalize into interleaved stereo Float32 [-1, 1]
-    float *stereoF = (float *)malloc((size_t)srcFrames * 2 * sizeof(float));
-    if (!stereoF) return;
+static float tapChannel(const TapRing *ring, const TapPacket *packet, UInt32 frame, bool right) {
+    if (right && packet->separateRight) return tapSample(ring, packet->right, frame);
+    size_t index = (size_t)frame * packet->channels + (right && packet->channels > 1);
+    return tapSample(ring, packet->left, index);
+}
 
-    if (sess.isFloat) {
-        if (sess.isNonInterleaved && numBufs >= 2) {
-            const float *L = (const float *)abl->mBuffers[0].mData;
-            const float *R = (const float *)abl->mBuffers[1].mData;
-            if (!L || !R) { free(stereoF); return; }
-            for (UInt32 i = 0; i < srcFrames; i++) {
-                stereoF[i * 2] = L[i];
-                stereoF[i * 2 + 1] = R[i];
-            }
-        } else if (sess.isNonInterleaved && numBufs == 1) {
-            const float *M = (const float *)abl->mBuffers[0].mData;
-            if (!M) { free(stereoF); return; }
-            for (UInt32 i = 0; i < srcFrames; i++) {
-                stereoF[i * 2] = M[i];
-                stereoF[i * 2 + 1] = M[i];
-            }
-        } else {
-            const float *in = (const float *)abl->mBuffers[0].mData;
-            if (!in) { free(stereoF); return; }
-            for (UInt32 i = 0; i < srcFrames; i++) {
-                float l = in[i * ch];
-                float r = ch >= 2 ? in[i * ch + 1] : l;
-                stereoF[i * 2] = l;
-                stereoF[i * 2 + 1] = r;
-            }
-        }
-    } else {
-        const float scale = 1.0f / 32768.0f;
-        if (sess.isNonInterleaved && numBufs >= 2) {
-            const int16_t *L = (const int16_t *)abl->mBuffers[0].mData;
-            const int16_t *R = (const int16_t *)abl->mBuffers[1].mData;
-            if (!L || !R) { free(stereoF); return; }
-            for (UInt32 i = 0; i < srcFrames; i++) {
-                stereoF[i * 2] = (float)L[i] * scale;
-                stereoF[i * 2 + 1] = (float)R[i] * scale;
-            }
-        } else {
-            const int16_t *in = (const int16_t *)abl->mBuffers[0].mData;
-            if (!in) { free(stereoF); return; }
-            for (UInt32 i = 0; i < srcFrames; i++) {
-                float l = (float)in[i * ch] * scale;
-                float r = ch >= 2 ? (float)in[i * ch + 1] * scale : l;
-                stereoF[i * 2] = l;
-                stereoF[i * 2 + 1] = r;
-            }
-        }
+static void dispatchTapPacket(const TapRing *ring, const TapPacket *packet, int16_t **pcm, size_t *capacity) {
+    double ratio = ring->sampleRate / 48000.0;
+    UInt32 frames = (UInt32)llround(packet->frames / ratio);
+    if (!frames) return;
+    size_t bytes = (size_t)frames * 2 * sizeof(int16_t);
+    if (*capacity < bytes) {
+        int16_t *larger = realloc(*pcm, bytes);
+        if (!larger) return;
+        *pcm = larger;
+        *capacity = bytes;
     }
-
-    double sr = sess.sampleRate > 0 ? sess.sampleRate : 48000.0;
-    UInt32 dstFrames = srcFrames;
-    BOOL needResample = fabs(sr - 48000.0) > 1.0;
-    if (needResample) {
-        dstFrames = (UInt32)llround((double)srcFrames * 48000.0 / sr);
-        if (dstFrames == 0) {
-            free(stereoF);
-            return;
+    for (UInt32 i = 0; i < frames; i++) {
+        double pos = fmin(i * ratio, packet->frames - 1);
+        UInt32 first = (UInt32)pos;
+        UInt32 next = first + (first + 1 < packet->frames);
+        float fraction = pos - first;
+        for (int right = 0; right < 2; right++) {
+            float a = tapChannel(ring, packet, first, right != 0);
+            float value = a;
+            if (fraction > 0) {
+                float b = tapChannel(ring, packet, next, right != 0);
+                value = a * (1.0f - fraction) + b * fraction;
+            }
+            (*pcm)[i * 2 + right] = (int16_t)(fmaxf(-1, fminf(1, value)) * 32767.0f);
         }
     }
+    xdeskOnTapAudioPCM(ring->handle, *pcm, (int)bytes);
+}
 
-    size_t pcmBytes = (size_t)dstFrames * 2 * sizeof(int16_t);
-    int16_t *pcm = (int16_t *)malloc(pcmBytes);
-    if (!pcm) {
-        free(stereoF);
-        return;
-    }
-
-    for (UInt32 i = 0; i < dstFrames; i++) {
-        float fl, fr;
-        if (!needResample) {
-            fl = stereoF[i * 2];
-            fr = stereoF[i * 2 + 1];
-        } else {
-            double pos = (double)i * sr / 48000.0;
-            UInt32 idx0 = (UInt32)pos;
-            UInt32 idx1 = idx0 + 1 < srcFrames ? idx0 + 1 : srcFrames - 1;
-            float frac = (float)(pos - (double)idx0);
-            fl = stereoF[idx0 * 2] * (1.0f - frac) + stereoF[idx1 * 2] * frac;
-            fr = stereoF[idx0 * 2 + 1] * (1.0f - frac) + stereoF[idx1 * 2 + 1] * frac;
+static void *consumeTapAudio(void *arg) {
+    TapRing *ring = arg;
+    int16_t *pcm = NULL;
+    size_t capacity = 0;
+    const struct timespec pause = { .tv_nsec = 4000000 };
+    while (!atomic_load_explicit(&ring->stopping, memory_order_acquire)) {
+        uint32_t read = atomic_load_explicit(&ring->readIndex, memory_order_relaxed);
+        uint32_t write = atomic_load_explicit(&ring->writeIndex, memory_order_acquire);
+        if (read == write || !atomic_load_explicit(&ring->started, memory_order_acquire)) {
+            // Keep scheduling and system calls off the CoreAudio thread.
+            nanosleep(&pause, NULL);
+            continue;
         }
-        if (fl > 1.0f) fl = 1.0f; else if (fl < -1.0f) fl = -1.0f;
-        if (fr > 1.0f) fr = 1.0f; else if (fr < -1.0f) fr = -1.0f;
-        pcm[i * 2] = (int16_t)(fl * 32767.0f);
-        pcm[i * 2 + 1] = (int16_t)(fr * 32767.0f);
+        dispatchTapPacket(ring, &ring->packets[read % TapSlots], &pcm, &capacity);
+        atomic_store_explicit(&ring->readIndex, read + 1, memory_order_release);
     }
-    free(stereoF);
-
-    if (!sess.loggedFirst) {
-        sess.loggedFirst = YES;
-        NSLog(@"[xdesk-mac] Core Audio Process Tap active: %.0f Hz -> 48000 Hz, ch=%u, float=%d, nonInterleaved=%d, frames=%u",
-              sr, (unsigned)ch, sess.isFloat, sess.isNonInterleaved, (unsigned)dstFrames);
-    }
-    xdeskOnTapAudioPCM(sess.handle, pcm, (int)pcmBytes);
     free(pcm);
+    return NULL;
+}
+
+static TapRing *createTapRing(uint64_t handle, AudioStreamBasicDescription format) {
+    bool floating = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+    bool planar = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+    if (format.mFormatID != kAudioFormatLinearPCM || !isfinite(format.mSampleRate) ||
+        format.mSampleRate < 8000 || format.mSampleRate > 768000 ||
+        format.mChannelsPerFrame == 0 || format.mChannelsPerFrame > 32 ||
+        format.mBitsPerChannel != (floating ? 32 : 16) ||
+        (!floating && !(format.mFormatFlags & kAudioFormatFlagIsSignedInteger)) ||
+        (format.mFormatFlags & kAudioFormatFlagIsBigEndian) ||
+        format.mBytesPerFrame != (floating ? sizeof(float) : sizeof(int16_t)) * (planar ? 1 : format.mChannelsPerFrame)) {
+        return NULL;
+    }
+    TapRing *ring = calloc(1, sizeof(*ring));
+    if (!ring) return NULL;
+    // Fault in every packet page before installing the real-time producer.
+    const size_t pageSize = (size_t)getpagesize();
+    volatile unsigned char *pages = (volatile unsigned char *)ring;
+    for (size_t offset = 0; offset < sizeof(*ring); offset += pageSize) pages[offset] = 0;
+    pages[sizeof(*ring) - 1] = 0;
+    atomic_init(&ring->readIndex, 0);
+    atomic_init(&ring->writeIndex, 0);
+    atomic_init(&ring->started, false);
+    atomic_init(&ring->stopping, false);
+    ring->handle = handle;
+    ring->sampleRate = format.mSampleRate;
+    ring->channels = format.mChannelsPerFrame;
+    ring->floatingPoint = floating;
+    ring->planar = planar;
+    return ring;
+}
+
+static void stopTapSession(XDeskCoreAudioTapSession *sess) {
+    if (sess->ring) atomic_store_explicit(&sess->ring->stopping, true, memory_order_release);
+    if (sess.ioProcID) {
+        AudioDeviceStop(sess.aggID, sess.ioProcID);
+        AudioDeviceDestroyIOProcID(sess.aggID, sess.ioProcID);
+    }
+    if (sess.worker) pthread_join(sess.worker, NULL);
+    AudioHardwareDestroyAggregateDevice(sess.aggID);
+    XDeskDestroyProcessTapFn destroyTap = resolveDestroyProcessTap();
+    if (destroyTap) destroyTap(sess.tapID);
 }
 
 int xdesk_mac_coreaudio_tap_start(uint64_t handle) {
@@ -292,20 +347,21 @@ int xdesk_mac_coreaudio_tap_start(uint64_t handle) {
             kAudioObjectPropertyElementMain
         };
         OSStatus fmtSt = AudioObjectGetPropertyData(aggID, &fmtAddr, 0, NULL, &asbdSize, &asbd);
-        if (fmtSt != noErr || asbd.mSampleRate <= 0) {
-            asbd.mSampleRate = 48000.0;
-            asbd.mChannelsPerFrame = 2;
-            asbd.mFormatFlags = kAudioFormatFlagIsFloat;
+        if (fmtSt != noErr || asbd.mSampleRate == 0) {
+            fmtAddr.mSelector = kAudioTapPropertyFormat;
+            fmtAddr.mScope = kAudioObjectPropertyScopeGlobal;
+            asbdSize = sizeof(asbd);
+            fmtSt = AudioObjectGetPropertyData(tapID, &fmtAddr, 0, NULL, &asbdSize, &asbd);
         }
-
         XDeskCoreAudioTapSession *sess = [XDeskCoreAudioTapSession new];
-        sess.handle = handle;
         sess.tapID = tapID;
         sess.aggID = aggID;
-        sess.sampleRate = asbd.mSampleRate;
-        sess.channels = asbd.mChannelsPerFrame > 0 ? asbd.mChannelsPerFrame : 2;
-        sess.isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0;
-        sess.isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+        if (fmtSt == noErr) sess->ring = createTapRing(handle, asbd);
+        if (!sess->ring) {
+            NSLog(@"[xdesk-mac] unsupported Core Audio Tap format (status=%d)", (int)fmtSt);
+            stopTapSession(sess);
+            return -6;
+        }
 
         AudioDeviceIOProcID ioProcID = NULL;
         st = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggID, NULL, ^(
@@ -319,28 +375,40 @@ int xdesk_mac_coreaudio_tap_start(uint64_t handle) {
             (void)inInputTime;
             (void)outOutputData;
             (void)inOutputTime;
-            convertAndDispatchTapAudio(sess, inInputData);
+            queueTapAudio(sess->ring, inInputData);
         });
+        sess.ioProcID = ioProcID;
         if (st != noErr || ioProcID == NULL) {
             NSLog(@"[xdesk-mac] AudioDeviceCreateIOProcIDWithBlock failed: %d", (int)st);
-            AudioHardwareDestroyAggregateDevice(aggID);
-            destroyTap(tapID);
+            stopTapSession(sess);
             return (int)st != 0 ? (int)st : -4;
         }
-        sess.ioProcID = ioProcID;
 
-        st = AudioDeviceStart(aggID, ioProcID);
-        if (st != noErr) {
-            NSLog(@"[xdesk-mac] AudioDeviceStart failed: %d", (int)st);
-            AudioDeviceDestroyIOProcID(aggID, ioProcID);
-            AudioHardwareDestroyAggregateDevice(aggID);
-            destroyTap(tapID);
-            return (int)st != 0 ? (int)st : -5;
+        pthread_t worker;
+        int threadError = pthread_create(&worker, NULL, consumeTapAudio, sess->ring);
+        if (threadError != 0) {
+            NSLog(@"[xdesk-mac] Core Audio Tap worker creation failed: %d", threadError);
+            stopTapSession(sess);
+            return -7;
         }
+        sess.worker = worker;
 
+        __block OSStatus startStatus;
         dispatch_sync(gTapLockQueue, ^{
             gTapSessions[@(handle)] = sess;
+            startStatus = AudioDeviceStart(aggID, ioProcID);
+            if (startStatus == noErr) {
+                atomic_store_explicit(&sess->ring->started, true, memory_order_release);
+            } else {
+                [gTapSessions removeObjectForKey:@(handle)];
+            }
         });
+        if (startStatus != noErr) {
+            NSLog(@"[xdesk-mac] AudioDeviceStart failed: %d", (int)startStatus);
+            stopTapSession(sess);
+            return (int)startStatus;
+        }
+
         return 0;
     }
 }
@@ -352,18 +420,5 @@ void xdesk_mac_coreaudio_tap_stop(uint64_t handle) {
         sess = gTapSessions[@(handle)];
         [gTapSessions removeObjectForKey:@(handle)];
     });
-    if (!sess) return;
-    if (sess.aggID != kAudioObjectUnknown && sess.ioProcID != NULL) {
-        AudioDeviceStop(sess.aggID, sess.ioProcID);
-        AudioDeviceDestroyIOProcID(sess.aggID, sess.ioProcID);
-    }
-    if (sess.aggID != kAudioObjectUnknown) {
-        AudioHardwareDestroyAggregateDevice(sess.aggID);
-    }
-    if (sess.tapID != kAudioObjectUnknown) {
-        XDeskDestroyProcessTapFn destroyTap = resolveDestroyProcessTap();
-        if (destroyTap) {
-            destroyTap(sess.tapID);
-        }
-    }
+    if (sess) stopTapSession(sess);
 }

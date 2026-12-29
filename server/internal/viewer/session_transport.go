@@ -144,33 +144,42 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		s.fallbackToWebRTC(a)
 		return
 	}
-	if s.ctx.Err() != nil {
-		cc.Close()
-		return
-	}
+	bound := false
+	defer func() {
+		if !bound {
+			s.quicMu.Lock()
+			if s.quicClient == cc {
+				s.quicClient = nil
+			}
+			s.quicMu.Unlock()
+			cc.Close()
+		}
+	}()
 
 	s.quicMu.Lock()
 	if !s.live(a) {
 		s.quicMu.Unlock()
-		cc.Close()
 		return
 	}
+	previous := s.quicClient
 	s.quicClient = cc
 	s.quicMu.Unlock()
+	if previous != nil {
+		previous.Close()
+	}
 
 	s.pcMu.Lock()
 	if !s.live(a) {
 		s.pcMu.Unlock()
-		cc.Close()
 		return
 	}
-	if s.pc != nil {
-		_ = s.pc.Close()
-		s.pc = nil
-	}
-	s.inputDC = nil
-	s.ctrlDC = nil
+	pc := s.pc
+	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
+	s.earlyICE, s.remoteDescReady = nil, false
 	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
 	s.modeMu.Lock()
 	if !s.live(a) {
 		s.modeMu.Unlock()
@@ -184,8 +193,9 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 			s.remoteIP = addr
 		}
 	}
-	s.modeMu.Unlock()
 	s.connected.Store(true)
+	bound = true
+	s.modeMu.Unlock()
 	a.watch.start(time.Now())
 	if s.probeReady != nil {
 		// A probe inherits the active capture. The host accepts stream
@@ -224,9 +234,6 @@ func (s *Session) SetTransportMode(mode string) {
 	}
 	s.cfg.TransportMode = norm
 	s.prefsMu.Unlock()
-	if active := s.routed(); active != s {
-		active.cancel()
-	}
 
 	label := Localized("自动", "Auto")
 	if norm == "turn" {
@@ -234,11 +241,7 @@ func (s *Session) SetTransportMode(mode string) {
 	} else if norm == "ws-relay" {
 		label = Localized("WS 中转", "WS relay")
 	}
-	a := s.attempt.Load()
-	if a != nil {
-		a.switchRoute.Store(true)
-		s.reconnectAttempt(a, Localized("正在切换到 ", "Switching to ")+label+"...")
-	}
+	s.reconnectCurrentRoute(Localized("正在切换到 ", "Switching to ") + label + "...")
 }
 
 func (s *Session) startWSRelay(a *attempt) {
@@ -265,6 +268,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	}
 	pc := s.pc
 	s.pc = nil
+	s.earlyICE, s.remoteDescReady = nil, false
 	s.inputDC = nil
 	s.ctrlDC = nil
 	s.connected.Store(false)

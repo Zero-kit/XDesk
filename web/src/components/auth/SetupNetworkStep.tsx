@@ -103,7 +103,7 @@ export function SetupNetworkStep({
             </div>
           )}
           {isPrivateRelay && (
-            <p className="text-[11px] text-warning-text dark:text-warning pt-0.5">
+            <p className="text-[11px] text-warning-text pt-0.5">
               {tr("setupRelayWarning")}
             </p>
           )}
@@ -154,16 +154,16 @@ export function SetupNetworkStep({
       </div>
 
       {error && (
-        <InlineFeedback tone="error" className="px-3 py-2 rounded-md border border-error-border bg-error-surface dark:border-hud-danger/30 dark:bg-hud-danger-bg text-xs animate-panel-enter">
+        <InlineFeedback tone="error" className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-xs animate-panel-enter">
           {error}
         </InlineFeedback>
       )}
 
-      <div className="flex items-center gap-2.5 pt-1">
+      <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
         <Button variant="secondary" size="md" disabled={saving} onClick={onSkip}>
           {tr("skip")}
         </Button>
-        <Button type="submit" variant="primary" size="md" disabled={saving} className="flex-1">
+        <Button type="submit" variant="primary" size="md" disabled={saving} className="h-auto min-h-9 max-w-full flex-1 whitespace-normal py-1.5 text-center">
           {saving ? tr("saving") : tr("finishSetupAndContinue")}
         </Button>
       </div>

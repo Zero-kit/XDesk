@@ -51,9 +51,8 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 	// in place. CLI pipelines debounce and reuse the same source and codec.
 	ps.applied.Bitrate = kbps
 	sendLatestBitrate(ps.bitrateCh, kbps)
-	// Serialize the requested target with the subsequent encoder acknowledgement.
-	a.sendCaptureState(ps, ps.applied)
 	ps.capLock.Unlock()
+	a.publishCaptureState(ps, nil)
 }
 
 // The viewer may request a direct preset before ICE selects a relay.
@@ -86,8 +85,8 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	if ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsAdaptiveBitrate(ps.applied.Pipeline) {
 		ps.applied.Bitrate = target
 		sendLatestBitrate(ps.bitrateCh, target)
-		a.sendCaptureState(ps, ps.applied)
 		ps.capLock.Unlock()
+		a.publishCaptureState(ps, nil)
 		return
 	}
 	running := ps.capDone != nil

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,7 +18,10 @@ func TestNativePrivacyRequiresMatchingHostConfirmation(t *testing.T) {
 	if !s.privacyMode.Load() || len(statuses) != 0 {
 		t.Fatal("initial host state should check the menu without toasting")
 	}
-	req := &privacyRequest{id: "ours", on: false}
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(time.Hour, func() { timedOut.Store(true) })
+	defer timer.Stop()
+	req := &privacyRequest{id: "ours", on: false, timer: timer}
 	s.privacyPending.Store(req)
 	for _, msg := range []string{
 		`{"type":"privacy.state","id":"other","enabled":true,"complete":true}`,
@@ -33,6 +37,9 @@ func TestNativePrivacyRequiresMatchingHostConfirmation(t *testing.T) {
 	if !s.privacyMode.Load() || s.privacyPending.Load() != nil || len(statuses) != 1 {
 		t.Fatal("partial restore must allow retry")
 	}
+	if req.timer != nil || timedOut.Load() {
+		t.Fatal("matching confirmation did not stop its timer")
+	}
 	s.privacyPending.Store(&privacyRequest{id: "retry", on: false})
 	s.handleControlText([]byte(`{"type":"privacy.state","id":"retry","enabled":false,"complete":true}`))
 	if s.privacyMode.Load() || len(statuses) != 2 || statuses[1] == statuses[0] {
@@ -40,6 +47,44 @@ func TestNativePrivacyRequiresMatchingHostConfirmation(t *testing.T) {
 	}
 	if s.SetPrivacyBlackout(true) || s.privacyPending.Load() != nil || s.privacyMode.Load() {
 		t.Fatal("failed send left stale state")
+	}
+}
+
+func TestTransientStatusCannotClearNewerStatus(t *testing.T) {
+	updates := make(chan string, 4)
+	s := NewSession(Config{}, Callbacks{OnStatus: func(msg string) { updates <- msg }})
+	defer s.Close()
+	s.gotFirstFrame.Store(true)
+	s.notifyTransientStatus("first", 20*time.Millisecond)
+	s.cb.OnStatus("new status")
+	if <-updates != "first" || <-updates != "new status" {
+		t.Fatal("status updates arrived out of order")
+	}
+	select {
+	case msg := <-updates:
+		t.Fatalf("stale timer published %q", msg)
+	case <-time.After(60 * time.Millisecond):
+	}
+}
+
+func TestHiddenAndViewOnlyBlockRemoteInput(t *testing.T) {
+	for _, viewOnly := range []bool{false, true} {
+		s, host := uploadRelay(t)
+		s.hidden.Store(!viewOnly)
+		s.viewOnly.Store(viewOnly)
+		s.SendMouseButton(0, true, 0.5, 0.5)
+		s.SendMouseButtonRel(0, true)
+		s.SendShortcut("Win+D")
+		if s.SendTypeText("blocked") {
+			t.Fatal("text was sent with controls disabled")
+		}
+		s.SendPowerAction("lock")
+		s.sendControlUnchecked(map[string]any{"type": "relay.ping"})
+		_, raw, err := host.ReadMessage()
+		var msg struct{ Type string }
+		if err != nil || len(raw) < 2 || json.Unmarshal(raw[1:], &msg) != nil || msg.Type != "relay.ping" {
+			t.Fatalf("viewOnly=%t: unexpected control packet %q (%v)", viewOnly, raw, err)
+		}
 	}
 }
 

@@ -22,6 +22,7 @@ import {
 import { isApplePlatform, primaryShortcut, streamShortcuts, ClientMode } from "../../lib/platform";
 import { desktopHostOs } from "./streamHost";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
+import { readStreamSetting, writeStreamSetting } from "../../lib/streamStorage";
 import { ConfirmDialog, SegmentedControl, WindowControls } from "../ui";
 import { StreamHudExpandedPanel } from "./StreamHudExpandedPanel";
 import { DisplaysMenu, PowerMenu, ShortcutsMenu } from "./StreamHudMenus";
@@ -225,7 +226,7 @@ export function StreamHudBar({
   const [removeDisplay, setRemoveDisplay] = useState<RemoteDisplay | null>(null);
   const [openMenu, setOpenMenu] = useState<"shortcuts" | "displays" | "power" | null>(null);
   const [help, setHelp] = useState(false);
-  const [dock, setDock] = useState(() => Number(localStorage.getItem("xdesk.hud.x")) || 50);
+  const [dock, setDock] = useState(() => Number(readStreamSetting("xdesk.hud.x")) || 50);
   const handle = useRef<HTMLDivElement>(null);
   const drag = useRef({ start: 0, moved: false, offset: 0 });
   const [idle, setIdle] = useState(false);
@@ -361,7 +362,7 @@ export function StreamHudBar({
               const next = Math.max(1, Math.min(99, ((e.clientX + drag.current.offset) * 100) / innerWidth));
               if (handle.current) handle.current.style.transform = dockTransform(next);
               setDock(next);
-              localStorage.setItem("xdesk.hud.x", String(next));
+              writeStreamSetting("xdesk.hud.x", String(next));
             }}
             onClick={(e) => {
               e.stopPropagation();
@@ -481,7 +482,7 @@ export function StreamHudBar({
                                 onOpenDisplayWindow?.(drag.id);
                               }}>
                               <Monitor className="w-3.5 h-3.5" />
-                              {display.is_main && <span className="text-warning-text dark:text-warning" aria-label={tr("primary")}>★</span>}
+                              {display.is_main && <span className="text-warning-text" aria-label={tr("primary")}>★</span>}
                               {display.is_virtual && (
                                 <span aria-label={tr("virtual")}
                                   className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border bg-muted px-1 font-mono text-[10px] leading-none">
@@ -550,7 +551,7 @@ export function StreamHudBar({
               <button
                 type="button"
                 onClick={onReceiveClipboard}
-                className="rounded-sm px-2 py-1 text-[12px] bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                className="rounded-sm px-2 py-1 text-[12px] bg-emerald-surface border border-emerald-border text-emerald-text"
               >
                 {tr("pasteRemoteText")}
               </button>
@@ -571,7 +572,7 @@ export function StreamHudBar({
               onClick={onToggleAudio}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                 audioOn && !audioFailed
-                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text"
                   : "border-transparent hover:bg-muted  text-muted-foreground "
               }`}
             >
@@ -592,7 +593,7 @@ export function StreamHudBar({
                   connState !== "connected"
                     ? "border-transparent text-muted-foreground  opacity-50 cursor-not-allowed"
                     : micOn
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text"
                       : "border-transparent hover:bg-muted text-muted-foreground"
                 }`}
               >
@@ -656,7 +657,7 @@ export function StreamHudBar({
               <button
                 type="button"
                 onClick={onDisconnect}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-error-surface dark:bg-hud-danger-bg border border-error-border dark:border-hud-danger/30 text-error-text dark:text-hud-danger text-[12px] font-medium hover:opacity-90"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-error-surface border border-error-border text-error-text text-[12px] font-medium hover:opacity-90"
               >
                 <PhoneOff className="w-3.5 h-3.5" />
                 <span>{tr("disconnect")}</span>
@@ -774,7 +775,7 @@ export function StreamHudBar({
 
       {tearOffReady && <div role="status" className="pointer-events-none rounded-full border border-hud-border bg-hud-surface/90 px-2 py-1 text-xs text-hud-text">{tr("releaseToOpenDisplay")}</div>}
       {toast && (
-        <div role="status" data-stream-toast className="bg-card/90 border border-border text-card-foreground text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
+        <div role="status" data-stream-toast className="max-w-[calc(100vw-2rem)] bg-card/90 border border-border text-card-foreground text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter whitespace-normal [overflow-wrap:anywhere]">
           {toast}
         </div>
       )}

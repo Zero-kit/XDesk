@@ -123,20 +123,26 @@ func xdeskLinuxManageDisplay(id C.uint32_t) {
 	if s == nil || s.ViewOnly() || s.RemoteOS() != "windows" {
 		return
 	}
+	manageLinuxDisplay(s, uint32(id))
+}
+
+func manageLinuxDisplay(s *Session, target uint32) {
 	s.ResetInput()
+	notice := func(msg string) { s.routed().notifyTransientStatus(msg, 4*time.Second) }
 	tabs := linuxDisplayInventory()
 	if len(tabs) == 0 {
+		notice(Localized("正在等待显示器列表，请稍后再试", "Waiting for the display list. Try again shortly."))
 		return
 	}
 	if busy := s.displayBusy(); busy != "" {
 		pickLinuxDisplayMenu(s, Localized("显示器", "Displays"), busy, []string{Localized("确定", "OK")})
 		return
 	}
-	target := uint32(id)
 	if target == 0 {
 		title := Localized("管理显示器", "Manage displays")
 		var labels []string
-		if canAddManagedDisplay(tabs) {
+		canAdd := canAddManagedDisplay(tabs)
+		if canAdd {
 			labels = append(labels, Localized("添加无线副屏", "Add wireless display"))
 		}
 		var managed []DisplayTab
@@ -146,11 +152,15 @@ func xdeskLinuxManageDisplay(id C.uint32_t) {
 				labels = append(labels, tab.Name)
 			}
 		}
-		i := pickLinuxDisplayEntry(s, title, labels)
-		if i < 0 {
+		if len(labels) == 0 {
+			notice(Localized("当前没有可管理的虚拟显示器", "No virtual displays are available to manage."))
 			return
 		}
-		if canAddManagedDisplay(tabs) {
+		i := pickLinuxDisplayEntry(s, title, labels)
+		if i < 0 || i >= len(labels) {
+			return
+		}
+		if canAdd {
 			if i == 0 {
 				createLinuxDisplay(s, tabs)
 				return
@@ -161,6 +171,7 @@ func xdeskLinuxManageDisplay(id C.uint32_t) {
 	}
 	index := slices.IndexFunc(tabs, func(tab DisplayTab) bool { return tab.ID == target && tab.Managed })
 	if index < 0 {
+		notice(Localized("此显示器已无法管理", "This display can no longer be managed."))
 		return
 	}
 	tab := tabs[index]
@@ -172,6 +183,7 @@ func xdeskLinuxManageDisplay(id C.uint32_t) {
 		labels = append(labels, Localized("移除副屏", "Remove display"))
 	}
 	if len(labels) == 0 {
+		notice(Localized("此虚拟显示器没有可用的管理操作", "No management actions are available for this virtual display."))
 		return
 	}
 	choice := pickLinuxDisplayMenu(s, tab.Name, tab.tooltip(), labels)

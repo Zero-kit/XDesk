@@ -42,7 +42,7 @@ try {
     draft: {}, winSvc: { installed: true, running: true, supported: true },
     perms: { supported: true, screen_recording: false, accessibility: false },
     signStatus: { supported: true, has_cert: false, app_signed: false, can_sign_app: true, app_path: "/Applications/XDesk.app" },
-    adminCfg: null, publicHost: "", turnPublicPort: "3478", closeRegAfterSetup: true,
+    adminCfg: null, serverUrl: "https://desk.test", publicHost: "", turnPublicPort: "3478", closeRegAfterSetup: true,
     open: true, visible: true, touchMode: "trackpad", zoomScale: 2, initialTool: "files", connected: true,
     entries: [{ name, path: name, size: 12345678, mod_time: 10000, is_dir: false }], currentPath: "/" + name,
     queue: { tasks: [{ id: 1, state: "queued", source: {}, name, total: 200, bytes: 5 }], finished: () => false },

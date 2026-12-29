@@ -10,6 +10,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurface.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdlib.h>
@@ -246,6 +247,7 @@
 - (void)layoutMetricsPanel {
     if (!self.metricsPanel || !self.videoView) return;
     NSRect panel = self.metricsPanel.frame;
+    panel.size.height = self.metricsOverlay.preferredHeight;
     panel.origin.y = xdeskMetricsPanelY(NSHeight(self.videoView.bounds), NSHeight(panel), NSHeight(self.titleBar.frame),
                                        self.fullscreenHUD, self.titleBar.hidden);
     self.metricsPanel.frame = panel;
@@ -302,6 +304,7 @@
     __weak typeof(self) weakSelf = self;
     self.videoView.revealToolbar = ^BOOL(NSPoint location) {
         XDeskViewerController *controller = weakSelf;
+        if (!controller) return NO;
         CGFloat fromTop = NSMaxY(controller.window.contentView.bounds) - location.y;
         CGFloat barHeight = NSHeight(controller.titleBar.frame);
         BOOL hidden = controller.titleBar.hidden;
@@ -328,6 +331,7 @@
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
+    self.videoView.lastFlags = [NSEvent modifierFlags] & NSEventModifierFlagCapsLock;
     xdeskViewerInputFocus(1);
     [self.videoView applyMouseMode:self.videoView.mouseMode];
     xdeskSendPasteboardTextForce(NO);
@@ -336,7 +340,7 @@
 - (void)windowDidResignKey:(NSNotification *)notification {
     xdeskDismissShadcnMenu();
     [self.videoView setCursorLockState:NO];
-    self.videoView.lastFlags = 0;
+    self.videoView.lastFlags = [NSEvent modifierFlags] & NSEventModifierFlagCapsLock;
     xdeskViewerInputFocus(0);
 }
 - (void)windowDidMiniaturize:(NSNotification *)notification {
@@ -358,15 +362,15 @@
 - (void)windowWillClose:(NSNotification *)notification {
     [self saveCurrentWindowGeometry];
     xdeskDismissShadcnMenu();
+    xdeskDismissShadcnConfirm();
     [self.videoView setCursorLockState:NO];
-    xdeskViewerOnWindowClosed();
-    [NSApp terminate:nil];
+    [NSApp stop:nil];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+        subtype:0 data1:0 data2:0] atStart:NO];
 }
 - (void)disconnectAndClose:(id)sender {
-    [self saveCurrentWindowGeometry];
-    [self.videoView setCursorLockState:NO];
-    xdeskViewerOnWindowClosed();
-    [NSApp terminate:nil];
+    [self.window close];
 }
 - (void)requestQuality:(const char *)quality fps:(int)fps {
     // Keep the previous confirmed selection until the host reports the new one.
@@ -718,37 +722,44 @@
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)takeScreenshot:(id)sender {
-    if (!self.videoView || !self.videoView.latestPixelBuffer) {
+    CVPixelBufferRef frame = self.videoView.latestPixelBuffer;
+    if (!frame) {
         xdeskViewerNotifyStatus((char *)XDString("暂无可截取的视频画面", "No frame to capture"));
         return;
     }
-    CVPixelBufferRef pb = CVPixelBufferRetain(self.videoView.latestPixelBuffer);
+    CVPixelBufferRetain(frame);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
-            CVPixelBufferRelease(pb);
-            NSCIImageRep *ciRep = [NSCIImageRep imageRepWithCIImage:ci];
-            NSSize sz = ciRep.size;
-            if (sz.width <= 0 || sz.height <= 0) {
+            CIImage *image = [CIImage imageWithCVPixelBuffer:frame];
+            CGRect bounds = image.extent;
+            if (CGRectIsEmpty(bounds) || CGRectIsInfinite(bounds)) {
+                CVPixelBufferRelease(frame);
                 xdeskViewerNotifyStatus((char *)XDString("截图失败", "Screenshot failed"));
                 return;
             }
-            NSBitmapImageRep *bmp = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
-                                                                            pixelsWide:(NSInteger)sz.width
-                                                                            pixelsHigh:(NSInteger)sz.height
-                                                                         bitsPerSample:8
-                                                                       samplesPerPixel:4
-                                                                              hasAlpha:YES
-                                                                              isPlanar:NO
-                                                                        colorSpaceName:NSCalibratedRGBColorSpace
-                                                                           bytesPerRow:0
-                                                                          bitsPerPixel:0];
-            [NSGraphicsContext saveGraphicsState];
-            [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:bmp]];
-            [ciRep drawInRect:NSMakeRect(0, 0, sz.width, sz.height)];
-            [NSGraphicsContext restoreGraphicsState];
-            NSData *pngData = [bmp representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-            if (!pngData.length) {
+
+            static CIContext *context;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ context = [CIContext contextWithOptions:nil]; });
+            CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGImageRef rendered = space ? [context createCGImage:image fromRect:bounds format:kCIFormatRGBA8 colorSpace:space] : NULL;
+            if (space) CGColorSpaceRelease(space);
+            CVPixelBufferRelease(frame);
+            if (!rendered) {
+                xdeskViewerNotifyStatus((char *)XDString("截图失败", "Screenshot failed"));
+                return;
+            }
+
+            NSMutableData *pngData = [NSMutableData data];
+            CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)pngData, CFSTR("public.png"), 1, NULL);
+            BOOL encoded = NO;
+            if (destination) {
+                CGImageDestinationAddImage(destination, rendered, NULL);
+                encoded = CGImageDestinationFinalize(destination);
+                CFRelease(destination);
+            }
+            CGImageRelease(rendered);
+            if (!encoded || !pngData.length) {
                 xdeskViewerNotifyStatus((char *)XDString("截图编码失败", "Screenshot encoding failed"));
                 return;
             }
@@ -1013,6 +1024,9 @@ void xdesk_viewer_set_metrics_text(const char *text) {
             // attachments, independent of what the user requested.
             BOOL hdr10 = gController.videoView.hdrLayer && gController.videoView.hdrImageFormat;
             [gController.metricsOverlay updateWithJSON:str videoWidth:vw videoHeight:vh hdr10:hdr10];
+            if (NSHeight(gController.metricsPanel.frame) != gController.metricsOverlay.preferredHeight) {
+                [gController layoutMetricsPanel];
+            }
         });
     }
 }
@@ -1037,6 +1051,7 @@ void xdesk_viewer_stream_state(const char *quality, int fps, int bitrate, const 
 }
 
 void xdesk_viewer_display(const char *json) {
+    if (!json) return;
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
         id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -1123,12 +1138,14 @@ void xdesk_viewer_set_transport_mode(const char *mode) {
     if (![val isEqualToString:@"turn"] && ![val isEqualToString:@"ws-relay"]) {
         val = @"auto";
     }
-    gInitialTransportMode = val;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    void (^apply)(void) = ^{
+        gInitialTransportMode = val;
         if (!gController) return;
         gController.currentTransportMode = val;
         [gController refreshTransportMenuStates];
-    });
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
 }
 
 static void setViewerAppearance(int theme) {
@@ -1495,11 +1512,13 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         gController.statusLabel = stLabel;
         [gController layoutStatusBanner];
 
-        XDeskPassthroughBox *metricsPanel = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - 252, 326, 238)];
+        CGFloat metricsHeight = xdeskMetricsPanelHeight(NO);
+        XDeskPassthroughBox *metricsPanel = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - metricsHeight - 14, 326, metricsHeight)];
         metricsPanel.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
         metricsPanel.layer.cornerRadius = 10.0;
         metricsPanel.hidden = YES;
         XDeskMetricsCardView *metricsBox = [[XDeskMetricsCardView alloc] initWithFrame:metricsPanel.bounds];
+        metricsBox.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         metricsBox.wantsLayer = YES;
         [metricsPanel addSubview:metricsBox];
         [videoView addSubview:metricsPanel];
@@ -1512,6 +1531,12 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         [NSApp activateIgnoringOtherApps:YES];
         [NSApp run];
     }
+}
+
+void xdesk_viewer_close(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [gController.window close];
+    });
 }
 
 void xdesk_viewer_enqueue_frame(uint64_t owner, int independent, const uint8_t *data, int len, int format, const uint8_t *config, int configLen, int width, int height) {

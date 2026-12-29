@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import json
+from contextlib import redirect_stderr
+from io import StringIO
 import runpy
 import unittest
 from pathlib import Path
@@ -57,10 +59,14 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn("快速部署服务端", entry["notes"])
 
     def test_selects_complete_public_releases_in_precedence_order(self):
-        releases = build_manifests([
-            [release("v0.6.2-dev.2"), release("v0.6.3", draft=True), release("v0.6.4", bad_digest=True)],
-            [release("v0.6.2-dev.10"), release("v0.6.1")],
-        ], REPO)
+        warnings = StringIO()
+        with redirect_stderr(warnings):
+            releases = build_manifests([
+                [release("v0.6.2-dev.2"), release("v0.6.3", draft=True), release("v0.6.4", bad_digest=True)],
+                [release("v0.6.2-dev.10"), release("v0.6.1")],
+            ], REPO)
+        self.assertIn("Skipping published release v0.6.4", warnings.getvalue())
+        self.assertIn("SHA-256", warnings.getvalue())
         self.assertEqual([r["tag_name"] for r in releases["stable"]], ["v0.6.1"])
         self.assertEqual([r["tag_name"] for r in releases["preview"]], ["v0.6.2-dev.10", "v0.6.2-dev.2", "v0.6.1"])
         self.assertEqual(releases["preview"][0]["android_version_code"], 17)
@@ -78,6 +84,15 @@ class ManifestTests(unittest.TestCase):
             markers = [asset["name"] for asset in assets if asset["name"].startswith("XDesk-android-build-")]
             self.assertEqual(markers, [current["name"]])
             self.assertEqual(len(assets), len(item["assets"]) - 2)
+
+    def test_unexpected_asset_url_is_reported(self):
+        item = release("v0.6.2")
+        item["assets"][0]["browser_download_url"] = "https://invalid.example/asset"
+        warnings = StringIO()
+        with redirect_stderr(warnings):
+            manifest = build_manifests([[item, release("v0.6.1")]], REPO)
+        self.assertEqual([r["tag_name"] for r in manifest["stable"]], ["v0.6.1"])
+        self.assertIn("v0.6.2: unexpected release or asset URL", warnings.getvalue())
 
     def test_refuses_to_replace_stable_catalog_with_empty_data(self):
         with self.assertRaisesRegex(ValueError, "No complete stable release"):

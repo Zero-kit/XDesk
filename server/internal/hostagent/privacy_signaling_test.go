@@ -81,6 +81,18 @@ func TestDevicePrivacySignaling(t *testing.T) {
 	read(peer, true)
 	a.setPrivacyActive(false)
 	read(peer, false)
+
+	// Force a local write failure before the read-loop cleanup runs.
+	a.wsMu.Lock()
+	_ = a.ws.Close()
+	a.privacyActive.Store(true)
+	a.sendDevicePrivacyLocked(false)
+	conn, cached := a.ws, a.wsPrivacy
+	a.wsMu.Unlock()
+	if conn != nil || cached {
+		t.Fatalf("failed write retained a connection or changed the cached value: %p, %t", conn, cached)
+	}
+	read(connect(), true)
 }
 
 func TestPrivacyPreviewBoundToSignalingRequest(t *testing.T) {
@@ -112,5 +124,20 @@ func TestPrivacyPreviewBoundToSignalingRequest(t *testing.T) {
 	})
 	if len(requests) != 0 {
 		t.Fatal("preview uploaded after cancellation")
+	}
+}
+
+func TestDevicePowerQuiescesSessionsAndRestoresOutput(t *testing.T) {
+	a := NewAgent(Config{})
+	ctx := t.Context()
+	slot := a.reservePeer(ctx, signalingEnvelope{From: "controller", SessionID: "active"})
+	a.privacyActive.Store(true)
+	restored := false
+	a.mute = localMute{active: true, restore: func() error { restored = true; return nil }}
+	if !a.prepareDevicePower() || !restored || a.privacyActive.Load() || slot.ctx.Err() == nil {
+		t.Fatal("power preparation did not cancel the session and restore the output")
+	}
+	if a.prepareDevicePower() || a.reservePeer(ctx, signalingEnvelope{From: "controller", SessionID: "new"}) != nil {
+		t.Fatal("power preparation admitted a second command or session")
 	}
 }

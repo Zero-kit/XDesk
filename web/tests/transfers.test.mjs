@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Transfers } from "../src/lib/transfers.ts";
+import { FILE_READ_BYTES, Transfers } from "../src/lib/transfers.ts";
 import { encodeFileChunk, decodeFileChunk, FILE_UPLOAD, FILE_DOWNLOAD } from "../src/lib/fileProtocol.ts";
 
 const digest = text => createHash("sha256").update(text).digest("hex");
@@ -32,7 +32,7 @@ function setup(t) {
     packets.push(typeof text === "string" ? JSON.parse(text) : decodeFileChunk(text));
     return true;
   };
-  t.after(() => queue.reset());
+  t.after(() => queue.dispose());
   return { queue, packets };
 }
 test("batch waits for acknowledgement, retries with a new ID and ignores stale messages", async (t) => {
@@ -188,6 +188,60 @@ test("retry resumes a partial download and verifies the assembled data", async t
   queue.receive(download(id, 0, "y"));
   await sleep(15);
   assert.equal(result, prefix+"y");
+});
+
+test("upload preparation may exceed the network timeout while reads make progress", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { queue, packets } = setup(t);
+  const reads = [];
+  queue.add([{ file: {
+    name: "slow.bin", size: 2 * FILE_READ_BYTES,
+    slice(start, end) {
+      return { arrayBuffer: () => new Promise(resolve => reads.push(() => resolve(new ArrayBuffer(end - start)))) };
+    },
+  } }]);
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(60_000);
+    reads[i]();
+    await Promise.resolve();
+  }
+  assert.deepEqual(packets.map(p => p.type), ["file.probe"]);
+  assert.equal(queue.tasks[0].state, "transferring");
+});
+
+test("an expired partial download starts from zero on retry", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { queue, packets } = setup(t);
+  const prefix = "x".repeat(32768);
+  queue.add([{ path: "/file", name: "file" }]);
+  const [task] = queue.tasks;
+  queue.receive({ type: "fs.file.start", id: task.id, chunks: 2, size: 32769, sha256: digest(prefix + "y") });
+  queue.receive(download(task.id, 0, prefix));
+  queue.reset();
+  t.mock.timers.tick(5 * 60_000);
+  queue.retry(task);
+  assert.equal(packets.at(-1).offset, 0);
+});
+
+test("a browser download keeps its Blob URL alive during the save handoff", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { queue } = setup(t);
+  const revoked = [];
+  const link = { click: t.mock.fn() };
+  globalThis.document = { createElement: () => link };
+  t.after(() => { delete globalThis.document; });
+  t.mock.method(URL, "createObjectURL", () => "blob:download");
+  t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
+  queue.add([{ path: "/file", name: "file" }]);
+  const [task] = queue.tasks;
+  queue.receive({ type: "fs.file.start", id: task.id, chunks: 1, size: 1, sha256: digest("x") });
+  queue.receive(download(task.id, 0, "x"));
+  assert.equal(link.click.mock.callCount(), 1);
+  assert.equal(task.state, "completed");
+  t.mock.timers.tick(59_999);
+  assert.deepEqual(revoked, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(revoked, ["blob:download"]);
 });
 
 test("uploads a 6 MiB file in 32 KiB chunks", { timeout: 5000 }, async t => {

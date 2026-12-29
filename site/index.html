@@ -1098,7 +1098,7 @@ XDESK_TURN_DENY_PRIVATE=true \\
             <li><strong>控制设备：</strong>用浏览器打开同一地址，或在 XDesk 客户端填写该地址。登录同一个账号，在「我的设备」找到被控电脑并点击「连接」。</li>
           </ol>
           <p>XDesk 服务端采用单二进制架构，内置 Web 前端、信令中心、SQLite 数据库与 TURN/STUN 中继服务。推荐使用 Docker Compose 启动：</p>
-          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">复制</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">复制</button></div><pre>${escapeHtml(DEPLOY_SNIPPETS.compose.code)}</pre></div>
           <h3>常用环境变量</h3>
           <div class="table-wrap"><table><thead><tr><th>变量</th><th>默认值</th><th>说明</th></tr></thead><tbody>
             <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>默认在同一 TCP 端口提供 HTTP、HTTPS、WS 和 WSS。</td></tr>
@@ -1217,7 +1217,7 @@ WantedBy=multi-user.target</pre></div>
             <li><strong>Device you control from:</strong> Open the same address in a browser or enter it in the XDesk client. Sign in with the same account, find the host in My devices and select Connect.</li>
           </ol>
           <p>XDesk Server ships as a single Go binary bundling the Web UI, signaling hub, SQLite store, and built-in TURN/STUN relay. Launch with Docker Compose:</p>
-          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">Copy</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">Copy</button></div><pre>${escapeHtml(DEPLOY_SNIPPETS.compose.code)}</pre></div>
           <h3>Environment Variables</h3>
           <div class="table-wrap"><table><thead><tr><th>Variable</th><th>Default</th><th>Description</th></tr></thead><tbody>
             <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>HTTP, HTTPS, WS and WSS share this TCP port by default.</td></tr>
@@ -1588,14 +1588,20 @@ WantedBy=multi-user.target</pre></div>
 
     async function copyText(text) {
       let copied = false;
-      try {
-        if (navigator.clipboard?.writeText) {
+      if (navigator.clipboard?.writeText) {
+        try {
           await navigator.clipboard.writeText(text);
           copied = true;
-        } else {
+        } catch {
+          // Some WebViews expose Clipboard but deny writes.
+        }
+      }
+      if (!copied) {
+        try {
           const area = document.createElement("textarea");
           area.value = text;
-          area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+          area.readOnly = true;
+          area.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
           const focused = document.activeElement;
           document.body.appendChild(area);
           try {
@@ -1605,9 +1611,9 @@ WantedBy=multi-user.target</pre></div>
             area.remove();
             focused?.focus({ preventScroll: true });
           }
+        } catch {
+          // The browser may reject both copy methods.
         }
-      } catch {
-        // A browser permission denial should never produce a success toast.
       }
       showToast(I18N[state.lang][copied ? "copied" : "copyFailed"]);
     }
@@ -1621,10 +1627,12 @@ WantedBy=multi-user.target</pre></div>
     }
 
     async function loadManifest(channel) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
       try {
         const response = await fetch(`./manifest-${channel}.json`, {
           cache: "no-store",
-          signal: AbortSignal.timeout(8000),
+          signal: controller.signal,
         });
         if (!response.ok) return [];
         const catalog = await response.json();
@@ -1646,6 +1654,8 @@ WantedBy=multi-user.target</pre></div>
         })).filter(release => release.assets.length > 0);
       } catch {
         return [];
+      } finally {
+        clearTimeout(timeout);
       }
     }
 

@@ -220,6 +220,25 @@ func TestMouseWheelOrdersPendingPositionAndModifiers(t *testing.T) {
 	}
 }
 
+func TestMouseMotionFlushesPendingInputReset(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	conn := stallRelay(t, s)
+	s.markInputRelease(releaseFocus)
+	s.SendMouseRel(20, 40)
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	s.flushMouseMotion(timer)
+	close(conn.resume)
+	s.relayWS.stop()
+	awaitRelaySignal(t, s.relayWS.done)
+	if len(conn.packets) != 2 || conn.packets[0][0] != stream.RelayControl ||
+		string(conn.packets[0][1:]) != `{"type":"input.reset"}` ||
+		conn.packets[1][0] != stream.RelayInput ||
+		[5]byte(conn.packets[1][1:]) != stream.EncodeMouseRel(20, 40) {
+		t.Fatalf("expected reset followed by mouse motion, got %x", conn.packets)
+	}
+}
+
 func TestMouseAbsoluteButtonSupersedesPendingMotion(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{})
 	for _, down := range []bool{true, false} {

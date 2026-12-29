@@ -145,6 +145,76 @@ func TestCursorOverlayObserverFailure(t *testing.T) {
 	}
 }
 
+func TestCursorOverlayDefersConfirmationUntilPositionSendFinishes(t *testing.T) {
+	ps := &peerSession{rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 4), applied: captureState{Pipeline: "Wayland", CursorOverlay: true}}
+	ps.portal.Store(&portalInput{cursor: func() cursorObservation { return cursorObservation{} }})
+	a := new(Agent)
+	ps.cursorPositionSend.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ps.capLock.Lock()
+		ps.applied.CursorOverlay = false
+		ps.capLock.Unlock()
+		a.publishCaptureState(ps, nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		ps.cursorPositionSend.Unlock()
+		<-done
+		t.Fatal("capture state blocked on position IO")
+	}
+	ps.cursorPositionSend.Unlock()
+	if !ps.cursorAckPending.Load() || len(ps.relayCtrlCh) != 0 {
+		t.Fatal("overlay cancellation overtook an in-flight position")
+	}
+	a.publishCaptureState(ps, nil)
+	if ps.cursorAckPending.Load() || len(ps.relayCtrlCh) != 1 {
+		t.Fatal("latest capture state wasn't retried after sending the position")
+	}
+	var ack captureState
+	if raw := <-ps.relayCtrlCh; json.Unmarshal(raw[1:], &ack) != nil || ack.Type != "stream.state" || ack.CursorOverlay {
+		t.Fatalf("unexpected cancellation confirmation: %s", raw)
+	}
+}
+
+func TestCursorOverlayDoesNotHoldCaptureLockDuringPositionSend(t *testing.T) {
+	portal := &portalInput{}
+	ps := &peerSession{rootCtx: t.Context(), applied: captureState{CursorOverlay: true}}
+	ps.portal.Store(portal)
+	position := overlayPositionSync{source: portal}
+	sample := cursorObservation{
+		bounds:       image.Rect(0, 0, 10, 10),
+		CursorSample: CursorSample{CursorShowing: true, X: 4, Y: 4},
+	}
+	// Stall a first position at the WebRTC control-channel lookup.
+	ps.ctrlLock.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		position.send(t.Context(), ps, sample, false, time.Now())
+	}()
+	defer func() { ps.ctrlLock.Unlock(); <-done }()
+	deadline := time.Now().Add(time.Second)
+	for ps.cursorPositionSend.TryLock() {
+		ps.cursorPositionSend.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("position send didn't reach the control path")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The send guard is claimed before capLock is unlocked. Allow that
+	// handoff to finish and keep the control lookup stalled throughout.
+	for !ps.capLock.TryLock() {
+		if time.Now().After(deadline) {
+			t.Fatal("a stalled position send retained capLock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ps.capLock.Unlock()
+}
+
 func TestWaylandCursorHiddenMotion(t *testing.T) {
 	var f waylandCursorFilter
 	var d SmartMouseDetector

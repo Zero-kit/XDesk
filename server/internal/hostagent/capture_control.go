@@ -156,9 +156,11 @@ func waitForFFmpegUpdate(ctx context.Context, active *cliProcess, restartRequest
 	ctrl := controls(ctx)
 	rates, requests := ctrl.bitrate, ctrl.refresh
 	var retune cliRetune
+	latestRate := current
 	var rateTimer *time.Timer
 	var rateTimeout <-chan time.Time
 	scheduleRate := func(target int) {
+		latestRate = target
 		limit := 0
 		if ctrl.ceiling != nil {
 			limit = ctrl.ceiling()
@@ -219,7 +221,7 @@ func waitForFFmpegUpdate(ctx context.Context, active *cliProcess, restartRequest
 			scheduleRate(target)
 		case <-rateTimeout:
 			rateTimeout = nil
-			target := ctrl.openBitrate(current)
+			target := ctrl.openBitrate(latestRate)
 			growing := retune.growing
 			retune = cliRetune{}
 			if target == current || target <= 0 {

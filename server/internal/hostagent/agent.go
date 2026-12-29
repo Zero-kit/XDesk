@@ -56,6 +56,7 @@ type Agent struct {
 	gpu           gpuPool
 	codecs        atomic.Uint32
 	inputs        heldInputs
+	typedText     textInjectionQueue
 	gamepads      padRouter
 	cfg           Config
 	token         string
@@ -67,6 +68,7 @@ type Agent struct {
 	peersMu       sync.Mutex
 	peers         map[string]*peerSlot
 	hadPeer       bool
+	powerPending  bool // protected by peersMu
 	lockTimer     *time.Timer
 	outputMu      sync.Mutex
 	mute          localMute
@@ -136,10 +138,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer stopDisplays()
 	if strings.TrimSpace(a.cfg.Token) != "" {
 		a.token = strings.TrimSpace(a.cfg.Token)
-	} else if err := a.login(ctx); err != nil {
+	} else if err := retryHostStartup(ctx, "login", a.login); err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
-	if err := a.registerDevice(ctx); err != nil {
+	if err := retryHostStartup(ctx, "register device", a.registerDevice); err != nil {
 		return fmt.Errorf("register device: %w", err)
 	}
 	a.ice.startBackgroundRefresh(ctx, a.cfg.ServerURL, a.token)
@@ -184,7 +186,7 @@ func (a *Agent) login(ctx context.Context) error {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode != http.StatusOK || out.Token == "" {
-		return fmt.Errorf("http %d: %s", resp.StatusCode, out.Error)
+		return &startupHTTPError{status: resp.StatusCode, detail: out.Error}
 	}
 	a.token = out.Token
 	return nil
@@ -265,7 +267,7 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("register device http %d", resp.StatusCode)
+		return &startupHTTPError{status: resp.StatusCode}
 	}
 	return nil
 }

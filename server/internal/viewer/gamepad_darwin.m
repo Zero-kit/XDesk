@@ -161,21 +161,22 @@ static XDeskHapticMotor *xdesk_create_motor(GCController *ctrl, GCHapticsLocalit
     XDeskHapticMotor *m = [[XDeskHapticMotor alloc] init];
     m.engine = eng;
     __weak XDeskHapticMotor *weakM = m;
+    void (^resetMotor)(void) = ^{
+        // Return to CoreHaptics before taking the lock. Synchronous engine
+        // calls from the rumble path may still be holding it.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @synchronized ([GCController class]) {
+                XDeskHapticMotor *motor = weakM;
+                motor.started = NO;
+                motor.player = nil;
+            }
+        });
+    };
     eng.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
         (void)reason;
-        XDeskHapticMotor *strongM = weakM;
-        if (strongM) {
-            strongM.started = NO;
-            strongM.player = nil;
-        }
+        resetMotor();
     };
-    eng.resetHandler = ^{
-        XDeskHapticMotor *strongM = weakM;
-        if (strongM) {
-            strongM.started = NO;
-            strongM.player = nil;
-        }
-    };
+    eng.resetHandler = resetMotor;
     return m;
 }
 

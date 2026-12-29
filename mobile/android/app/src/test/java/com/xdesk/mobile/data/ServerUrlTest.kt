@@ -1,5 +1,6 @@
 package com.xdesk.mobile.data
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerUrlTest {
+    @Test fun cleartextRequiresTheSavedOriginAndBasePath() {
+        val saved = "http://desk.example:8080/base"
+        assertTrue(cleartextMatchesServer(saved, "$saved/api/health".toHttpUrl()))
+        assertTrue(cleartextMatchesServer(saved, "$saved/ws".toHttpUrl()))
+        for (url in listOf(
+            "http://desk.example:8080/basement/api",
+            "http://desk.example:8081/base/api",
+            "http://desk.example.other:8080/base/api",
+            "https://desk.example:8080/base/api",
+        )) {
+            assertFalse(url, cleartextMatchesServer(saved, url.toHttpUrl()))
+        }
+        assertFalse(cleartextMatchesServer("", "$saved/api/health".toHttpUrl()))
+    }
+
     @Test fun defaultsToHttpsAndKeepsExplicitSelfHostedHttp() {
         assertEquals("https://desk.home:8080/base", normalizeServerUrl(" desk.home:8080/base/ "))
         assertEquals("https://desk.home", normalizeServerUrl("HTTPS://Desk.Home/"))

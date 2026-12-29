@@ -214,6 +214,7 @@ func (s *Session) flushMouseMotion(timer *time.Timer) {
 	// The raw-input callback only uses mouse.mu and remains nonblocking.
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
+	s.flushInputReleaseLocked()
 	pkt, wait := s.mouse.take(time.Now())
 	if wait > 0 {
 		timer.Reset(wait)

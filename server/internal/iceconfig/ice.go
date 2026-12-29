@@ -25,7 +25,7 @@ func STUNAddresses(servers []webrtc.ICEServer) []string {
 			if !ok || !strings.EqualFold(scheme, "stun") {
 				continue
 			}
-			address, _, _ := strings.Cut(rest, "?")
+			address, _, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "?")
 			if address != "" {
 				targets = append(targets, address)
 			}
@@ -48,6 +48,7 @@ func Fetch(ctx context.Context, serverURL, token string) ([]webrtc.ICEServer, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		return nil, errors.New("ICE server request failed: " + resp.Status)
 	}
 	return decode(resp.Body)
@@ -61,7 +62,15 @@ func decode(body io.Reader) ([]webrtc.ICEServer, error) {
 			Credential string `json:"credential"`
 		} `json:"ice_servers"`
 	}
-	if err := json.NewDecoder(body).Decode(&out); err != nil {
+	const maxResponse = 256 << 10
+	payload, err := io.ReadAll(io.LimitReader(body, maxResponse+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) > maxResponse {
+		return nil, errors.New("ICE server response exceeds 256 KiB")
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
 		return nil, err
 	}
 	if out.ICEServers == nil {

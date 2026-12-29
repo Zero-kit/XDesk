@@ -40,6 +40,8 @@ type Policy struct {
 
 var loopback = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}
 var private = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16")}
+var ec2IPv6Metadata = netip.MustParseAddr("fd00:ec2::254")
+var ecsMetadata = netip.MustParseAddr("100.100.100.200")
 
 func Compile(settings Settings) (Policy, error) {
 	policy := Policy{enabled: settings.Enabled}
@@ -115,7 +117,9 @@ func (p Policy) allowsPort(port uint16) bool {
 
 func (p Policy) allows(target netip.AddrPort) bool {
 	addr := target.Addr().Unmap()
-	if !p.enabled || !p.allowsPort(target.Port()) || addr.Zone() != "" || addr.IsUnspecified() || addr.IsMulticast() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+	if !p.enabled || !p.allowsPort(target.Port()) || addr.Zone() != "" || addr.IsUnspecified() ||
+		addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr == ec2IPv6Metadata ||
+		addr == ecsMetadata || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return false
 	}
 	for _, allowed := range p.networks {

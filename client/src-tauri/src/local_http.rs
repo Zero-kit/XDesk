@@ -21,36 +21,63 @@ impl LocalRequest {
                 return None;
             }
             buf.extend_from_slice(&chunk[..n]);
-            let Some((used, head)) = try_parse_request::<128>(&buf).ok()? else {
-                continue;
-            };
-            // Local clients send origin-form targets and fixed-length bodies.
-            // Reject ambiguous framing before forwarding anything upstream.
-            let headers = head.headers();
-            if head.uri().authority().is_some()
-                || !head.uri().path().starts_with('/')
-                || headers.contains_key(header::TRANSFER_ENCODING)
-                || headers.get_all(header::CONTENT_LENGTH).iter().count() > 1
-            {
-                return None;
+            if let Some(request) = Self::parse(&mut buf).ok()? {
+                return Some(request);
             }
-            let content_len = match headers.get(header::CONTENT_LENGTH) {
-                Some(value) => {
-                    let digits = value.to_str().ok()?;
-                    if !digits.bytes().all(|b| b.is_ascii_digit()) {
-                        return None;
-                    }
-                    digits.parse().ok()?
-                }
-                None => 0,
-            };
-            return Some(Self {
-                head,
-                content_len,
-                prefix: buf.split_off(used),
-            });
         }
         None
+    }
+
+    pub async fn read_async(
+        reader: &mut (impl tokio::io::AsyncRead + Unpin),
+        max_head: usize,
+    ) -> Option<Self> {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::with_capacity(2048);
+        let mut chunk = [0; 4096];
+        while buf.len() < max_head {
+            let capacity = chunk.len().min(max_head - buf.len());
+            let n = reader.read(&mut chunk[..capacity]).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(request) = Self::parse(&mut buf).ok()? {
+                return Some(request);
+            }
+        }
+        None
+    }
+
+    fn parse(buf: &mut Vec<u8>) -> Result<Option<Self>, ()> {
+        let Some((used, head)) = try_parse_request::<128>(buf).map_err(|_| ())? else {
+            return Ok(None);
+        };
+        // Local clients send origin-form targets and fixed-length bodies.
+        // Reject ambiguous framing before forwarding anything upstream.
+        let headers = head.headers();
+        if head.uri().authority().is_some()
+            || !head.uri().path().starts_with('/')
+            || headers.contains_key(header::TRANSFER_ENCODING)
+            || headers.get_all(header::CONTENT_LENGTH).iter().count() > 1
+        {
+            return Err(());
+        }
+        let content_len = match headers.get(header::CONTENT_LENGTH) {
+            Some(value) => {
+                let digits = value.to_str().map_err(|_| ())?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(());
+                }
+                digits.parse().map_err(|_| ())?
+            }
+            None => 0,
+        };
+        Ok(Some(Self {
+            head,
+            content_len,
+            prefix: buf.split_off(used),
+        }))
     }
 }
 

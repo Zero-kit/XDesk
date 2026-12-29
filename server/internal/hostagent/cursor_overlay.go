@@ -34,6 +34,7 @@ func (ps *peerSession) updateCursorMode(remote, overlay bool) bool {
 	ps.remoteCursor, ps.cursorOverlay = remote, overlay
 	ps.cursorOverlayRev++
 	ps.confirmCursor(&ps.applied, remote)
+	ps.cursorAckPending.Store(true)
 	return false
 }
 
@@ -52,12 +53,13 @@ func (a *Agent) cursorObserverLost(ps *peerSession, p *portalInput) {
 		return
 	}
 	ps.capLock.Lock()
-	defer ps.capLock.Unlock()
 	if ps.portal.Load() != p || !ps.applied.CursorOverlay {
+		ps.capLock.Unlock()
 		return
 	}
 	ps.confirmCursor(&ps.applied, ps.remoteCursor)
-	a.sendCaptureState(ps, ps.applied)
+	ps.capLock.Unlock()
+	a.publishCaptureState(ps, nil)
 }
 
 type overlayPositionSync struct {
@@ -100,13 +102,16 @@ func (c *overlayPositionSync) send(ctx context.Context, ps *peerSession, sample 
 		X       float64 `json:"x"`
 		Y       float64 `json:"y"`
 	}{"cursor.position", visible, x, y})
-	// A menu action can turn off the layer while we were sampling. Keep
-	// any final position ahead of the corresponding cancellation receipt.
+	// Claim the send while the snapshot is current. Capture-state receipts
+	// defer to this send, so a late position cannot overtake a cancellation.
 	ps.capLock.Lock()
-	defer ps.capLock.Unlock()
-	if ps.portal.Load() != c.source || ps.cursorOverlayRev != c.revision || !ps.applied.CursorOverlay || ps.cursorAckPending.Load() {
+	ready := ps.portal.Load() == c.source && ps.cursorOverlayRev == c.revision &&
+		ps.applied.CursorOverlay && !ps.cursorAckPending.Load() && ps.cursorPositionSend.TryLock()
+	ps.capLock.Unlock()
+	if !ready {
 		return
 	}
+	defer ps.cursorPositionSend.Unlock()
 	if ps.sendControl(ctx, pkt, false, false) {
 		c.initialized, c.visible, c.point, c.bounds, c.last = true, visible, point, bounds, now
 	}

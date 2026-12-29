@@ -22,7 +22,7 @@ export interface AccountSnapshot {
 type TemplateWrite = (method: "POST" | "PATCH" | "DELETE", fields: PreferenceFields, id?: string) =>
   Promise<{ id: string; sync_rev: number }>;
 type SyncAPI = {
-  fetch: () => Promise<AccountSnapshot>;
+  fetch: (signal?: AbortSignal) => Promise<AccountSnapshot>;
   patch: (fields: PreferenceFields, device?: string) => Promise<{ sync_rev: number }>;
   forward?: TemplateWrite;
 };
@@ -38,6 +38,10 @@ type Session = {
   timer?: number;
   writes: Promise<void>;
   error: string;
+  fetchError: string;
+  retryDelay: number;
+  retryAt: number;
+  controller: AbortController;
 };
 let active: Session | undefined;
 const empty = (): AccountSnapshot => ({ sync_rev: -1, preferences: {}, device_preferences: [] });
@@ -60,9 +64,14 @@ function readCache(key: string): AccountSnapshot | undefined {
 export function openAccountSync(server: string, userId: string, api: SyncAPI) {
   const key = "xdesk.account-sync." + accountScope(server, userId);
   const cached = readCache(key);
+  if (active) {
+    window.clearTimeout(active.timer);
+    active.controller.abort();
+  }
   const current: Session = {
     key, api, confirmed: cached ?? empty(), pending: [], known: cached?.sync_rev ?? -1,
     loaded: Boolean(cached), fetching: false, writes: Promise.resolve(), error: "",
+    fetchError: "", retryDelay: 0, retryAt: 0, controller: new AbortController(),
   };
   active = current;
   const onStorage = (event: StorageEvent) => {
@@ -76,6 +85,7 @@ export function openAccountSync(server: string, userId: string, api: SyncAPI) {
   return () => {
     window.removeEventListener("storage", onStorage);
     window.clearTimeout(current.timer);
+    current.controller.abort();
     if (active === current) {
       active = undefined;
       publish();
@@ -95,31 +105,44 @@ function applySnapshot(current: Session, next: AccountSnapshot) {
 }
 
 function schedule(current: Session) {
+  if (active !== current) return;
   window.clearTimeout(current.timer);
-  current.timer = window.setTimeout(() => void refresh(current), 80);
+  current.timer = window.setTimeout(() => void refresh(current), Math.max(80, current.retryAt - Date.now()));
 }
 
 async function refresh(current: Session) {
   if (active !== current || current.fetching) return;
   const wanted = current.known;
   current.fetching = true;
+  let failed = false;
   try {
-    const next = await current.api.fetch();
-    if (active !== current || next.sync_rev < current.confirmed.sync_rev) return;
+    const next = await current.api.fetch(current.controller.signal);
+    if (active !== current) return;
+    const hadFetchError = Boolean(current.fetchError);
+    current.fetchError = "";
+    current.retryDelay = 0;
+    current.retryAt = 0;
+    if (next.sync_rev < current.confirmed.sync_rev) {
+      if (hadFetchError) publish();
+      return;
+    }
     applySnapshot(current, next);
     try {
       if ((readCache(current.key)?.sync_rev ?? -1) <= next.sync_rev) {
         localStorage.setItem(current.key, JSON.stringify(next));
       }
     } catch { /* Keep the in-memory snapshot. */ }
-  } catch {
-    if (active === current && !current.loaded) {
-      current.loaded = true;
-      publish();
-    }
+  } catch (error) {
+    if (active !== current) return;
+    failed = true;
+    current.fetchError = error instanceof Error ? error.message : String(error);
+    current.retryDelay = Math.min(30_000, current.retryDelay ? current.retryDelay * 2 : 1000);
+    current.retryAt = Date.now() + current.retryDelay;
+    current.loaded = true;
+    publish();
   } finally {
     current.fetching = false;
-    if (active === current && current.known > wanted && current.known > current.confirmed.sync_rev) schedule(current);
+    if (active === current && (failed || (current.known > wanted && current.known > current.confirmed.sync_rev))) schedule(current);
   }
 }
 
@@ -135,7 +158,7 @@ export function refreshAccountSync(revision?: number) {
 export async function fetchCurrentAccountSnapshot() {
   const current = active;
   if (!current) throw new Error("forward_snapshot_unavailable");
-  const next = await current.api.fetch();
+  const next = await current.api.fetch(current.controller.signal);
   if (active !== current) throw new Error("forward_snapshot_unavailable");
   if (next.sync_rev >= current.confirmed.sync_rev) applySnapshot(current, next);
   return current.confirmed;
@@ -143,7 +166,7 @@ export async function fetchCurrentAccountSnapshot() {
 
 export const accountSyncActive = () => active !== undefined;
 export const accountSyncLoaded = () => active?.loaded ?? false;
-export const accountSyncError = () => active?.error ?? "";
+export const accountSyncError = () => active?.error || active?.fetchError || "";
 export const accountSyncRevision = () => active?.confirmed.sync_rev ?? -1;
 export const accountSyncOwner = () => active?.key.slice("xdesk.account-sync.".length) ?? "";
 export const forwardTemplates = () => active?.confirmed.port_forward_rules;

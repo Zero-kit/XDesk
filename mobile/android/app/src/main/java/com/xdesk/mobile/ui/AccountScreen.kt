@@ -78,6 +78,7 @@ fun AccountScreen(
     onStartScreenShare: () -> Unit,
     onStopScreenShare: () -> Unit,
     onLogout: () -> Unit,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = XDeskColors
@@ -518,7 +519,7 @@ fun AccountScreen(
         // Logout button
         ZincButton(
             variant = ZincButtonVariant.Danger,
-            onClick = onLogout,
+            onClick = onSignOut,
             modifier = Modifier.fillMaxWidth().height(44.dp),
             shape = RoundedCornerShape(8.dp),
         ) {
@@ -563,7 +564,8 @@ fun AccountScreen(
                         }
                         .onFailure {
                             savingPwd = false
-                            pwdErr = it.message ?: msgText(R.string.change_failed)
+                            if (it is SecurityException) onLogout()
+                            else pwdErr = it.message ?: msgText(R.string.change_failed)
                         }
                 }
             },

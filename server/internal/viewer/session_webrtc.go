@@ -145,7 +145,7 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 		_ = pc.Close()
 		return context.Canceled
 	}
-	s.earlyICE = nil
+	s.earlyICE, s.remoteDescReady = nil, false
 	s.pc = pc
 	s.inputDC = inputDC
 	s.ctrlDC = ctrlDC
@@ -165,7 +165,7 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if !active() {
+		if !active() || pc.ConnectionState() != state {
 			return
 		}
 		switch state {
@@ -178,17 +178,14 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 				s.cb.OnStatus("")
 			}
 		case webrtc.PeerConnectionStateFailed:
+			s.clearP2PTimer()
 			if s.getMode() == "p2p" {
 				go s.startWSRelay(a)
 			} else {
 				s.reconnectAttempt(a, Localized("连接已中断，正在自动重连...", "Connection lost. Reconnecting…"))
 			}
 		case webrtc.PeerConnectionStateDisconnected:
-			time.AfterFunc(3*time.Second, func() {
-				if active() && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
-					s.startWSRelay(a)
-				}
-			})
+			s.scheduleP2PDisconnect(a, pc)
 			if s.getMode() == "p2p" && s.cb.OnStatus != nil {
 				a.watch.mu.Lock()
 				a.watch.presented = false
@@ -210,6 +207,30 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 	})
 
 	return nil
+}
+
+func (s *Session) scheduleP2PDisconnect(a *attempt, pc *webrtc.PeerConnection) {
+	s.p2pTimerMu.Lock()
+	defer s.p2pTimerMu.Unlock()
+	if !s.live(a) || s.getMode() != "p2p" || pc.ConnectionState() != webrtc.PeerConnectionStateDisconnected {
+		return
+	}
+	if s.p2pDisconnectTimer != nil {
+		s.p2pDisconnectTimer.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(3*time.Second, func() {
+		s.p2pTimerMu.Lock()
+		current := s.p2pDisconnectTimer == timer
+		if current {
+			s.p2pDisconnectTimer = nil
+		}
+		s.p2pTimerMu.Unlock()
+		if current && s.live(a) && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+			go s.startWSRelay(a)
+		}
+	})
+	s.p2pDisconnectTimer = timer
 }
 
 func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackRemote, active func() bool, a *attempt) {
@@ -413,6 +434,10 @@ func (s *Session) sendOffer(a *attempt) error {
 	}, s.sendSignaling)
 
 	s.p2pTimerMu.Lock()
+	if !s.live(a) || s.connected.Load() {
+		s.p2pTimerMu.Unlock()
+		return nil
+	}
 	if s.p2pTimer != nil {
 		s.p2pTimer.Stop()
 	}
@@ -447,6 +472,7 @@ func (s *Session) handleAnswer(payload json.RawMessage) {
 				_ = pc.AddICECandidate(c)
 			}
 			s.earlyICE = nil
+			s.remoteDescReady = true
 		}
 		s.pcMu.Unlock()
 	}
@@ -461,16 +487,15 @@ func (s *Session) handleICE(payload json.RawMessage) {
 		return
 	}
 	s.pcMu.Lock()
-	pc := s.pc
-	if pc != nil && pc.RemoteDescription() == nil {
+	defer s.pcMu.Unlock()
+	if s.pc == nil {
+		return
+	}
+	if !s.remoteDescReady {
 		if len(s.earlyICE) < 64 {
 			s.earlyICE = append(s.earlyICE, cand)
 		}
-		s.pcMu.Unlock()
 		return
 	}
-	s.pcMu.Unlock()
-	if pc != nil {
-		_ = pc.AddICECandidate(cand)
-	}
+	_ = s.pc.AddICECandidate(cand)
 }

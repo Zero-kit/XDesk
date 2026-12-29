@@ -1,9 +1,11 @@
 package viewer
 
 import (
-	"github.com/pion/opus"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/pion/opus"
 )
 
 func TestAudioReorderLossMute(t *testing.T) {
@@ -56,4 +58,61 @@ func TestAudioReorderLossMute(t *testing.T) {
 	a.set(true)
 	a.sequenced(100, b[:n])
 	expect(1920)
+}
+
+func TestAudioPlaybackConcealsPreviousPacketDuration(t *testing.T) {
+	enc, err := opus.NewEncoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	celt := make([]byte, 1275)
+	n, err := enc.Encode(make([]byte, 1920), celt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	celt = celt[:n]
+	packed := []byte{celt[0] | 3, 3}
+	for range 3 {
+		packed = append(packed, celt[1:]...)
+	}
+	for _, tc := range []struct {
+		ms         int
+		packedCELT bool
+	}{{10, false}, {40, false}, {60, false}, {60, true}} {
+		name := strconv.Itoa(tc.ms) + "ms"
+		if tc.packedCELT {
+			name += "/CELT"
+		}
+		t.Run(name, func(t *testing.T) {
+			var packet []byte
+			switch {
+			case tc.ms == 10:
+				// A CELT-only 10 ms silence frame.
+				packet = []byte{30 << 3, 0xff, 0xfe}
+			case tc.packedCELT:
+				packet = packed
+			default:
+				packet = make([]byte, 1275)
+				n, err := enc.EncodeSILK(make([]int16, tc.ms*16), opus.BandwidthWideband, packet)
+				if err != nil {
+					t.Fatal(err)
+				}
+				packet = packet[:n]
+			}
+			out := make(chan int, 4)
+			a := audioPlayback{enabled: true, play: func(pcm []int16) { out <- len(pcm) }}
+			a.sequenced(1, packet)
+			a.sequenced(3, packet)
+			for i := range 3 {
+				select {
+				case got := <-out:
+					if want := tc.ms * 48 * playbackChannels; got != want {
+						t.Fatalf("output %d: got %d samples, want %d", i, got, want)
+					}
+				case <-time.After(time.Second):
+					t.Fatalf("missing PCM output %d", i)
+				}
+			}
+		})
+	}
 }

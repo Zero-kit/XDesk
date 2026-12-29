@@ -26,7 +26,7 @@ type unixPTY struct {
 }
 
 func openUnixPTY() (*os.File, *os.File, error) {
-	masterFD, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+	masterFD, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open /dev/ptmx: %w", err)
 	}
@@ -72,7 +72,11 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = setUnixWinsize(int(master.Fd()), cols, rows)
+	if err := setUnixWinsize(master, cols, rows); err != nil {
+		_ = slave.Close()
+		_ = master.Close()
+		return nil, fmt.Errorf("set terminal size: %w", err)
+	}
 
 	shellPath, args := resolveUnixShell()
 	cmd := exec.Command(shellPath, args...)
@@ -127,12 +131,22 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 	}, nil
 }
 
-func setUnixWinsize(fd, cols, rows int) error {
+func setUnixWinsize(master *os.File, cols, rows int) error {
+	conn, err := master.SyscallConn()
+	if err != nil {
+		return err
+	}
 	ws := &unix.Winsize{
 		Row: uint16(rows),
 		Col: uint16(cols),
 	}
-	return unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, ws)
+	var ioctlErr error
+	if err := conn.Control(func(fd uintptr) {
+		ioctlErr = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, ws)
+	}); err != nil {
+		return err
+	}
+	return ioctlErr
 }
 
 func (p *unixPTY) Read(b []byte) (int, error) {
@@ -149,7 +163,7 @@ func (p *unixPTY) Resize(cols, rows int) error {
 	if p.closed {
 		return errors.New("pty closed")
 	}
-	return setUnixWinsize(int(p.master.Fd()), cols, rows)
+	return setUnixWinsize(p.master, cols, rows)
 }
 
 func (p *unixPTY) Shell() string {
@@ -191,7 +205,7 @@ func (p *unixPTY) Close() error {
 
 	if !exited && p.cmd != nil && p.cmd.Process != nil {
 		_ = unix.Kill(-p.cmd.Process.Pid, unix.SIGHUP)
-		_ = p.cmd.Process.Kill()
+		_ = unix.Kill(-p.cmd.Process.Pid, unix.SIGKILL)
 	}
 	return p.master.Close()
 }

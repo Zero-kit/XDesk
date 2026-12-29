@@ -6,6 +6,7 @@ import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
 import { SessionStatusDot } from "../components/headless/SessionStatusDot";
 import { useTerminalSession, type TerminalState } from "../hooks/useTerminalSession";
 import { useToolClose } from "../hooks/useToolClose";
+import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 import { isApplePlatform } from "../lib/platform";
 import { openToolWindow } from "../lib/toolWindow";
 import type { HeadlessPageProps } from "./headlessTypes";
@@ -66,6 +67,7 @@ export function TerminalPage(props: HeadlessPageProps) {
   const [editing, edit] = useState<number>();
   const next = useRef(2);
   const dragging = useRef<number>();
+  const shortcutHandler = useRef<(event: KeyboardEvent) => void>();
   const selected = tabs.find((t) => t.id === active)!;
   const session = selected.session;
   const running = tabs.filter((t) => t.session?.status === "connected" && !t.session.exited).length;
@@ -112,8 +114,8 @@ export function TerminalPage(props: HeadlessPageProps) {
     if (!editing && !close.confirming) window.dispatchEvent(new Event("xdesk:activate-tool"));
   }, [editing, close.confirming, active]);
 
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
+  useIsomorphicLayoutEffect(() => {
+    shortcutHandler.current = (event) => {
       if (close.confirming) {
         if (event.target instanceof Element && event.target.closest(".xterm")) {
           event.preventDefault();
@@ -136,9 +138,13 @@ export function TerminalPage(props: HeadlessPageProps) {
       else if (k === "n") openWindow();
       else remove(active);
     };
+  });
+
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => shortcutHandler.current?.(event);
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  });
+  }, []);
 
   return (
     <ToolFrame
@@ -179,7 +185,7 @@ export function TerminalPage(props: HeadlessPageProps) {
                   if (dragging.current) move(dragging.current, id);
                   dragging.current = undefined;
                 }}
-                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 ${active === id ? "bg-card  text-card-foreground  shadow-sm" : "text-muted-foreground  hover:bg-card  hover:text-card-foreground "}`}
+                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 [@media(pointer:coarse)]:h-10 ${active === id ? "bg-card  text-card-foreground  shadow-sm" : "text-muted-foreground  hover:bg-card  hover:text-card-foreground "}`}
               >
                 {state?.exited ? (
                   <span className="size-2 rounded-full bg-muted-foreground" />

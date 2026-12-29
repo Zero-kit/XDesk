@@ -29,14 +29,10 @@ use system_ops::{
     collect_device_info, open_external_url_os, open_log_dir_os,
     read_recent_log_file, restart_app_os, DeviceInfo,
 };
-use std::collections::HashMap;
-use std::process::Child;
-use std::sync::Mutex;
 use tauri::{Manager, State, WindowEvent};
 use tray::{setup_tray, show_main_window};
 
-#[derive(Default)]
-struct ViewerProcessMap(Mutex<HashMap<String, Child>>);
+use viewer_window::ViewerProcessMap;
 
 #[tauri::command]
 fn get_host_config() -> HostConfig {
@@ -339,6 +335,10 @@ async fn read_recent_viewer_log(max_lines: Option<usize>) -> Result<String, Stri
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if !config::allow_windows_startup_launch() {
+        return;
+    }
     #[cfg(target_os = "windows")]
     unsafe {
         use windows::{core::w, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
@@ -349,7 +349,7 @@ pub fn run() {
             let silent = args
                 .iter()
                 .skip(1)
-                .any(|a| a == "--autostart" || a == "--silent" || a == "--minimized");
+                .any(|arg| config::is_silent_argument(arg));
             if !silent {
                 show_main_window(app);
             }
@@ -468,11 +468,7 @@ pub fn run() {
             tauri::RunEvent::Exit => {
                 app.state::<port_forward::ForwardProcess>().stop("client_exit");
                 app.state::<HostProcessManager>().stop();
-                if let Ok(mut map) = app.state::<ViewerProcessMap>().0.lock() {
-                    for (_, mut child) in map.drain() {
-                        let _ = child.kill();
-                    }
-                }
+                viewer_window::stop_viewers(&app.state::<ViewerProcessMap>());
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {

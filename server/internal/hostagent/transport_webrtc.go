@@ -234,23 +234,26 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if sessCtx.Err() != nil || !iceconfig.AllowCandidate(c) {
-			return
+	signals := iceconfig.AnswerSignals{Send: func(kind string, payload json.RawMessage) bool {
+		a.wsMu.Lock()
+		defer a.wsMu.Unlock()
+		if sessCtx.Err() != nil || a.ws == nil {
+			return false
 		}
-		raw, _ := json.Marshal(c.ToJSON())
-		a.sendWS(signalingEnvelope{
-			Type:      "rtc.ice",
-			To:        env.From,
-			SessionID: env.SessionID,
-			Payload:   raw,
-		})
+		return a.sendWSLocked(signalingEnvelope{Type: kind, To: env.From, SessionID: env.SessionID, Payload: payload})
+	}}
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if sessCtx.Err() == nil && iceconfig.AllowCandidate(c) {
+			raw, _ := json.Marshal(c.ToJSON())
+			signals.Candidate(raw)
+		}
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if sessCtx.Err() != nil {
 			return
 		}
+		a.updateRTCDisconnect(slot, pc, state)
 		log.Printf("[rtc] peer=%s state=%s", env.From, state.String())
 		if state == webrtc.PeerConnectionStateConnected {
 			a.muteFor(slot)
@@ -260,12 +263,6 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 			}
 		} else if state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateFailed {
 			a.retirePeer(slot)
-		} else if state == webrtc.PeerConnectionStateDisconnected {
-			time.AfterFunc(6*time.Second, func() {
-				if sessCtx.Err() == nil && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
-					a.retirePeer(slot)
-				}
-			})
 		}
 	})
 
@@ -280,9 +277,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 			ps.ctrlLock.Unlock()
 
 			dc.OnOpen(func() {
-				ps.capLock.Lock()
-				a.sendCaptureState(ps, ps.applied)
-				ps.capLock.Unlock()
+				a.publishCaptureState(ps, nil)
 				a.sendDisplayList(ps)
 				go a.sendCurrentPrivacy(ps)
 				go a.runSmartMouseLoop(sessCtx, ps)
@@ -317,10 +312,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 	ansRaw, _ := json.Marshal(answer)
-	a.sendWS(signalingEnvelope{
-		Type:      "rtc.answer",
-		To:        env.From,
-		SessionID: env.SessionID,
-		Payload:   ansRaw,
-	})
+	if !signals.Answer(ansRaw) {
+		a.retirePeer(slot)
+	}
 }

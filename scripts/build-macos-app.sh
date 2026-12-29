@@ -99,11 +99,19 @@ if [[ -z "$SIGN_ID" ]]; then
 fi
 if [[ -n "$SIGN_ID" ]]; then
   echo "==> Signing $APP_DIR with '$SIGN_ID'..."
-  codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
 else
   echo "==> Ad-hoc signing $APP_DIR..."
-  codesign --force --deep --sign - "$APP_DIR"
 fi
+xattr -cr "$APP_DIR"
+sign=(codesign --force --preserve-metadata=entitlements --sign "${SIGN_ID:--}")
+host="$APP_DIR/Contents/Resources/xdesk-host"
+viewer="$APP_DIR/Contents/Resources/xdesk-viewer"
+"${sign[@]}" "$host"
+"${sign[@]}" "$viewer"
+"${sign[@]}" "$APP_DIR/Contents/MacOS/xdesk-client"
+"${sign[@]}" "$APP_DIR"
+codesign --verify --strict "$host" "$viewer"
+codesign --verify --deep --strict "$APP_DIR"
 # Keep the last working bundle until staging and signing succeed.
 if [[ -e "$OUTPUT" || -L "$OUTPUT" ]]; then
   mv "$OUTPUT" "$STAGE/previous.app"

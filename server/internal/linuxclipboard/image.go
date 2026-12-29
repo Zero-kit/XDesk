@@ -20,14 +20,13 @@ func Available() bool {
 
 func imageCommand(ctx context.Context, write bool) *exec.Cmd {
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
-		if write {
-			if p, err := exec.LookPath("wl-copy"); err == nil {
-				return exec.CommandContext(ctx, p, "--type", "image/png")
+		copyTool, copyErr := exec.LookPath("wl-copy")
+		pasteTool, pasteErr := exec.LookPath("wl-paste")
+		if copyErr == nil && pasteErr == nil {
+			if write {
+				return exec.CommandContext(ctx, copyTool, "--type", "image/png")
 			}
-		} else {
-			if p, err := exec.LookPath("wl-paste"); err == nil {
-				return exec.CommandContext(ctx, p, "--no-newline", "--type", "image/png")
-			}
+			return exec.CommandContext(ctx, pasteTool, "--no-newline", "--type", "image/png")
 		}
 	}
 	if p, err := exec.LookPath("xclip"); err == nil {

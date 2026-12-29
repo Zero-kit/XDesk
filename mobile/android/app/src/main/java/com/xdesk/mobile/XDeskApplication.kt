@@ -12,11 +12,18 @@ import java.util.Locale
 import com.xdesk.core.mobilecore.Mobilecore
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.data.readInsecureTlsServer
+import com.xdesk.mobile.data.readCleartextServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 // Services, View overlays and network callbacks also need the application's locale.
 class XDeskApplication : Application() {
     internal val accountPreferences by lazy { com.xdesk.mobile.data.AccountPreferenceSync(this) }
-    internal val api by lazy { XDeskApi { readInsecureTlsServer(this) } }
+    internal val api by lazy {
+        XDeskApi(cleartextServer = { readCleartextServer(this) }, insecureTlsServer = { readInsecureTlsServer(this) })
+    }
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val settings by lazy { getSharedPreferences("language", MODE_PRIVATE) }
 
     val language: String

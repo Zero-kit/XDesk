@@ -47,12 +47,14 @@ def check_published_baseline(pages, tag, build_code):
     return history
 
 
-def stable_ci_succeeded(repo, commit, gh):
+def stable_ci_succeeded(repo, commit, gh, *, require_run=False):
     result = gh(
         "api", "--method", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
         "-f", "branch=main", "-f", "event=push", "-f", f"head_sha={commit}", "-F", "per_page=1",
     )
     runs = result["workflow_runs"]
+    if not runs and require_run:
+        raise ValueError(f"No main push CI run found for {commit}; retry after CI starts")
     if not runs or runs[0]["status"] != "completed":
         return False
     run = runs[0]

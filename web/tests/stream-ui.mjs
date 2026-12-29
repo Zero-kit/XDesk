@@ -13,13 +13,13 @@ const fixture = await build({
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
     import { createRoot } from "react-dom/client";
     import { useState } from "react";
-    import { ConfirmDialog, Select, StreamOverlayContext } from "./src/components/ui";
+    import { ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, StreamOverlayContext } from "./src/components/ui";
     import { TransferTray } from "./src/components/TransferTray";
     import { DeviceCard } from "./src/components/devices/DeviceCard";
     import { captureStageScreenshot, sendClipboardImagePayload } from "./src/lib/streamImages";
     import { useStreamPaste } from "./src/hooks/useStreamPaste";
     import { usePrivacyBlackout } from "./src/hooks/usePrivacyBlackout";
-    import { dispatchControlMessage } from "./src/lib/streamControl";
+    import { dispatchControlMessage, isViewOnlyControlMessage } from "./src/lib/streamControl";
     import { useMicPassthrough } from "./src/hooks/useMicPassthrough";
 
     import { DisplaysMenu } from "./src/components/stream/StreamHudMenus";
@@ -36,6 +36,7 @@ const fixture = await build({
     import { readDisplayEvent } from "./src/lib/displayProtocol";
     import { setLanguage, tr } from "./src/i18n";
     setLanguage("en-US");
+    window.isViewOnlyControlMessage = isViewOnlyControlMessage;
     window.sent = [];
     function Fixture() {
       const sendCtrl = msg => { sent.push(JSON.parse(msg)); return true; };
@@ -144,8 +145,8 @@ const fixture = await build({
     }
     window.showPanels = () => root.render(<Panels />);
     window.showHost = () => root.render(<LocalHostPage winSvc={window.hostService} onChange={next => window.savedHost = next} config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
-    window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} />);
-    window.showConnecting = () => root.render(<StreamStageOverlay connState="connecting" connStage="Connecting fixture" deviceName="Demo" />);
+    window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} recoveryHint="Check the host’s screen recording permission." />);
+    window.showConnecting = () => root.render(<StreamStageOverlay connState="connecting" connStage="Connecting fixture" deviceName="Demo" recoveryHint="Check the host’s screen recording permission." />);
     function OverlayFixture() {
       const [open, setOpen] = useState(false);
       const [value, setValue] = useState("1");
@@ -153,6 +154,10 @@ const fixture = await build({
         <section id="fullscreen-stage">
           <button onClick={() => document.querySelector("#fullscreen-stage").requestFullscreen()}>Full screen</button>
           <button onClick={() => setOpen(true)}>Show confirmation</button>
+          <DropdownMenu>
+            <DropdownMenuTrigger>Stream actions</DropdownMenuTrigger>
+            <DropdownMenuContent><DropdownMenuItem onClick={() => sent.push("menu selected")}>Stream fixture action</DropdownMenuItem></DropdownMenuContent>
+          </DropdownMenu>
           <Select aria-label="Transfer limit" value={value} onValueChange={setValue}
             options={[{value:"1", label:"1 MB/s"}, {value:"2", label:"2 MB/s"}]} />
           <ConfirmDialog open={open} title="Confirm display removal" danger confirmOnEnter
@@ -235,11 +240,11 @@ const fixture = await build({
       root.render(<MicrophoneFixture />);
     };
     window.hideFixture = () => root.render(null);
-    window.showTransferAndConnectControls = (failed = false) => {
+    window.showTransferAndConnectControls = (failed = false, transferring = false) => {
       const queue = {
-        tasks: [{ id: "sample", name: "sample.txt", state: failed ? "failed" : "completed",
-          error: failed ? "File failed " + "x".repeat(300) : "", bytes: 1, total: 1, source: { file: {} } }],
-        limit: 1, finished: () => true, setRate: () => {},
+        tasks: [{ id: "sample", name: "sample.txt", state: failed ? "failed" : transferring ? "transferring" : "completed",
+          error: failed ? "File failed " + "x".repeat(300) : "", bytes: 1, total: transferring ? 4 : 1, source: { file: {} } }],
+        limit: 1, finished: () => !transferring, setRate: () => {},
       };
       root.render(<>
         <DeviceCard device={{ id: "pc", name: "Sample PC", os: "windows", codecs: "H264", online: true, privacy_active: false, allow_remote_control: true }}
@@ -257,7 +262,39 @@ try {
   page.setDefaultTimeout(7000);
   await page.context().route("**/*", route => route.fulfill({ contentType: "text/html", body:
     `<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>` }));
+  await page.addInitScript(() => {
+    window.blockStreamStorage = true;
+    window.blockedStreamWrites = [];
+    for (const method of ["getItem", "setItem"]) {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function (key, ...args) {
+        if (window.blockStreamStorage && /^xdesk\.(hud|metrics)\./.test(key)) {
+          if (method === "setItem") window.blockedStreamWrites.push(key);
+          throw new DOMException("Storage unavailable", "SecurityError");
+        }
+        return original.call(this, key, ...args);
+      };
+    }
+  });
+  const storageErrors = [];
+  page.on("pageerror", error => {
+    if (error.message.includes("Storage unavailable")) storageErrors.push(error.message);
+  });
   await page.goto("http://localhost/");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  assert.deepEqual(await page.evaluate(() => [
+    '{"type":"audio.prefs"}', '{"type":"system.power"}', "null", "{!", new Uint8Array([1]),
+  ].map(window.isViewOnlyControlMessage)), [true, false, false, false, false]);
+  const dockHandle = await page.locator(".hud-handle").boundingBox();
+  const dockCenter = dockHandle.x + dockHandle.width / 2;
+  await page.mouse.move(dockCenter, dockHandle.y + dockHandle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dockCenter + 90, dockHandle.y + dockHandle.height / 2, { steps: 4 });
+  await page.mouse.up();
+  assert.ok((await page.locator(".hud-handle").boundingBox()).x > dockHandle.x + 60);
+  assert.deepEqual(await page.evaluate(() => window.blockedStreamWrites), ["xdesk.hud.x"]);
+  await page.reload();
+  await page.evaluate(() => { window.blockStreamStorage = false; });
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   const button = name => page.getByRole("button", { name, exact: true });
   await button("Keyboard").click();
@@ -432,7 +469,12 @@ try {
   await button("Add wireless display").click();
   await createMenu.getByRole("menuitem", {name:"2560×1440 @ 60 Hz"}).waitFor();
   assert.equal(await createMenu.getByRole("menuitem", {name:"1920×1080 @ 144 Hz"}).count(), 0);
-  await createMenu.getByRole("menuitem", {name:"More resolutions"}).click();
+  await page.keyboard.press("End");
+  const highlighted = page.locator("[data-highlighted]:focus");
+  const moreResolutions = createMenu.getByRole("menuitem", {name:"More resolutions"}).and(highlighted);
+  await moreResolutions.waitFor();
+  assert.notEqual(await moreResolutions.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+  await page.keyboard.press("Enter");
   await createMenu.getByRole("menuitem", {name:"1920×1080 @ 144 Hz"}).click();
   assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["extend", {width:1920,height:1080,refresh_rate:144}]);
   // Pointer movement below the tear-off threshold still selects the tab.
@@ -466,7 +508,17 @@ try {
   await tab(1).waitFor({state:"hidden"});
   const hiddenMenu = button(menuLabel + " · 1 hidden displays");
   await hiddenMenu.click();
-  await page.getByRole("menuitem",{name:/Resume viewing.*Display 2/}).click();
+  const resumeDisplay = page.getByRole("menuitem", {name:/Resume viewing.*Display 2/});
+  await resumeDisplay.focus();
+  await resumeDisplay.and(highlighted).waitFor();
+  assert.notEqual(await resumeDisplay.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+  await page.keyboard.press("ArrowDown");
+  const openDisplay = page.getByRole("menuitem", {name:/Open this display in a new window/}).and(highlighted);
+  await openDisplay.waitFor();
+  assert.notEqual(await openDisplay.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+  await page.keyboard.press("ArrowUp");
+  await resumeDisplay.and(highlighted).waitFor();
+  await page.keyboard.press("Enter");
   assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["resume",2]);
 
   await page.evaluate(() => window.showDisplays(1,2,"windows"));
@@ -522,7 +574,10 @@ try {
   await tab(4).waitFor();
   await button("Add wireless display").waitFor({state:"hidden"});
   await page.setViewportSize({ width: 320, height: 260 });
-  await page.evaluate(() => window.showPanels());
+  await page.evaluate(() => {
+    window.blockStreamStorage = true;
+    window.showPanels();
+  });
   const display = page.getByRole("menuitem");
   await display.waitFor();
   assert.ok(await display.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
@@ -530,10 +585,29 @@ try {
   assert.equal(await metrics.getAttribute("aria-expanded"), "false");
   await metrics.click();
   await page.locator('footer button[aria-expanded="true"]').waitFor();
+  const transportBadge = page.locator("footer .bg-emerald-surface").first();
+  assert.ok(await transportBadge.evaluate(el => {
+    const color = getComputedStyle(el);
+    const channels = value => value.match(/[\d.]+/g).slice(0, 3).map(Number);
+    return Math.max(...channels(color.backgroundColor)) < 80 && channels(color.color)[1] > 160;
+  }));
+  await page.setViewportSize({ width: 800, height: 600 });
+  const metricsHeader = await metrics.boundingBox();
+  await page.mouse.move(metricsHeader.x + metricsHeader.width / 2, metricsHeader.y + metricsHeader.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(740, 80, { steps: 4 });
+  await page.mouse.up();
+  await page.locator('footer[data-corner="top-right"]').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.blockedStreamWrites), ["xdesk.metrics.mode", "xdesk.metrics.corner"]);
+  assert.deepEqual(storageErrors, []);
+  await page.evaluate(() => { window.blockStreamStorage = false; });
+  await page.setViewportSize({ width: 320, height: 260 });
   await page.evaluate(() => window.showConnecting());
+  assert.equal(await page.getByText("Check the host’s screen recording permission.").count(), 0);
   const connecting = page.getByRole("status").filter({ hasText: "Connecting fixture" });
   const progressColor = await connecting.evaluate(el => getComputedStyle(el).color);
   await page.evaluate(() => window.showError());
+  await page.getByText("Check the host’s screen recording permission.").waitFor();
   await page.locator("footer").waitFor({ state: "hidden" });
   const connectionError = page.getByRole("alert").filter({ hasText: "x".repeat(500) });
   assert.ok(await connectionError.evaluate(el => el.scrollWidth <= el.clientWidth));
@@ -541,9 +615,14 @@ try {
   assert.ok(await page.locator("button").evaluateAll(nodes => nodes.length === 2 &&
     nodes.every(el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth)));
   await page.evaluate(() => {
-    window.__TAURI_INTERNALS__ = {invoke: async cmd => cmd === "get_macos_permissions" ?
-      { supported:true, screen_recording:true, accessibility:true } :
-      cmd === "get_macos_local_sign_status" ? {supported:true, virtual_gamepad:false, can_sign_app:true} : null};
+    window.restartCalls = 0;
+    window.__TAURI_INTERNALS__ = {invoke: async cmd => {
+      if (cmd === "get_macos_permissions") return { supported:true, screen_recording:true, accessibility:true };
+      if (cmd === "get_macos_local_sign_status") return {supported:true, virtual_gamepad:false, can_sign_app:true};
+      if (cmd === "setup_macos_local_sign") return {supported:true, virtual_gamepad:false, can_sign_app:true, app_signed:true};
+      if (cmd === "restart_app") window.restartCalls++;
+      return null;
+    }};
     window.showHost();
   });
   const gamepadMapping = page.getByRole("switch", {name:"Map gamepad to keyboard and mouse"});
@@ -552,6 +631,17 @@ try {
   assert.equal(await gamepadMapping.getAttribute("aria-checked"), "false");
   await gamepadMapping.click();
   await page.waitForFunction(() => window.savedHost?.mac_gamepad_mapping === true);
+  await button("Set up signing").click();
+  const restart = button("Restart XDesk now");
+  await restart.click();
+  const restartDialog = page.getByRole("dialog", { name: "Restart XDesk now" });
+  await restartDialog.getByText(/interrupt active remote control sessions/).waitFor();
+  assert.equal(await page.evaluate(() => window.restartCalls), 0);
+  await restartDialog.getByRole("button", { name: "Cancel" }).click();
+  await restartDialog.waitFor({ state: "hidden" });
+  await restart.click();
+  await restartDialog.getByRole("button", { name: "Restart XDesk now" }).click();
+  assert.equal(await page.evaluate(() => window.restartCalls), 1);
   await page.evaluate(() => window.showError());
   await gamepadMapping.waitFor({state:"detached"});
   console.log("Mac gamepad mapping requires explicit opt-in");
@@ -640,7 +730,16 @@ try {
   assert.deepEqual(await page.evaluate(() => modalMotion), ["xdesk-modal-enter", "xdesk-modal-exit"]);
   await page.getByRole("combobox", {name:"Transfer limit"}).click();
   await page.locator("#fullscreen-stage").getByRole("option", {name:"2 MB/s"}).click();
+  await button("Stream actions").click();
+  await page.locator("#fullscreen-stage").getByRole("menuitem", {name:"Stream fixture action"}).click();
+  assert.equal(await page.evaluate(() => sent.at(-1)), "menu selected");
   await page.evaluate(() => document.exitFullscreen());
+  await page.waitForFunction(() => !document.fullscreenElement);
+  await button("Stream actions").click();
+  const restoredAction = page.getByRole("menuitem", {name:"Stream fixture action"});
+  await restoredAction.waitFor();
+  assert.equal(await page.locator("#fullscreen-stage").getByRole("menuitem").count(), 0);
+  await restoredAction.click();
 
   await page.bringToFront();
   assert.deepEqual(await page.evaluate(() => window.clipboardRoundTrip()), {writes:[true], chunked:true, detected:true});
@@ -743,6 +842,12 @@ try {
     const failure = page.locator(tray).getByRole("alert").filter({ hasText: "File failed" });
     assert.ok(await failure.evaluate(el => el.scrollWidth <= el.clientWidth));
   }
+  await page.evaluate(() => window.showTransferAndConnectControls(false, true));
+  const progress = page.locator("#docked-tray").getByRole("progressbar", { name: "sample.txt" });
+  await progress.waitFor();
+  assert.equal(await progress.getAttribute("aria-valuenow"), "25");
+  assert.equal(await progress.evaluate(el => el.firstElementChild.style.transform), "scaleX(0.25)");
+
   await page.evaluate(() => window.showTransferAndConnectControls());
   await page.locator("[data-transfer-tray] [role=alert]").first().waitFor({ state: "hidden" });
   const splitButton = page.locator(".device-connect-menu");

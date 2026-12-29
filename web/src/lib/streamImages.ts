@@ -61,7 +61,7 @@ export async function sendClipboardImagePayload(
 }
 
 export async function captureStageScreenshot(
-  src: HTMLCanvasElement | HTMLVideoElement | null,
+  src: CanvasImageSource | null,
   width: number,
   height: number,
   rotationDeg: number,

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- Android requires static domain rules. XDesk gates dynamic HTTP server
+         addresses in XDeskApi and admits native sessions after that check. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />

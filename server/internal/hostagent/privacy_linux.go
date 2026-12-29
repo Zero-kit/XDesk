@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +28,7 @@ var (
 )
 
 func SleepSystem() error {
-	return exec.Command("systemctl", "suspend").Start()
+	return startSleepCommand("systemctl", "suspend")
 }
 
 func privacyDisplayState() (bool, bool) {
@@ -98,34 +100,55 @@ var runMutterGamma = func(mode string, undo privacyUndo) ([]byte, error) {
 
 // Save all original channels in the independent recovery worker before
 // changing each output. The stable winsys ID survives API ID reordering.
-func blackoutMutter() (bool, bool) {
+func blackoutMutter(register func(privacyUndo) error) (err error) {
 	raw, err := runMutterGamma("snapshot", privacyUndo{})
-	var channels map[string][][]uint16
-	if err != nil || json.Unmarshal(raw, &channels) != nil || len(channels) == 0 {
-		return false, false
+	if err != nil {
+		return fmt.Errorf("snapshot Mutter gamma: %w", err)
 	}
-	waylandMutterCrtcs = make(map[string]privacyUndo)
-	covered := 0
-	for id, lut := range channels {
+	var channels map[string][][]uint16
+	if err := json.Unmarshal(raw, &channels); err != nil {
+		return fmt.Errorf("decode Mutter gamma: %w", err)
+	}
+	if len(channels) == 0 {
+		return fmt.Errorf("no active Mutter outputs")
+	}
+	waylandMutterCrtcs = make(map[string]privacyUndo, len(channels))
+	changed := make([]privacyUndo, 0, len(channels))
+	defer func() {
+		if err == nil {
+			return
+		}
+		for i := len(changed) - 1; i >= 0; i-- {
+			restoreMutterCRTC(changed[i])
+		}
+	}()
+	for _, id := range slices.Sorted(maps.Keys(channels)) {
+		lut := channels[id]
 		if len(lut) != 3 || len(lut[0]) == 0 || len(lut[0]) > 65536 || len(lut[0]) != len(lut[1]) || len(lut[0]) != len(lut[2]) {
-			continue
+			return fmt.Errorf("invalid Mutter gamma snapshot for CRTC %s", id)
 		}
 		data, _ := json.Marshal(lut)
 		undo := privacyUndo{Kind: "mutter-display", Target: id, Value: string(data)}
-		if err := recordPrivacyUndo(undo); err != nil {
-			log.Printf("[privacy] register gamma restore: %v", err)
-			break
+		if err := register(undo); err != nil {
+			return fmt.Errorf("register gamma restore for CRTC %s: %w", id, err)
 		}
-		if _, err := runMutterGamma("blackout", undo); err == nil {
-			covered++
-		} else if _, restoreErr := runMutterGamma("restore", undo); restoreErr == nil {
-			// A failed call can mean a post-write verification timeout.
-			clearPrivacyUndo(undo)
-			continue
-		}
+		// A failed call can mean a post-write verification timeout.
 		waylandMutterCrtcs[id] = undo
+		changed = append(changed, undo)
+		if _, err := runMutterGamma("blackout", undo); err != nil {
+			return fmt.Errorf("blackout Mutter CRTC %s: %w", id, err)
+		}
 	}
-	return len(waylandMutterCrtcs) > 0, covered == len(channels)
+	return nil
+}
+
+func restoreMutterCRTC(undo privacyUndo) {
+	if err := restorePrivacyDisplay(undo); err != nil {
+		log.Printf("[privacy] restore Mutter CRTC %s: %v", undo.Target, err)
+		return
+	}
+	delete(waylandMutterCrtcs, undo.Target)
+	clearPrivacyUndo(undo)
 }
 
 func restorePrivacyDisplay(undo privacyUndo) error {
@@ -166,12 +189,16 @@ func SetPrivacyBlackout(on bool) {
 
 	isWayland := strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") || os.Getenv("WAYLAND_DISPLAY") != ""
 	if isWayland {
-		privacyActive, privacyCovered = blackoutMutter()
-		if privacyActive {
-			log.Printf("[privacy] linux Wayland gamma changes on %d CRTCs, complete=%t", len(waylandMutterCrtcs), privacyCovered)
-		} else {
-			log.Print("[privacy] linux Wayland blackout unavailable (Mutter DisplayConfig D-Bus not available)")
+		if err := blackoutMutter(recordPrivacyUndo); err != nil {
+			log.Printf("[privacy] linux Wayland blackout failed: %v", err)
+			if len(waylandMutterCrtcs) > 0 && !privacyRetrying {
+				privacyRetrying = true
+				go retryLinuxPrivacyRestore()
+			}
+			return
 		}
+		privacyActive, privacyCovered = true, true
+		log.Printf("[privacy] linux Wayland blackout enabled on %d CRTC(s)", len(waylandMutterCrtcs))
 		return
 	}
 	outputs := connectedXrandrBrightness()
@@ -199,13 +226,8 @@ func SetPrivacyBlackout(on bool) {
 }
 
 func restoreLinuxPrivacyLocked() bool {
-	for id, undo := range waylandMutterCrtcs {
-		if err := restorePrivacyDisplay(undo); err != nil {
-			log.Printf("[privacy] restore Mutter CRTC %s: %v", id, err)
-			continue
-		}
-		delete(waylandMutterCrtcs, id)
-		clearPrivacyUndo(undo)
+	for _, undo := range waylandMutterCrtcs {
+		restoreMutterCRTC(undo)
 	}
 	for name, orig := range blackoutOutputs {
 		if out, err := xrandrOutput("--output", name, "--brightness", orig); err != nil {

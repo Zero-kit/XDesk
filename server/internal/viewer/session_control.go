@@ -102,7 +102,7 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		return
 	}
-	if (pkt.Type == "gp.notice" || pkt.Type == "shortcut.notice") && pkt.Message != "" {
+	if (pkt.Type == "gp.notice" || pkt.Type == "shortcut.notice" || pkt.Type == "input.notice") && pkt.Message != "" {
 		s.notifyTransientStatus(pkt.Message, 5*time.Second)
 		return
 	}
@@ -141,7 +141,7 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if pkt.Type == "relay.pong" {
 		s.modeMu.Lock()
-		if s.pingAt.After(s.lastPongAt) && pkt.TS == s.pingAt.UnixMilli() {
+		if s.pingAt.After(s.lastPongAt) && pkt.TS == s.pingSequence {
 			now := time.Now()
 			rtt := now.Sub(s.pingAt)
 			s.gapBudget.observe(now, rtt)

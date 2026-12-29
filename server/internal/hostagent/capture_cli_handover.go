@@ -223,7 +223,7 @@ func refreshableCLI(ctx context.Context, initial int, policy *cliWarmPolicy, run
 		case <-ctrl.refresh:
 		default:
 		}
-		active = launchCLI(ctx, ctrl.openBitrate(initial), requested, output, false, run)
+		active = launchCLI(ctx, ctrl.openBitrate(rate), requested, output, false, run)
 	}
 	return ctx.Err()
 }

@@ -3,11 +3,14 @@ package hostagent
 import (
 	"fmt"
 	"hash/crc32"
+	"image"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type winOutput struct {
@@ -19,7 +22,34 @@ type winOutput struct {
 	vendor                   uint32
 }
 
-var outputCache atomic.Pointer[map[uint32]winOutput]
+type winDisplayTopology struct {
+	outputs map[uint32]winOutput
+	bounds  image.Rectangle
+}
+
+var outputCache atomic.Pointer[winDisplayTopology]
+
+func init() {
+	// Apply the default before any capture, pointer or overlay API runs.
+	setContext := user32.NewProc("SetProcessDpiAwarenessContext")
+	if setContext.Find() == nil {
+		ok, _, err := setContext.Call(^uintptr(3)) // PER_MONITOR_AWARE_V2 (-4)
+		if ok != 0 || err == windows.ERROR_ACCESS_DENIED {
+			return
+		}
+	}
+	setAwareness := windows.NewLazySystemDLL("shcore.dll").NewProc("SetProcessDpiAwareness")
+	if setAwareness.Find() == nil {
+		hr, _, _ := setAwareness.Call(2)                 // PROCESS_PER_MONITOR_DPI_AWARE
+		if uint32(hr) == 0 || uint32(hr) == 0x80070005 { // E_ACCESSDENIED
+			return
+		}
+	}
+	legacy := user32.NewProc("SetProcessDPIAware")
+	if legacy.Find() == nil {
+		legacy.Call()
+	}
+}
 
 // Only DXGI_ERROR_NOT_FOUND signals the end of an enumeration. Treating
 // access loss or a device reset as an empty desktop can create a second screen.
@@ -44,7 +74,6 @@ func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func
 	if err := procFactory.Find(); err != nil {
 		return err
 	}
-	procSetProcessDPIAware.Call()
 	var f *comObj
 	hr, _, _ := procFactory.Call(uintptr(unsafe.Pointer(&iidFactory)), uintptr(unsafe.Pointer(&f)))
 	if err := checkHR("CreateDXGIFactory1", hr); err != nil {
@@ -125,12 +154,13 @@ func ListDisplays() []DisplayInfo {
 func displaySnapshot() ([]DisplayInfo, bool) {
 	adapters := windowsAdapters()
 	var outputs []winOutput
-	cache := make(map[uint32]winOutput)
+	cache := winDisplayTopology{outputs: make(map[uint32]winOutput)}
 	err := walkOutputs(adapters, true, func(d winOutput, _, _ *comObj) bool {
 		outputs = append(outputs, d)
-		cache[d.ID] = d
+		cache.outputs[d.ID] = d
+		cache.bounds = cache.bounds.Union(image.Rect(d.left, d.top, d.left+d.Width, d.top+d.Height))
 		if d.IsMain {
-			cache[0] = d
+			cache.outputs[0] = d
 		}
 		return false
 	})
@@ -173,8 +203,8 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 	if err != nil || len(list) != len(adapters) {
 		return list, false
 	}
-	unique := len(cache)
-	if _, ok := cache[0]; ok {
+	unique := len(cache.outputs)
+	if _, ok := cache.outputs[0]; ok {
 		unique--
 	}
 	if unique != len(list) {
@@ -224,13 +254,13 @@ func injectMouseOnDisplay(id uint32, nx, ny float64) {
 			return
 		}
 	}
-	d, ok := (*cache)[id]
+	d, ok := cache.outputs[id]
 	if !ok {
 		return
 	}
-	metric := func(n uintptr) int { v, _, _ := procGetSystemMetrics.Call(n); return int(int32(v)) }
-	x := absoluteAxis(nx, d.left, d.Width, metric(76), metric(78))
-	y := absoluteAxis(ny, d.top, d.Height, metric(77), metric(79))
+	// Normalize against the same physical DXGI snapshot as the output.
+	x := absoluteAxis(nx, d.left, d.Width, cache.bounds.Min.X, cache.bounds.Dx())
+	y := absoluteAxis(ny, d.top, d.Height, cache.bounds.Min.Y, cache.bounds.Dy())
 	const virtualDesk = 0x4000
 	in := mouseInputStruct{Type: inputMouse, Mi: mouseInput{Dx: x, Dy: y, DwFlags: mouseEventMove | mouseEventAbsolute | virtualDesk}}
 	withInputDesktop(func() {

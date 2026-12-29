@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/copyText";
 import { tr } from "../../i18n/index.ts";
 import { useEffect, useState } from "react";
 import { ClipboardCopy, FolderOpen } from "lucide-react";
@@ -43,7 +44,7 @@ export function DiagnosticsCard({ config }: { config: LocalHostConfig }) {
         "--- viewer.log (tail 60) ---",
         recentViewerLog || "(empty)",
       ].join("\n");
-      await navigator.clipboard.writeText(report);
+      await copyText(report);
       setFeedback({ tone: "success", text: tr("diagnosticsCopied") });
     } catch {
       setFeedback({ tone: "error", text: tr(action === "open" ? "localFolderFailed" : "diagnosticsCopyFailed") });
@@ -71,7 +72,7 @@ export function DiagnosticsCard({ config }: { config: LocalHostConfig }) {
         </div>
       </header>
       {feedback && (
-        <InlineFeedback tone={feedback.tone} className="text-xs font-mono animate-panel-enter">
+        <InlineFeedback tone={feedback.tone} className="text-xs font-mono select-text animate-panel-enter">
           {feedback.text}
         </InlineFeedback>
       )}

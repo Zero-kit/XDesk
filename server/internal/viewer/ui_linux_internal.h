@@ -16,6 +16,7 @@ typedef struct {
 typedef struct {
     pthread_mutex_t mu;
     int running;
+    int closed;
     int clipboard_enabled;
     int audio_enabled;
     int fullscreen;
@@ -96,5 +97,6 @@ typedef struct {
 } LinuxViewerState;
 
 extern LinuxViewerState g_state;
+void xdesk_linux_wake(void);
 void *xdesk_linux_decode_worker(void *arg);
 uint16_t xdesk_linux_scancode_to_vk(SDL_Scancode sc);

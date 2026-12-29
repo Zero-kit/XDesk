@@ -19,6 +19,10 @@
     <string name="registration_closed">"管理员已关闭新用户注册"</string>
     <string name="username_already_taken">"该用户名已注册"</string>
     <string name="invalid_credentials_length">"请输入至少 2 位用户名且密码不少于 6 位"</string>
+    <string name="password_max_bytes">密码最多 72 字节（UTF-8）</string>
+    <string name="audit_admin_create_user">创建用户</string>
+    <string name="audit_admin_reset_password">重置用户密码</string>
+    <string name="audit_admin_delete_user">删除用户</string>
     <string name="rate_limited">"请求过于频繁，请稍后再试"</string>
     <string name="request_http">"请求失败 (%1$s)"</string>
     <string name="admin_load_http">"获取管理设置失败 (%1$s)"</string>
@@ -537,4 +541,6 @@
     <string name="sessions_load_failed">无法刷新登录会话，请检查连接后重试。</string>
     <string name="follow_quality_preset">跟随画质预设</string>
     <string name="video_limit_help">适用于本机发起的直连和中转。若画质预设的码率更低，以预设为准。</string>
+    <string name="server_http_confirmation_required">请先通过「测试并保存」确认此 HTTP 地址。</string>
+    <string name="sign_out_revoke_failed">已在本机退出，服务端会话未能吊销。</string>
 </resources>

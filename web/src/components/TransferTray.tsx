@@ -1,7 +1,7 @@
 import { tr } from "../i18n/index.ts";
 import { useContext, useEffect, useState } from "react";
 import { ArrowDownUp, ChevronDown, X } from "lucide-react";
-import { Button, InlineFeedback, Select, StreamOverlayContext } from "./ui";
+import { Button, InlineFeedback, ProgressBar, Select, StreamOverlayContext } from "./ui";
 import type { Transfers } from "../lib/transfers";
 
 export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: boolean }) {
@@ -64,7 +64,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         <Select
           aria-label={tr("transferSpeedLimit")}
           data-tip={tr("transferLimitHelp")}
-          className="!h-7 !px-1.5 !py-0 !text-xs"
+          size="xs"
           value={String(q.limit)}
           onValueChange={(next) => {
             q.setRate(Number(next));
@@ -96,7 +96,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                     {"file" in t.source ? "↑" : "↓"} {t.name}
                   </span>
                   <span role={t.state === "failed" && !t.error ? "alert" : undefined}
-                    className={`shrink-0 ${t.state === "completed" ? "text-emerald-text dark:text-online" : t.state === "failed" ? "text-error-text dark:text-hud-danger" : "text-muted-foreground "}`}>
+                    className={`shrink-0 ${t.state === "completed" ? "text-emerald-text" : t.state === "failed" ? "text-error-text" : "text-muted-foreground "}`}>
                     {tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}
                   </span>
                   {!finished ? (
@@ -125,17 +125,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                 ) : (
                   !finished && (
                     <>
-                      <div
-                        role="progressbar"
-                        aria-label={t.name}
-                        aria-valuenow={progress}
-                        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-border"
-                      >
-                        <div
-                          className={`h-full rounded-full bg-online ${progress === undefined ? "w-1/3 motion-safe:animate-pulse" : "transition-[width]"}`}
-                          style={progress === undefined ? undefined : { width: `${progress}%` }}
-                        />
-                      </div>
+                      <ProgressBar value={progress ?? null} label={t.name} className="mt-1.5 bg-border" barClassName="bg-online" />
                       {progress !== undefined && (
                         <p className="mt-1 tabular-nums text-[11px] text-muted-foreground">
                           {progress}%

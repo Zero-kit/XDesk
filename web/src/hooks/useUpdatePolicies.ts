@@ -1,3 +1,4 @@
+import { readBrowserStorage, writeBrowserStorage } from "../lib/browserStorage.ts";
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, bindUpdateDevice, fetchUpdatePolicies, getStoredToken, reportUpdatePolicy, type LocalDeviceIdentity, type PolicyChannel, type UpdatePolicies } from "../lib/api";
 import { getServerBaseUrl, invokeTauri, localPlatform } from "../lib/platform";
@@ -19,7 +20,7 @@ interface AppliedPolicy {
 
 function readAppliedPolicy(key: string): AppliedPolicy | null {
   try {
-    return JSON.parse(localStorage.getItem(key) ?? "null");
+    return JSON.parse(readBrowserStorage(key) ?? "null");
   } catch {
     return null;
   }
@@ -65,7 +66,7 @@ export function useUpdatePolicies(userId: string | undefined, desktopIdentity: L
         const applied = readAppliedPolicy(key);
         if (!applied || target.update_policy_epoch !== applied.epoch || target.update_channel_rev > applied.revision) {
           const next = { epoch: target.update_policy_epoch, revision: target.update_channel_rev, channel: target.effective_update_channel };
-          localStorage.setItem(key, JSON.stringify(next));
+          writeBrowserStorage(key, JSON.stringify(next));
           setChannel(next.channel);
         } else {
           setChannel(applied.channel);
@@ -112,7 +113,7 @@ export function useUpdatePolicies(userId: string | undefined, desktopIdentity: L
     if (!local || local.update_channel_locked) return;
     const applied = readAppliedPolicy(key);
     if (!applied || applied.epoch !== local.update_policy_epoch || applied.revision !== local.update_channel_rev) return;
-    localStorage.setItem(key, JSON.stringify({ ...applied, channel: next }));
+    writeBrowserStorage(key, JSON.stringify({ ...applied, channel: next }));
     setChannel(next);
   }
 

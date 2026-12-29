@@ -16,7 +16,7 @@ import (
 type peerSession struct {
 	privacyChanging     atomic.Bool
 	portal              atomic.Pointer[portalInput]
-	pc                  *webrtc.PeerConnection
+	pc                  *webrtc.PeerConnection // initialized before attachment and never replaced
 	cancel              context.CancelFunc
 	ctrlCh              *webrtc.DataChannel
 	ctrlLock            sync.Mutex
@@ -45,6 +45,7 @@ type peerSession struct {
 	capDone             chan struct{}
 	firstFrame          *atomic.Bool
 	capLock             sync.Mutex
+	captureStateSend    sync.Mutex // serializes publication without holding capLock
 	switchLock          sync.Mutex
 	migratingFrom       uint32 // guarded by switchLock, zero for unrelated sessions
 	nextDisplayRecovery time.Time
@@ -63,6 +64,7 @@ type peerSession struct {
 	cursorOverlay       bool
 	cursorAckPending    atomic.Bool
 	cursorOverlayRev    uint64
+	cursorPositionSend  sync.Mutex
 	chroma444           bool
 	hevcHint            *bool
 	lastKey             time.Time
@@ -84,8 +86,7 @@ type peerSession struct {
 	toolMode            string
 	fileRecv            fileReceiver
 	fsCancelMu          sync.Mutex
-	fsCancels           map[string]context.CancelFunc
-	fsRates             map[string]int
+	fsDownloads         map[string]*fsDownload
 	ptyMu               sync.Mutex
 	ptys                map[string]*ptySession
 	pointer             pointerOrder
@@ -169,15 +170,18 @@ func (a *Agent) shutdownPeer(ps *peerSession) {
 }
 
 func (ps *peerSession) sendControl(ctx context.Context, payload []byte, binary, reliable bool) bool {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx == nil {
+		ctx = ps.rootCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+	}
+	if ctx.Err() != nil {
 		return false
 	}
 	if ps.quicConn != nil {
 		if !reliable {
 			return ps.quicConn.SendCtrl(payload)
-		}
-		if ctx == nil {
-			ctx = ps.rootCtx
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -202,7 +206,9 @@ func (ps *peerSession) sendControl(ctx context.Context, payload []byte, binary, 
 		case <-time.After(10 * time.Second):
 			// The writer also has a 10s deadline. A stalled ordered stream
 			// cannot continue with a missing frame.
-			ps.cancel()
+			if ps.cancel != nil {
+				ps.cancel()
+			}
 			if ps.relayWS != nil {
 				_ = ps.relayWS.Close()
 			}

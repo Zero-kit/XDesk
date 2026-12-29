@@ -149,3 +149,54 @@ func TestUploadUsesRouteAfterPromotion(t *testing.T) {
 		t.Fatal("promotion did not unblock upload")
 	}
 }
+
+func TestUploadKeepsOpenedFileWhenPathIsReplaced(t *testing.T) {
+	s, host := uploadRelay(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "upload.bin")
+	original := bytes.Repeat([]byte{37}, fileSendChunkBytes+1)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.SendFileToDir("keep-file", path, "", nil)
+		done <- err
+	}()
+	read := func() []byte {
+		t.Helper()
+		_, packet, err := host.ReadMessage()
+		if err != nil || len(packet) < 2 || packet[0] != stream.RelayControl {
+			t.Fatalf("missing control packet: %v", err)
+		}
+		return packet[1:]
+	}
+	var packet struct{ Type string }
+	if err := json.Unmarshal(read(), &packet); err != nil || packet.Type != "file.probe" {
+		t.Fatalf("expected file probe: %+v (%v)", packet, err)
+	}
+	if err := os.Rename(path, filepath.Join(dir, "original.bin")); err != nil {
+		if os.IsPermission(err) {
+			t.Skip("filesystem prevents replacing an open file")
+		}
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte{99}, len(original)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.handleControlText([]byte(`{"type":"file.probe.res","id":"keep-file","offset":0}`))
+	if err := json.Unmarshal(read(), &packet); err != nil || packet.Type != "file.start" {
+		t.Fatalf("expected file start: %+v (%v)", packet, err)
+	}
+	for i := 0; i < 2; i++ {
+		id, index, payload, ok := stream.DecodeFileChunk(read())
+		start := i * fileSendChunkBytes
+		if !ok || id != "keep-file" || index != i || !bytes.Equal(payload, original[start:min(start+fileSendChunkBytes, len(original))]) {
+			t.Fatalf("unexpected chunk %d of %q", index, id)
+		}
+	}
+	s.handleControlText([]byte(`{"type":"file.ack","id":"keep-file","ok":true}`))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

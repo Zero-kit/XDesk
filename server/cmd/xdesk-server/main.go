@@ -47,27 +47,35 @@ type Config struct {
 }
 
 type authRateLimiter struct {
-	mu      sync.Mutex
-	windows map[string][]time.Time
+	mu        sync.Mutex
+	windows   map[string][]time.Time
+	nextSweep time.Time
 }
+
+const maxAuthWindows = 4096
+const authWindow = time.Minute
 
 func newAuthRateLimiter() *authRateLimiter {
 	return &authRateLimiter{windows: make(map[string][]time.Time)}
 }
 
-func (l *authRateLimiter) allow(key string, limit int, window time.Duration) bool {
-	now := time.Now()
-	cutoff := now.Add(-window)
+func (l *authRateLimiter) allow(key string, limit int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.windows) > 4096 {
+	now := time.Now()
+	cutoff := now.Add(-authWindow)
+	if !now.Before(l.nextSweep) {
 		for k, ts := range l.windows {
-			if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
 				delete(l.windows, k)
 			}
 		}
+		l.nextSweep = now.Add(time.Second)
 	}
-	entries := l.windows[key]
+	entries, existing := l.windows[key]
+	if !existing && len(l.windows) >= maxAuthWindows {
+		return false
+	}
 	keep := entries[:0]
 	for _, t := range entries {
 		if t.After(cutoff) {

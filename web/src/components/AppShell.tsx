@@ -131,7 +131,7 @@ export function AppShell({
   };
 
   return (
-    <div className="md:h-dvh md:overflow-hidden min-h-dvh flex flex-col bg-background text-foreground">
+    <div className={`md:h-dvh md:overflow-hidden min-h-dvh flex flex-col bg-background text-foreground ${mode === "desktop" ? "desktop-shell select-none" : ""}`}>
       <div className="flex-1 flex flex-col md:flex-row min-h-0 md:overflow-hidden">
         {/* Slim Left Sidebar (220px) */}
         <aside
@@ -232,7 +232,7 @@ export function AppShell({
                   className="col-start-1 row-start-1 min-w-0 text-left hover:text-foreground hover:underline"
                 >
                   <span
-                    className={`font-mono break-all line-clamp-2 ${copyHint ? "invisible" : ""}`}
+                    className={`font-mono break-all line-clamp-2 select-text ${copyHint ? "invisible" : ""}`}
                     data-tip={!copyHint && serverUrl === serverHost ? serverUrl : undefined} data-tip-truncate="lines"
                   >
                     {serverHost}
@@ -280,7 +280,7 @@ export function AppShell({
                     )}
                   </div>
                   {updating ? (
-                    <button type="button" onClick={() => setShowUpdate(true)} className="inline-flex items-center gap-1 text-[11px] text-emerald-text dark:text-online font-medium font-mono tabular-nums">
+                    <button type="button" onClick={() => setShowUpdate(true)} className="inline-flex items-center gap-1 text-[11px] text-emerald-text font-medium font-mono tabular-nums">
                       <RefreshCw className="w-3 h-3 animate-spin" />
                       {updateProgress?.stage === "verifying"
                         ? tr("verifying")
@@ -302,7 +302,7 @@ export function AppShell({
                       type="button"
                       onClick={() => setShowUpdate(true)}
                       data-tip={updateErrorDetail || undefined}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-error-surface border border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger text-[11px] font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-error-surface border border-error-border text-error-text text-[11px] font-medium"
                     >
                       <RefreshCw className="w-3 h-3" />
                       {tr("updateFailedRetry")}
@@ -312,7 +312,7 @@ export function AppShell({
                       type="button"
                       onClick={() => setShowUpdate(true)}
                       data-tip={updateErrorDetail || tr("silentUpdateHint", updateInfo.latestVersion)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px] font-medium hover:opacity-90"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text text-[11px] font-medium hover:opacity-90"
                     >
                       <Download className="w-3 h-3" />
                       {updateInfo.isRebuild ? tr("newBuildUpdate") : tr("updateVersion", updateInfo.latestVersion)}
@@ -368,7 +368,7 @@ export function AppShell({
                     type="button"
                     onClick={() => void openExternalUrl(updateInfo.releaseUrl)}
                     data-tip={tr("viewReleaseHint", updateInfo.latestVersion)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px] font-medium hover:opacity-90 shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text text-[11px] font-medium hover:opacity-90 shrink-0"
                   >
                     v{updateInfo.latestVersion} {tr("view")}
                   </button>
@@ -394,17 +394,17 @@ export function AppShell({
         <div className="flex-1 flex flex-col min-w-0 min-h-0 md:overflow-hidden">
           <header
             data-tauri-drag-region={mode === "desktop" ? true : undefined}
-            className="relative z-20 min-h-12 md:min-h-14 py-1 bg-card border-b border-border px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0"
+            className="relative z-20 min-h-12 md:min-h-14 py-1 bg-card border-b border-border px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0"
           >
             <h1
               data-tauri-drag-region={mode === "desktop" ? true : undefined}
               data-tip={currentTitle} data-tip-truncate="lines"
-              className="min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-[15px] sm:text-[18px] leading-tight font-semibold text-card-foreground tracking-tight"
+              className="min-w-0 flex-[1_1_8rem] line-clamp-2 [overflow-wrap:anywhere] text-[15px] sm:text-[18px] leading-tight font-semibold text-card-foreground tracking-tight"
             >
               {currentTitle}
             </h1>
 
-            <div className="flex shrink-0 items-center gap-1 md:gap-1.5">
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1 md:gap-1.5">
               {mode === "desktop" && <ActiveForwards devices={devices} status={forwards} />}
               <Button variant="ghost" size="sm" className="relative size-8 px-0 aria-[current=page]:bg-muted aria-[current=page]:text-foreground" aria-label={tr("usageGuide")} data-tip={tr("usageGuide")}
                 aria-current={activeTab === "guide" ? "page" : undefined} onClick={() => onTabChange("guide")}>

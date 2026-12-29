@@ -8,6 +8,7 @@ import { cancelDeviceUpdateTask, createDeviceUpdateTask, fetchDeviceUpdateTask, 
 import { getServerBaseUrl } from "../../lib/platform";
 import { canScheduleUpdate, isFinishedUpdate, reviewTimedOutUpdate, type UpdateRetryReview } from "./updateTaskActions";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
+import { useSubmitLock } from "../../hooks/useSubmitLock";
 import { Button, ConfirmDialog, InlineFeedback, SegmentedControl, Switch } from "../ui";
 
 function versionLabel(version: string, build: number) {
@@ -27,7 +28,8 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [task, setTask] = useState<DeviceUpdateTask | null>();
-  const [taskBusy, setTaskBusy] = useState(false);
+  const action = useSubmitLock();
+  const taskBusy = action.pending && !saving;
   const [endWaitingFor, setEndWaitingFor] = useState<DeviceUpdateTask | null>(null);
   const [confirmRetry, setConfirmRetry] = useState<string | null>(null);
   const [review, setReview] = useState<UpdateRetryReview | null>(null);
@@ -39,7 +41,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   const reviewed = timedOut && review && review.taskId === task?.id &&
     review.epoch === policy?.update_policy_epoch && review.revision === policy.update_channel_rev ? review : null;
   useEffect(() => {
-    if (!deviceId || taskBusy) return;
+    if (!deviceId || action.pending) return;
     let disposed = false;
     let timeout = 0;
     let inFlight = false;
@@ -74,7 +76,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
       window.clearTimeout(timeout);
       window.removeEventListener("xdesk:update-task", onTaskChanged);
     };
-  }, [deviceId, taskBusy]);
+  }, [deviceId, action.pending]);
   const status = !policy || policy.reported_update_channel_rev === null ? "updatePolicyUnreported"
     : policy.reported_update_channel_rev < policy.update_channel_rev ? "updatePolicyPending"
     : policy.reported_update_channel === policy.effective_update_channel ? "updatePolicyApplied" : "updatePolicyModified";
@@ -83,84 +85,98 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   const canSave = changed || status === "updatePolicyModified";
   const accountDefault = policies?.snapshot?.account_update_channel;
   const statusClass = status === "updatePolicyApplied"
-    ? "bg-emerald-surface text-emerald-text dark:bg-online/15 dark:text-online"
+    ? "bg-emerald-surface text-emerald-text"
     : status === "updatePolicyPending"
-      ? "bg-warning/15 text-warning-text dark:text-warning"
+      ? "bg-warning/15 text-warning-text"
       : "bg-card  text-muted-foreground ";
 
-  async function save() {
+  function save() {
     if (!policy || !canSave || saving || taskBusy) return;
-    setSaving(true);
-    setError("");
-    try {
-      await saveDeviceUpdatePolicy(policy.device_id, channel, locked);
-      await policies?.refresh();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : tr("requestFailed"));
-    } finally {
-      setSaving(false);
-    }
+    return action.run(async signal => {
+      setSaving(true);
+      setError("");
+      try {
+        await saveDeviceUpdatePolicy(policy.device_id, channel, locked);
+        if (signal.aborted) return;
+        await policies?.refresh();
+        if (!signal.aborted) onClose();
+      } catch (err) {
+        if (!signal.aborted) setError(err instanceof Error ? err.message : tr("requestFailed"));
+      } finally {
+        if (!signal.aborted) setSaving(false);
+      }
+    });
   }
 
   // The first request after confirming installer exit is read-only. Recheck
   // both the task and the reported version before the separate schedule click.
-  async function scheduleOrReview(retryId?: string) {
+  function scheduleOrReview(retryId?: string) {
     if (!deviceId || !policy || taskBusy || saving || changed) return;
-    const token = getStoredToken();
-    const server = getServerBaseUrl();
-    setTaskBusy(true);
-    setError("");
-    try {
-      const [current, snapshot] = await Promise.all([
-        fetchDeviceUpdateTask(deviceId), retryId ? fetchUpdatePolicies() : undefined,
-      ]);
-      if (token !== getStoredToken() || server !== getServerBaseUrl()) return;
-      if (!current || current.device_id === deviceId) setTask(current);
-      if (retryId) {
-        const report = snapshot?.devices.find(d => d.device_id === deviceId);
-        const next = reviewTimedOutUpdate(policy, retryId, current, report);
-        setReview(next);
-        if (!next) {
+    return action.run(async signal => {
+      const token = getStoredToken();
+      const server = getServerBaseUrl();
+      const currentSession = () => !signal.aborted && token === getStoredToken() && server === getServerBaseUrl();
+      setError("");
+      try {
+        const [current, snapshot] = await Promise.all([
+          fetchDeviceUpdateTask(deviceId), retryId ? fetchUpdatePolicies() : undefined,
+        ]);
+        if (!currentSession()) return;
+        if (!current || current.device_id === deviceId) setTask(current);
+        if (retryId) {
+          const report = snapshot?.devices.find(d => d.device_id === deviceId);
+          const next = reviewTimedOutUpdate(policy, retryId, current, report);
+          setReview(next);
+          if (!next) {
+            setError(tr("updateTaskReviewRequired"));
+            void policies?.refresh();
+            return;
+          }
+          if (!reviewed || reviewed.version !== next.version || reviewed.buildCode !== next.buildCode) return;
+        } else if (current && (current.device_id !== deviceId || !canScheduleUpdate(current.status))) {
           setError(tr("updateTaskReviewRequired"));
-          void policies?.refresh();
           return;
         }
-        if (!reviewed || reviewed.version !== next.version || reviewed.buildCode !== next.buildCode) return;
-      } else if (current && (current.device_id !== deviceId || !canScheduleUpdate(current.status))) {
-        setError(tr("updateTaskReviewRequired"));
-        return;
+        const nextTask = await createDeviceUpdateTask(deviceId);
+        if (!currentSession()) return;
+        setTask(nextTask);
+        setReview(null);
+        void policies?.refresh();
+      } catch (err) {
+        if (!currentSession()) return;
+        setReview(null);
+        setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed"));
       }
-      setTask(await createDeviceUpdateTask(deviceId));
-      setReview(null);
-      void policies?.refresh();
-    } catch (err) {
-      setReview(null);
-      setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed"));
-    } finally {
-      setTaskBusy(false);
-    }
+    });
   }
 
-  async function cancelTask(current: DeviceUpdateTask, endWaiting = false) {
+  function cancelTask(current: DeviceUpdateTask, endWaiting = false) {
     if (!deviceId || current.device_id !== deviceId || current.id !== task?.id || taskBusy || saving) return;
-    setTaskBusy(true);
-    setError("");
-    try {
-      await cancelDeviceUpdateTask(deviceId, current.id, endWaiting);
-      setTask({ ...current, status: "canceled" });
-      void policies?.refresh();
-    } catch (err) {
-      setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed"));
-    } finally {
-      setTaskBusy(false);
-    }
+    return action.run(async signal => {
+      setError("");
+      try {
+        await cancelDeviceUpdateTask(deviceId, current.id, endWaiting);
+        if (signal.aborted) return;
+        setTask({ ...current, status: "canceled" });
+        void policies?.refresh();
+      } catch (err) {
+        if (!signal.aborted) setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed"));
+      }
+    });
   }
 
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !saving && !taskBusy) onClose(); }}>
-      <DeviceDialogContent>
-        <Dialog.Title className="section-title">{tr("updateChannel")}</Dialog.Title>
+      <DeviceDialogContent title={tr("updateChannel")} actions={policy ? (
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saving || taskBusy}>{tr("cancel")}</Button>
+          <Button variant="primary" onClick={() => void save()} disabled={saving || taskBusy || !canSave}>
+            {tr(changed || status !== "updatePolicyModified" ? "save" : "resendUpdatePolicy")}
+          </Button>
+        </>
+      ) : (
+        <Button variant="secondary" onClick={onClose}>{tr("close")}</Button>
+      )}>
         <Dialog.Description asChild>
           {policy ? (
             <div className="space-y-2">
@@ -185,7 +201,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
             </InlineFeedback>
           )}
         </Dialog.Description>
-        {policy ? (
+        {policy && (
           <>
             <SegmentedControl ariaLabel={tr("updateChannel")} value={channel}
               onChange={value => { setChannel(value); if (!value) setLocked(false); }}
@@ -232,15 +248,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
               </div>
             </div>
             {error && <InlineFeedback tone="error" className="text-xs">{error}</InlineFeedback>}
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={onClose} disabled={saving || taskBusy}>{tr("cancel")}</Button>
-              <Button variant="primary" onClick={() => void save()} disabled={saving || taskBusy || !canSave}>
-                {tr(changed || status !== "updatePolicyModified" ? "save" : "resendUpdatePolicy")}
-              </Button>
-            </div>
           </>
-        ) : (
-          <Button variant="secondary" className="self-end" onClick={onClose}>{tr("close")}</Button>
         )}
       </DeviceDialogContent>
       <ConfirmDialog open={confirmRetry !== null && confirmRetry === task?.id}

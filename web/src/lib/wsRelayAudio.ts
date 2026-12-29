@@ -13,15 +13,17 @@ class XDeskPcmProcessor extends AudioWorkletProcessor {
     this.port.onmessage = (e) => {
       const { l, r } = e.data;
       if (!l || l.length === 0) return;
-      const n = l.length;
       const rr = r || l;
       const queued = (this.writeIdx - this.readIdx) & this.mask;
+      const start = Math.max(0, l.length - 6144);
+      const n = l.length - start;
       if (queued + n > 6144) {
-        this.readIdx = (this.writeIdx - 1920) & this.mask;
+        const keep = Math.min(queued, 1920, 6144 - n);
+        this.readIdx = (this.writeIdx - keep) & this.mask;
       }
-      for (let i = 0; i < n; i++) {
+      for (let i = start; i < l.length; i++) {
         this.left[this.writeIdx] = l[i];
-        this.right[this.writeIdx] = rr[i];
+        this.right[this.writeIdx] = rr[i] ?? l[i];
         this.writeIdx = (this.writeIdx + 1) & this.mask;
       }
     };
@@ -72,12 +74,15 @@ export class WSRelayAudioOutput {
   private workletNode: AudioWorkletNode | null = null;
   private workletReady = false;
   private nextAudioTime = 0;
+  private autoplayTimer?: number;
+  private resumeAttempt = 0;
   private enabled: boolean;
   private closed = false;
 
   constructor(
     initialEnabled: boolean,
     private onBlocked?: (message: MessageKey, autoplayBlocked?: boolean) => void,
+    private onGestureWait?: (waiting: boolean) => void,
   ) {
     this.enabled = initialEnabled;
   }
@@ -131,11 +136,25 @@ export class WSRelayAudioOutput {
       }
       const ctx = this.audioCtx;
       if (ctx.state === "suspended") {
+        const attempt = ++this.resumeAttempt;
+        window.clearTimeout(this.autoplayTimer);
         const blocked = () => {
-          if (ctx === this.audioCtx && ctx.state !== "running") this.fail("clickToEnableAudio", true);
+          if (attempt !== this.resumeAttempt || ctx !== this.audioCtx) return;
+          window.clearTimeout(this.autoplayTimer);
+          if (ctx.state === "suspended") this.fail("clickToEnableAudio", true);
         };
-        void ctx.resume().catch(blocked);
-        window.setTimeout(blocked, 800);
+        void ctx.resume().then(() => {
+          if (attempt !== this.resumeAttempt) return;
+          window.clearTimeout(this.autoplayTimer);
+          if (ctx.state === "running") this.onGestureWait?.(false);
+        }, blocked);
+        // An activated context may need time to cold-start the audio device.
+        if (navigator.userActivation?.hasBeenActive === false) {
+          this.autoplayTimer = window.setTimeout(() => {
+            if (attempt === this.resumeAttempt && ctx.state === "suspended" &&
+                navigator.userActivation?.hasBeenActive === false) this.onGestureWait?.(true);
+          }, 3000);
+        }
       }
       return true;
     } catch {
@@ -211,7 +230,7 @@ export class WSRelayAudioOutput {
       this.audioDecoder.decode(
         new EncodedAudioChunk({
           type: "key",
-          timestamp: performance.now() * 1000,
+          timestamp: Math.round(performance.now() * 1000),
           data: opusBytes,
         }),
       );
@@ -221,6 +240,8 @@ export class WSRelayAudioOutput {
   }
 
   release(): void {
+    this.resumeAttempt++;
+    window.clearTimeout(this.autoplayTimer);
     this.workletReady = false;
     if (this.workletNode) {
       try {

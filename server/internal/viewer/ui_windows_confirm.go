@@ -4,12 +4,14 @@ package viewer
 
 import (
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
 
 type winShadcnConfirmState struct {
 	mu           sync.Mutex
+	active       atomic.Bool
 	title        string
 	desc         string
 	confirmLabel string
@@ -219,7 +221,7 @@ func winShadcnConfirmProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			winConfirmState.mu.Unlock()
 			return 0
 		}
-	case wmKillFocus:
+	case wmKillFocus, wmClose, wmDestroy:
 		winConfirmState.mu.Lock()
 		winConfirmState.confirmed = false
 		winConfirmState.done = true
@@ -231,6 +233,10 @@ func winShadcnConfirmProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 }
 
 func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) bool {
+	if !winConfirmState.active.CompareAndSwap(false, true) {
+		return false
+	}
+	defer winConfirmState.active.Store(false)
 	registerWinShadcnConfirmClass()
 	dpi := winDPI(parentHwnd)
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
@@ -308,12 +314,11 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 
-	procDestroyWindow.Call(hwnd)
-	procSetFocus.Call(parentHwnd)
-
 	winConfirmState.mu.Lock()
-	ok := winConfirmState.confirmed
+	ok := winConfirmState.done && winConfirmState.confirmed
 	winConfirmState.dwmBorder = false
 	winConfirmState.mu.Unlock()
+	procDestroyWindow.Call(hwnd)
+	procSetFocus.Call(parentHwnd)
 	return ok
 }

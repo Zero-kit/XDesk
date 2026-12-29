@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -88,17 +89,24 @@ func (s *Session) SendMouseWheel(delta int) {
 }
 
 func (s *Session) SendMouseWheelXY(dx, dy int) {
+	s.sendMouseWheelIf(dx, dy, nil)
+}
+
+func (s *Session) sendMouseWheelIf(dx, dy int, valid func() bool) {
 	if dx == 0 && dy == 0 {
 		return
 	}
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
-	s.flushInputReleaseLocked()
-	if active := s.routed(); active != s {
-		active.SendMouseWheelXY(dx, dy)
+	if valid != nil && !valid() {
 		return
 	}
-	if s.ViewOnly() || s.hidden.Load() {
+	s.flushInputReleaseLocked()
+	if active := s.routed(); active != s {
+		active.sendMouseWheelIf(dx, dy, valid)
+		return
+	}
+	if s.ViewOnly() || s.hidden.Load() || (valid != nil && !valid()) {
 		return
 	}
 	pkt := stream.EncodeMouseWheel(dx, dy)
@@ -185,17 +193,24 @@ func (keys keyBindings) dispatch(physical uint16, down, swap bool, send func(any
 }
 
 func (s *Session) SendKey(vk uint16, down bool) {
+	s.sendKeyIf(vk, down, nil)
+}
+
+func (s *Session) sendKeyIf(vk uint16, down bool, valid func() bool) {
 	if vk == 0 || vk > 0xff {
 		return
 	}
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
-	s.flushInputReleaseLocked()
-	if active := s.routed(); active != s {
-		active.SendKey(vk, down)
+	if valid != nil && !valid() {
 		return
 	}
-	if s.ViewOnly() || s.hidden.Load() {
+	s.flushInputReleaseLocked()
+	if active := s.routed(); active != s {
+		active.sendKeyIf(vk, down, valid)
+		return
+	}
+	if s.ViewOnly() || s.hidden.Load() || (valid != nil && !valid()) {
 		return
 	}
 	if s.heldKeys == nil {
@@ -253,17 +268,10 @@ func (s *Session) SelectDisplay(id uint32) bool {
 }
 
 func (s *Session) SendShortcut(combo string) {
-	if active := s.routed(); active != s {
-		active.SendShortcut(combo)
-		return
-	}
 	s.sendControlPacket(map[string]any{"type": "shortcut", "combo": combo})
 }
 
 func (s *Session) SendTypeText(text string) bool {
-	if active := s.routed(); active != s {
-		return active.SendTypeText(text)
-	}
 	return text != "" && s.sendControlPacket(map[string]any{"type": "input.type", "text": text})
 }
 
@@ -501,10 +509,6 @@ func (s *Session) RefreshStream() {
 }
 
 func (s *Session) SendPowerAction(action string) {
-	if active := s.routed(); active != s {
-		active.SendPowerAction(action)
-		return
-	}
 	if !s.sendControlPacket(map[string]any{"type": "system.power", "action": action}) {
 		return
 	}
@@ -515,17 +519,39 @@ func (s *Session) SendPowerAction(action string) {
 	if label == "" {
 		label = action
 	}
-	s.notifyTransientStatus(Localized("已发送电源指令: ", "Power command sent: ")+label, 2*time.Second)
+	s.routed().notifyTransientStatus(Localized("已发送电源指令: ", "Power command sent: ")+label, 2*time.Second)
 }
 
 type privacyRequest struct {
 	id string
 	on bool
+
+	mu    sync.Mutex
+	timer *time.Timer
+}
+
+func (req *privacyRequest) stop() {
+	if req == nil {
+		return
+	}
+	req.mu.Lock()
+	defer req.mu.Unlock()
+	if req.timer != nil {
+		req.timer.Stop()
+		req.timer = nil
+	}
+}
+
+func (s *Session) clearPrivacyRequest() {
+	s.privacyPending.Swap(nil).stop()
 }
 
 // Privacy is host-wide. Read menu checkmarks from the host's last known state,
 // and only show success for a complete response matching our own request.
 func (s *Session) SetPrivacyBlackout(on bool) bool {
+	if s.closing.Load() {
+		return false
+	}
 	if m := s.handover; m != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -533,12 +559,17 @@ func (s *Session) SetPrivacyBlackout(on bool) bool {
 	if active := s.routed(); active != s {
 		return active.SetPrivacyBlackout(on)
 	}
-	if s.ViewOnly() {
+	if s.ViewOnly() || s.closing.Load() {
 		return false
 	}
+	attempt := s.attempt.Load()
 	req := &privacyRequest{id: randomSessionID(), on: on}
 	if !s.privacyPending.CompareAndSwap(nil, req) {
 		s.notifyTransientStatus(Localized("等待远端确认隐私模式", "Waiting for the host to confirm privacy mode"), 2*time.Second)
+		return false
+	}
+	if !s.live(attempt) {
+		s.privacyPending.CompareAndSwap(req, nil)
 		return false
 	}
 	if !s.sendControlPacket(map[string]any{"type": "privacy.toggle", "id": req.id, "enabled": on}) {
@@ -546,11 +577,15 @@ func (s *Session) SetPrivacyBlackout(on bool) bool {
 		s.notifyTransientStatus(Localized("隐私模式请求发送失败", "Could not send privacy request"), 3*time.Second)
 		return false
 	}
-	time.AfterFunc(10*time.Second, func() {
-		if s.privacyPending.CompareAndSwap(req, nil) {
-			s.notifyTransientStatus(Localized("未收到远端确认，请检查隐私模式", "No reply from host. Check privacy mode."), 4*time.Second)
-		}
-	})
+	req.mu.Lock()
+	if s.privacyPending.Load() == req {
+		req.timer = time.AfterFunc(10*time.Second, func() {
+			if s.privacyPending.CompareAndSwap(req, nil) && s.live(attempt) {
+				s.notifyTransientStatus(Localized("未收到远端确认，请检查隐私模式", "No reply from host. Check privacy mode."), 4*time.Second)
+			}
+		})
+	}
+	req.mu.Unlock()
 	return true
 }
 
@@ -560,6 +595,7 @@ func (s *Session) receivePrivacyState(id string, enabled, complete bool) {
 	if req == nil || req.id != id || !s.privacyPending.CompareAndSwap(req, nil) {
 		return
 	}
+	req.stop()
 	if !complete || enabled != req.on {
 		s.notifyTransientStatus(Localized("远端隐私模式未完全生效，请检查屏幕和声音", "Privacy change incomplete. Check the host display and audio."), 4*time.Second)
 	} else if enabled {

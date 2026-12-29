@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,8 +25,8 @@ type fileReceiver struct {
 	mu          sync.Mutex
 	id          string
 	name        string
-	destPath    string
 	tmpPath     string
+	partKey     string
 	expectedSHA string
 	file        *os.File
 	size        int64
@@ -73,7 +73,10 @@ func sanitizeTransferFilename(name string) string {
 	return out
 }
 
-func resolveTransferDir() (string, error) {
+func resolveTargetDir(targetDir string) string {
+	if dir := strings.TrimSpace(targetDir); dir != "" {
+		return filepath.Clean(dir)
+	}
 	home := activeUserHomeDir()
 	if home == "" {
 		var err error
@@ -82,32 +85,27 @@ func resolveTransferDir() (string, error) {
 			home = os.TempDir()
 		}
 	}
-	dir := filepath.Join(home, "Downloads", "XDesk")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	return dir, nil
+	return filepath.Join(home, "Downloads", "XDesk")
 }
 
-func resolveTargetDir(targetDir string) (string, error) {
-	if cleanDir := strings.TrimSpace(targetDir); cleanDir != "" {
-		dir := filepath.Clean(cleanDir)
-		return dir, os.MkdirAll(dir, 0o755)
-	}
-	return resolveTransferDir()
-}
+var errTransferNamesExhausted = errors.New("file_names_exhausted")
+var activeUploadParts sync.Map
 
-func uniqueDestPath(dir, name string) string {
+func chooseDestPath(dir, name string, claim func(string) error) (string, error) {
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	candidate := filepath.Join(dir, name)
-	for i := 1; i < 1000; i++ {
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			return candidate
+	for i := 0; i <= 999; i++ {
+		candidate := filepath.Join(dir, name)
+		if i != 0 {
+			candidate = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
 		}
-		candidate = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if err := claim(candidate); err == nil {
+			return candidate, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
 	}
-	return candidate
+	return "", errTransferNamesExhausted
 }
 
 func validTransferSHA(sha string) bool {
@@ -130,10 +128,13 @@ func (fr *fileReceiver) resetLocked(removePart bool) {
 	if removePart && fr.tmpPath != "" {
 		_ = os.Remove(fr.tmpPath)
 	}
+	if fr.partKey != "" {
+		activeUploadParts.Delete(fr.partKey)
+	}
 	fr.tmpPath = ""
+	fr.partKey = ""
 	fr.id = ""
 	fr.name = ""
-	fr.destPath = ""
 	fr.expectedSHA = ""
 	fr.size = 0
 	fr.received = 0
@@ -162,14 +163,11 @@ func (fr *fileReceiver) probe(name, targetDir string, size int64, sha256Hex stri
 	if !validTransferSHA(sha) || size <= 0 || size > maxTransferFileBytes {
 		return 0
 	}
-	dir, err := resolveTargetDir(targetDir)
-	if err != nil {
-		return 0
-	}
+	dir := resolveTargetDir(targetDir)
 	cleanName := sanitizeTransferFilename(name)
 	tmp := resumablePartPath(dir, cleanName, sha)
-	st, err := os.Stat(tmp)
-	if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() >= size {
+	st, err := os.Lstat(tmp)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() >= size {
 		return 0
 	}
 	return (st.Size() / fsChunkBytes) * fsChunkBytes
@@ -193,22 +191,51 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 	if !validTransferSHA(sha) {
 		return fmt.Errorf("file_checksum")
 	}
-	dir, err := resolveTargetDir(targetDir)
+	dir := resolveTargetDir(targetDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
 	}
 	cleanName := sanitizeTransferFilename(name)
-	dest := uniqueDestPath(dir, cleanName)
+	if _, err := chooseDestPath(dir, cleanName, func(path string) error {
+		_, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil
+		case err == nil:
+			return os.ErrExist
+		default:
+			return err
+		}
+	}); err != nil {
+		return err
+	}
 	tmp := resumablePartPath(dir, cleanName, sha)
+	partKey := strings.ToLower(tmp)
+	if _, busy := activeUploadParts.LoadOrStore(partKey, struct{}{}); busy {
+		return errors.New("file_upload_busy")
+	}
+	defer func() {
+		if fr.partKey == "" {
+			activeUploadParts.Delete(partKey)
+		}
+	}()
 
 	var f *os.File
 	if offset > 0 {
+		meta, err := os.Lstat(tmp)
+		if err != nil || !meta.Mode().IsRegular() {
+			return errors.New("file_resume_unavailable")
+		}
 		f, err = os.OpenFile(tmp, os.O_RDWR, 0)
 		if err != nil {
 			return fmt.Errorf("file_resume_unavailable")
 		}
 		partial, statErr := f.Stat()
-		if statErr != nil || !partial.Mode().IsRegular() || partial.Size() < offset {
+		if statErr != nil || !os.SameFile(meta, partial) || partial.Size() < offset {
 			_ = f.Close()
 			return fmt.Errorf("file_resume_unavailable")
 		}
@@ -220,7 +247,17 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 			return fmt.Errorf("file_resume_unavailable")
 		}
 	} else {
-		f, err = os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if info, err := os.Lstat(tmp); err == nil {
+			if !info.Mode().IsRegular() {
+				return errors.New("file_resume_unavailable")
+			}
+			if err := os.Remove(tmp); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		f, err = os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
 		if err != nil {
 			return err
 		}
@@ -228,8 +265,8 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 
 	fr.id = id
 	fr.name = cleanName
-	fr.destPath = dest
 	fr.tmpPath = tmp
+	fr.partKey = partKey
 	fr.expectedSHA = sha
 	fr.file = f
 	fr.size = size
@@ -259,14 +296,12 @@ func (fr *fileReceiver) addChunk(id string, index int, raw []byte) (done bool, s
 		return false, "", nil
 	}
 
-	dest := fr.destPath
 	tmp := fr.tmpPath
+	name := fr.name
 	expectedSHA := fr.expectedSHA
 	_ = fr.file.Close()
 	fr.file = nil
-	fr.tmpPath = ""
-	fr.id = ""
-	fr.expectedSHA = ""
+	defer fr.resetLocked(false)
 
 	gotSHA, serr := computeFileSHA256(tmp)
 	if serr != nil || gotSHA != expectedSHA {
@@ -274,7 +309,10 @@ func (fr *fileReceiver) addChunk(id string, index int, raw []byte) (done bool, s
 		return true, "", fmt.Errorf("file_checksum")
 	}
 
-	if err := os.Rename(tmp, dest); err != nil {
+	dest, err := chooseDestPath(filepath.Dir(tmp), name, func(path string) error {
+		return publishUpload(tmp, path, fr.size, expectedSHA)
+	})
+	if err != nil {
 		_ = os.Remove(tmp)
 		return true, "", err
 	}

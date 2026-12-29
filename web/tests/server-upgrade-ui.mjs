@@ -76,10 +76,17 @@ try {
   await upgrade.locator("summary").click();
   await upgrade.getByRole("button", { name: "Check for server updates" }).click();
   await upgrade.getByText("Server release notes", { exact: true }).waitFor();
-  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText: async value => { document.body.dataset.copiedCommand = value; } },
-  }));
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async () => { throw new Error("Clipboard unavailable"); } },
+    });
+    document.execCommand = command => {
+      const input = document.querySelector("textarea[readonly]");
+      if (command !== "copy" || !input || input.selectionEnd !== input.value.length) return false;
+      document.body.dataset.copiedCommand = input.value;
+      return true;
+    };
+  });
   await upgrade.getByRole("button", { name: "Copy Docker Compose upgrade command" }).click();
   assert.equal(await page.locator("body").getAttribute("data-copied-command"), "docker compose pull && docker compose up -d");
   console.log("Verified administrator-only server upgrade placement, version check and command copy.");

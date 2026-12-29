@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -28,15 +29,6 @@ type remoteFSEntry struct {
 
 // Limit concurrent remote file/folder downloads so repeated large directory zips cannot exhaust /tmp.
 var fsGetSem = make(chan struct{}, 2)
-
-func init() {
-	// Clean up any stale temporary zip archives left behind by an unclean host exit.
-	if matches, err := filepath.Glob(filepath.Join(os.TempDir(), "xdesk-dir-*.zip")); err == nil {
-		for _, p := range matches {
-			_ = os.Remove(p)
-		}
-	}
-}
 
 func listWindowsDrives() []remoteFSEntry {
 	var out []remoteFSEntry
@@ -214,42 +206,55 @@ func zipDirToTempFile(ctx context.Context, srcDir string, maxBytes int64) (strin
 	return tmpPath, fi.Size(), nil
 }
 
+type fsDownload struct {
+	cancel context.CancelFunc
+	rate   int
+}
+
 func (ps *peerSession) registerFSGet(id string, rate int) (context.Context, func()) {
 	parent := ps.rootCtx
 	if parent == nil {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
+	download := &fsDownload{cancel: cancel, rate: rate}
 	ps.fsCancelMu.Lock()
-	if ps.fsCancels == nil {
-		ps.fsCancels = make(map[string]context.CancelFunc)
-		ps.fsRates = make(map[string]int)
+	if ps.fsDownloads == nil {
+		ps.fsDownloads = make(map[string]*fsDownload)
 	}
-	if old := ps.fsCancels[id]; old != nil {
-		old()
+	if old := ps.fsDownloads[id]; old != nil {
+		old.cancel()
 	}
-	ps.fsCancels[id] = cancel
-	ps.fsRates[id] = rate
+	ps.fsDownloads[id] = download
 	ps.fsCancelMu.Unlock()
 	return ctx, func() {
 		ps.fsCancelMu.Lock()
-		if ctx.Err() == nil {
-			delete(ps.fsCancels, id)
-			delete(ps.fsRates, id)
+		if ps.fsDownloads[id] == download {
+			delete(ps.fsDownloads, id)
 		}
-		cancel()
 		ps.fsCancelMu.Unlock()
+		cancel()
 	}
 }
 
 func (ps *peerSession) cancelFSGet(id string) {
 	ps.fsCancelMu.Lock()
-	if fn := ps.fsCancels[id]; fn != nil {
-		fn()
-		delete(ps.fsCancels, id)
-		delete(ps.fsRates, id)
+	if download := ps.fsDownloads[id]; download != nil {
+		download.cancel()
+		delete(ps.fsDownloads, id)
 	}
 	ps.fsCancelMu.Unlock()
+}
+
+func waitForDownload(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
 }
 
 func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath string, reqOffset int64) {
@@ -390,14 +395,24 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 			return
 		}
 		remaining -= int64(n)
+		if remaining == 0 {
+			break
+		}
 		ps.fsCancelMu.Lock()
-		rate := ps.fsRates[id]
+		rate := 0
+		if download := ps.fsDownloads[id]; download != nil {
+			rate = download.rate
+		}
 		ps.fsCancelMu.Unlock()
+		var delay time.Duration
 		if rate > 0 {
 			rate = max(64*1024, rate)
-			time.Sleep(time.Duration(n) * time.Second / time.Duration(rate))
+			delay = time.Duration(n) * time.Second / time.Duration(rate)
 		} else if idx%8 == 7 {
-			time.Sleep(2 * time.Millisecond)
+			delay = 2 * time.Millisecond
+		}
+		if delay > 0 && !waitForDownload(dlCtx, delay) {
+			return
 		}
 	}
 	completed = remaining == 0
@@ -481,12 +496,16 @@ func (a *Agent) handleFSRename(ps *peerSession, reqPath, newName string) {
 		return
 	}
 	dst := filepath.Join(filepath.Dir(clean), safeName)
-	err := os.Rename(clean, dst)
+	err := renameNoReplace(clean, dst)
 	a.auditFileResult(ps, "rename", err == nil)
 	res := map[string]any{"type": "fs.op.res", "ok": err == nil, "path": dst}
 	if err != nil {
-		res["error"] = err.Error()
+		if errors.Is(err, fs.ErrExist) {
+			res["error"] = "file_name_exists"
+		} else {
+			res["error"] = err.Error()
+		}
 	}
-	payload, _ := json.Marshal(res)
+	payload, _ := messages.Marshal(res)
 	a.sendCtrlJSON(ps, payload)
 }

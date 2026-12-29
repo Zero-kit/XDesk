@@ -4,11 +4,12 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import type { StreamStats } from "../../hooks/useStreamStatsAndAbr";
 import type { StreamRates } from "../../lib/streamControl";
 import { getServerBaseUrl } from "../../lib/platform";
+import { readStreamSetting, writeStreamSetting } from "../../lib/streamStorage";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 
 function useMetricsPanel() {
-  const [compact, setCompact] = useState(() => localStorage.getItem("xdesk.metrics.mode") !== "full");
-  const [corner, setCorner] = useState(() => localStorage.getItem("xdesk.metrics.corner") || "bottom-left");
+  const [compact, setCompact] = useState(() => readStreamSetting("xdesk.metrics.mode") !== "full");
+  const [corner, setCorner] = useState(() => readStreamSetting("xdesk.metrics.corner") || "bottom-left");
   const panel = useRef<HTMLElement>(null);
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const handle = {
@@ -33,7 +34,7 @@ function useMetricsPanel() {
         (e.clientY < window.innerHeight / 2 ? "top" : "bottom") +
         (e.clientX < window.innerWidth / 2 ? "-left" : "-right");
       setCorner(next);
-      localStorage.setItem("xdesk.metrics.corner", next);
+      writeStreamSetting("xdesk.metrics.corner", next);
     },
     onPointerCancel() {
       drag.current = null;
@@ -42,7 +43,7 @@ function useMetricsPanel() {
     onClick(e: React.MouseEvent<HTMLButtonElement>) {
       if (e.detail && drag.current?.moved) return;
       setCompact(!compact);
-      localStorage.setItem("xdesk.metrics.mode", compact ? "full" : "compact");
+      writeStreamSetting("xdesk.metrics.mode", compact ? "full" : "compact");
     },
   };
   return { compact, panel, corner, handle };
@@ -129,7 +130,7 @@ export function StreamMetricsOverlay({
     stats.rttMs === null
       ? "text-card-foreground "
       : stats.rttMs <= 35
-        ? "text-emerald-text dark:text-online"
+        ? "text-emerald-text"
         : stats.rttMs <= 80
           ? "text-warning"
           : "text-hud-danger";
@@ -222,7 +223,7 @@ export function StreamMetricsOverlay({
               </span>
             </span>
             <span className="flex items-center gap-1.5 shrink-0">
-              <span className="px-1.5 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/35 dark:text-online text-[10px] font-medium leading-none">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:border-online/35 text-[10px] font-medium leading-none">
                 {modeLabel}
               </span>
               <span className="px-1.5 py-0.5 rounded bg-muted border border-border text-card-foreground font-mono text-[10px] font-semibold leading-none">
@@ -269,7 +270,7 @@ export function StreamMetricsOverlay({
               <div
                 className={`font-mono text-[13px] font-semibold truncate ${
                   audioOn && !rates.audioFailed
-                    ? "text-emerald-text dark:text-online"
+                    ? "text-emerald-text"
                     : "text-muted-foreground "
                 }`}
               >
@@ -301,7 +302,7 @@ export function StreamMetricsOverlay({
 
           {/* Collapsible WebRTC Debug Details */}
           {expanded && (
-            <div className="mx-3 mb-2 pt-2 border-t border-border font-mono text-[11px] text-card-foreground tabular-nums grid grid-cols-[auto_minmax(0,1fr)] [&>span]:min-w-0 [&>span]:break-all gap-x-4 gap-y-1 [&>span:nth-child(even)]:text-right">
+            <div className="mx-3 mb-2 pt-2 border-t border-border font-mono text-[11px] text-card-foreground tabular-nums grid grid-cols-[auto_minmax(0,1fr)] [&>span]:min-w-0 [&>span]:break-all gap-x-4 gap-y-1 [&>span:nth-of-type(even)]:text-right">
               {connectedEndpoint && (
                 <>
                   <span className="text-muted-foreground">{endpointLabel}</span>
@@ -324,7 +325,7 @@ export function StreamMetricsOverlay({
               <span className="text-muted-foreground">{tr("audioBitrate")}</span>
               <span>{audioOn ? (stats.audioKbps != null ? `${stats.audioKbps.toFixed(1)} kbps` : "—") : tr("muted")}</span>
               {codecNote && !fixedProfile && (
-                <span className="col-span-2 text-hud-muted whitespace-normal [overflow-wrap:anywhere]">{codecNote}</span>
+                <p className="col-span-2 text-hud-muted whitespace-normal [overflow-wrap:anywhere]">{codecNote}</p>
               )}
               {hostPipeline && (
                 <>
@@ -361,7 +362,7 @@ export function StreamMetricsOverlay({
             type="button"
             aria-expanded={expanded}
             onClick={onToggleExpanded}
-            className="w-full h-6 px-3 border-t border-border bg-muted/60 hover:bg-muted text-[10px] font-medium text-muted-foreground flex items-center justify-between transition-colors"
+            className="w-full min-h-6 px-3 border-t border-border bg-muted/60 hover:bg-muted text-[10px] font-medium text-muted-foreground flex items-center justify-between transition-colors [@media(any-pointer:coarse)]:min-h-10"
           >
             <span>{expanded ? tr("hideDebugDetails") : tr("showDebugDetails")}</span>
             {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}

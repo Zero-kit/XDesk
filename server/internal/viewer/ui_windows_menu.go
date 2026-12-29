@@ -59,9 +59,21 @@ type winShadcnMenuState struct {
 	rects                       []winRect
 	hoverIdx                    int
 	offset, maxOffset, viewport int32
+	wheelRemainder              int32
 	selected                    uintptr
 	done                        bool
 	dwmBorder                   bool
+}
+
+func (s *winShadcnMenuState) scrollWheel(delta int32) {
+	const wheelDelta = 120
+	delta += s.wheelRemainder
+	offset := s.offset - delta/wheelDelta
+	s.offset = max(0, min(s.maxOffset, offset))
+	s.wheelRemainder = delta % wheelDelta
+	if (s.offset == 0 && delta > 0) || (s.offset == s.maxOffset && delta < 0) {
+		s.wheelRemainder = 0
+	}
 }
 
 var (
@@ -304,9 +316,9 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		winMenuState.mu.Unlock()
 		return 0
 	case wmMouseWheel:
-		delta := int32(int16(wParam>>16)) * scaleDPI(48, winDPI(hwnd)) / 120
+		delta := int32(int16(wParam>>16)) * scaleDPI(48, winDPI(hwnd))
 		winMenuState.mu.Lock()
-		winMenuState.offset = max(0, min(winMenuState.maxOffset, winMenuState.offset-delta))
+		winMenuState.scrollWheel(delta)
 		winMenuState.hoverIdx = -1
 		winMenuState.mu.Unlock()
 		procInvalidateRect.Call(hwnd, 0, 0)
@@ -424,6 +436,7 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 	winMenuState.items = items
 	winMenuState.rects = rects
 	winMenuState.offset, winMenuState.maxOffset, winMenuState.viewport = 0, contentH-menuH, menuH
+	winMenuState.wheelRemainder = 0
 	winMenuState.mu.Unlock()
 
 	inst, _, _ := procGetModuleHandleW.Call(0)

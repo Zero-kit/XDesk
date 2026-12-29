@@ -191,7 +191,6 @@ jobs:
     steps:
       - name: Queue the independent Pages workflow
         shell: bash
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -199,6 +198,6 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then branch=dev; fi
           if ! gh workflow run publish-update-manifests.yml --repo "$GITHUB_REPOSITORY" \
               --ref "$branch" -f "tag=$GITHUB_REF_NAME"; then
-            echo "::warning::Release $GITHUB_REF_NAME is public. Queue Publish XDesk Update Manifests on $branch manually with that tag."
+            echo "::error::Release $GITHUB_REF_NAME is public. Queue Publish XDesk Update Manifests on $branch manually with that tag."
             exit 1
           fi

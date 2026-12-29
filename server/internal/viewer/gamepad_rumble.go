@@ -12,10 +12,11 @@ const rumbleDuration = 800 * time.Millisecond
 // Feedback can arrive after a game releases its last button. Keep ownership
 // until reset/unplug, then ignore late packets until a new report is sent.
 type gamepadFeedback struct {
-	assigned atomic.Uint32
-	mu       sync.Mutex
-	until    [4]time.Time
-	timer    *time.Timer
+	assigned        atomic.Uint32
+	mu              sync.Mutex
+	until           [4]time.Time
+	timer           *time.Timer
+	timerGeneration uint64
 }
 
 func (s *Session) receiveRumble(index int, large, small uint8) {
@@ -37,7 +38,9 @@ func (s *Session) receiveRumble(index int, large, small uint8) {
 	// XInput has no duration parameter. One timer covers every slot and
 	// renewals update only the deadline. Other backends expire on hardware.
 	if runtime.GOOS == "windows" && f.timer == nil {
-		f.timer = time.AfterFunc(rumbleDuration, s.expireRumble)
+		f.timerGeneration++
+		generation := f.timerGeneration
+		f.timer = time.AfterFunc(rumbleDuration, func() { s.expireRumble(generation) })
 	}
 	s.cb.OnGamepadRumble(index, large, small)
 }
@@ -49,10 +52,13 @@ func (s *Session) stopMotorLocked(index int) {
 	}
 }
 
-func (s *Session) expireRumble() {
+func (s *Session) expireRumble(generation uint64) {
 	f := &s.feedback
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.timer == nil || generation != f.timerGeneration {
+		return
+	}
 	if next := s.expireRumbleLocked(time.Now()); next.IsZero() {
 		f.timer = nil
 	} else {
@@ -88,7 +94,8 @@ func (s *Session) stopRumble() {
 	for i := range f.until {
 		s.stopMotorLocked(i)
 	}
-	if f.timer != nil && f.timer.Stop() {
+	if f.timer != nil {
+		f.timer.Stop()
 		f.timer = nil
 	}
 }

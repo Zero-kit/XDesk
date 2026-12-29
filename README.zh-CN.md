@@ -25,6 +25,8 @@
 
 Web 控制端 v0.6.1 实际运行画面（演示数据）。[观看设备搜索动图](docs/media/device-search-v0.6.1.gif) · 串流内按 `Ctrl/Cmd+Shift+I` 可实时查看传输路径、RTT、码率与帧率，采样口径见[串流性能测试](docs/stream-performance.md)。
 
+WebRTC 媒体时钟、积压恢复和切线期间的输入行为见[串流恢复对照测试](docs/stream-recovery.md)。
+
 ## 为什么选 XDesk
 
 - **单二进制轻量化自建** — 纯 Go 服务端内嵌 Web 控制端、SQLite 数据库、内置 STUN/TURN 与单端口 `/ws/relay` 中转（默认 `:8080`）；仅映射 1 个 TCP 端口（如 `frp`）也能开箱使用。
@@ -51,6 +53,8 @@ Web 控制端 v0.6.1 实际运行画面（演示数据）。[观看设备搜索�
 
 3. **在用来控制的另一台设备上**，用浏览器打开同一个服务端地址，或在 XDesk 客户端填写该地址。登录同一个账号，在「我的设备」找到被控电脑，点「连接」。
 
+Linux 被控端每次最多同步 128 KiB 的剪贴板文本。图片格式、Windows 查看器的文本上限和 Linux 依赖见[用户手册](docs/user-guide.md)。
+
 ### 默认端口
 
 | 端口 | 协议 | 用途 |
@@ -60,6 +64,12 @@ Web 控制端 v0.6.1 实际运行画面（演示数据）。[观看设备搜索�
 | `49152-49252` | UDP | TURN 中继媒体转发端口段 |
 
 自定义端口、Nginx/Caddy 反向代理、外部 TLS 证书、`frp` 单 TCP 穿透、单二进制部署、环境变量表以及升级备份步骤，请参阅 **[部署指南](docs/deployment.md)**。
+
+容器以 UID 10001 运行，挂载的数据目录需允许该用户写入。镜像中的服务端可执行文件由 root 拥有，权限为 `0555`。
+
+从 v0.6.3 升级前，请备份数据库。服务端启动时会在一个事务中将 SQLite 结构从版本 5 升到 6，已有端口转发规则保留为 TCP。详见[升级与恢复步骤](docs/deployment.md#升级与数据备份)。
+
+Windows 桌面端以当前用户权限启动。安装、修复或卸载系统服务时按需请求管理员授权。Windows 被控服务通过本机 DPAPI 加密凭据。可用「修复系统服务」迁移旧凭据。详见 [Windows 系统服务凭据、设备绑定与日志](docs/user-guide.md#windows-系统服务凭据)。
 
 ## 平台与硬件支持
 
@@ -93,15 +103,15 @@ flowchart LR
 
 | 主题 | 文档 |
 | --- | --- |
-| 日常操作、自动虚拟屏、多屏与启动器、手柄震动、端口转发、编码显示与排查 | [使用指南](docs/user-guide.md) |
+| 日常操作、原生查看器菜单、虚拟屏、多屏与启动器、手柄震动、快捷键、端口转发与故障排查 | [使用指南](docs/user-guide.md) |
 | Docker Compose、升级备份、HTTPS/TLS、反代、`frp`、单二进制与环境变量 | [部署指南](docs/deployment.md) |
 | 跨端功能覆盖与验收清单 | [跨端功能矩阵](docs/feature-matrix.md) |
-| 共用配置、多端本地构建、macOS 虚拟手柄签名、回归测试与 CI/CD | [本地构建与发布](docs/development.md) |
+| 本地构建、三平台 CI、Windows 覆盖升级与 macOS 签名 | [本地构建与发布](docs/development.md) |
 | 总体架构、协议与仓库结构 | [DESIGN.md](DESIGN.md) |
-| 传输选择、穿透演进与串流恢复 | [P2P 与传输层](docs/p2p-transport-architecture.md) · [串流恢复](docs/stream-recovery.md) |
-| 虚拟显示器与本地 TCP / UDP 端口转发 | [虚拟显示器指南](docs/virtual-display.md) · [本地端口转发](docs/port-forward.md) |
+| 传输选择、采集状态、WebRTC 编码协商与串流恢复 | [P2P 与传输层](docs/p2p-transport-architecture.md) · [串流恢复](docs/stream-recovery.md) |
+| 虚拟显示器、混合缩放多屏与本地 TCP / UDP 端口转发 | [虚拟显示器指南](docs/virtual-display.md) · [本地端口转发](docs/port-forward.md) |
 | 性能口径与工程规范 | [串流性能测试](docs/stream-performance.md) · [工程规范](docs/engineering-standards.md) |
-| 版本历史与下载 | [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) · [下载中心](https://zero-kit.github.io/XDesk/#download) |
+| 版本历史、变更记录与下载 | [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) · [下载中心](https://zero-kit.github.io/XDesk/#download) |
 
 ## 开源协议
 

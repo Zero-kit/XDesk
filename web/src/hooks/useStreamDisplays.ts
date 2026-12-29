@@ -5,6 +5,7 @@ import type { DisplayEvent, DisplayMode, RemoteDisplay } from "../lib/displayPro
 import { finishDisplayDetach, openDisplayWindow, type StreamOptions } from "../lib/displayWindows";
 import { invokeTauriStrict, type ClientMode } from "../lib/platform";
 import type { ConnState } from "./useStreamConnection";
+import { useIsomorphicLayoutEffect } from "./useIsomorphicLayoutEffect";
 
 interface StreamDisplaysOptions {
   connState: ConnState;
@@ -29,6 +30,15 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
   const pendingDock = useRef(new Map<string, number>());
   const dockChannel = useRef<BroadcastChannel | null>(null);
   const dockGeneration = useRef(0);
+  const windowScope = useRef<AbortController>();
+  useIsomorphicLayoutEffect(() => {
+    const scope = new AbortController();
+    windowScope.current = scope;
+    return () => {
+      scope.abort();
+      pendingDock.current.clear();
+    };
+  }, [device.id]);
   const selectDisplay = (id: number) => sendCtrl(JSON.stringify({ type: "display.select", display_id: id }));
   const resumeDisplay = (id: number) => {
     if (id !== activeDisplayId && !selectDisplay(id)) return false;
@@ -49,6 +59,8 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
     if (id === activeDisplayId && !selectDisplay(fallback.id)) return;
     (temporary ? setDetachedDisplays : setStoppedDisplays)(prev => new Set(prev).add(id));
   };
+  const stopLatestViewing = useRef(stopViewing);
+  useIsomorphicLayoutEffect(() => { stopLatestViewing.current = stopViewing; });
   const dockReceiver = useRef<(token: string, id: number) => void>(() => {});
   dockReceiver.current = (token, id) => {
     if (pendingDock.current.get(token) !== id || !displays.some(d => d.id === id)) return;
@@ -90,12 +102,14 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
   }, [device.id, options.dockToken, options.display]);
   const returnDisplay = async (requireDrop: boolean) => {
     if (options.display == null || !displays.some(d => d.id === options.display)) return;
+    const signal = windowScope.current?.signal;
     if (options.parentHwnd && mode === "desktop") {
       try {
-        if (await invokeTauriStrict<boolean>("return_native_display", {
+        const returned = await invokeTauriStrict<boolean>("return_native_display", {
           deviceId: device.id, displayId: options.display, parentHwnd: options.parentHwnd, requireDrop,
-        })) onDisconnect();
-      } catch (error) { showToast(String(error)); }
+        });
+        if (returned && !signal?.aborted) onDisconnect();
+      } catch (error) { if (!signal?.aborted) showToast(String(error)); }
     } else if (!requireDrop && options.nativeDock) {
       onDisconnect();
     } else if (!requireDrop && options.dockToken) {
@@ -105,6 +119,7 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
   const initialDisplayAppliedRef = useRef(false);
   const rememberedDisplay = useRef<number | null>(null);
   const restoringDisplay = useRef<{ id: number } | null>(null);
+  const restoreTimer = useRef<number>();
   const extensionRequested = useRef(false);
   const displayOperation = useRef<{ id: string; timer: number } | null>(null);
   const nextDisplayOperation = useRef(0);
@@ -124,6 +139,15 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
     setDisplayBusy(tr(type === "display.extend" ? "displayCreateBusy" : type === "display.mode" ? "displayModeBusy" : "displayRemoveBusy"));
     return true;
   };
+  const clearDisplayRestore = () => {
+    window.clearTimeout(restoreTimer.current);
+    restoringDisplay.current = null;
+  };
+  useIsomorphicLayoutEffect(() => {
+    initialDisplayAppliedRef.current = false;
+    extensionRequested.current = false;
+    return clearDisplayRestore;
+  }, [device.id, options.display, options.extend]);
   useEffect(() => () => window.clearTimeout(displayOperation.current?.timer), []);
 
   const requestExtension = (requested?: DisplayMode, send?: (message: string) => boolean) => {
@@ -137,6 +161,7 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
   useEffect(() => {
     if (connState !== "connected") {
       initialDisplayAppliedRef.current = false;
+      clearDisplayRestore();
       return;
     }
     if (initialDisplayAppliedRef.current || displays.length === 0) return;
@@ -158,18 +183,24 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
       const pending = { id: target };
       restoringDisplay.current = pending;
       initialDisplayAppliedRef.current = true;
-      window.setTimeout(() => {
-        if (restoringDisplay.current === pending) restoringDisplay.current = null;
+      restoreTimer.current = window.setTimeout(() => {
+        if (restoringDisplay.current === pending) clearDisplayRestore();
       }, 2500);
     }
-  }, [connState, displays, activeDisplayId, sendInitialExtension]);
+  }, [connState, displays, activeDisplayId, sendInitialExtension, sendCtrl, device.id, device.os, options.display, options.extend]);
 
   const handleOpenDisplayWindow = (displayId: number) => {
     const dockToken = crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
+    const signal = windowScope.current?.signal;
     pendingDock.current.set(dockToken, displayId);
     void openDisplayWindow(mode, device, { display: displayId, secondary: true, viewOnly, dockToken })
-      .then(() => { if (pendingDock.current.has(dockToken)) stopViewing(displayId, true); })
-      .catch(e => { pendingDock.current.delete(dockToken); showToast(String(e)); });
+      .then(() => {
+        if (!signal?.aborted && pendingDock.current.has(dockToken)) stopLatestViewing.current(displayId, true);
+      })
+      .catch(e => {
+        pendingDock.current.delete(dockToken);
+        if (!signal?.aborted) showToast(String(e));
+      });
   };
 
   const onDisplayEvent = (event: DisplayEvent) => {
@@ -178,7 +209,7 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
       return;
     }
     setSnapshot(event);
-    if (restoringDisplay.current?.id === event.activeId) restoringDisplay.current = null;
+    if (restoringDisplay.current?.id === event.activeId) clearDisplayRestore();
     if (initialDisplayAppliedRef.current && restoringDisplay.current == null && event.activeId != null) {
       rememberedDisplay.current = event.activeId;
     }
@@ -193,7 +224,7 @@ export function useStreamDisplays({ connState, mode, device, options, viewOnly, 
 
   const resetDisplays = () => {
     initialDisplayAppliedRef.current = false;
-    restoringDisplay.current = null;
+    clearDisplayRestore();
     setSnapshot({ displays: [], activeId: null });
     finishDisplayOperation();
   };

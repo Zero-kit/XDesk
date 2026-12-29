@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 from pathlib import Path
+import runpy
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,39 @@ REPO = "Zero-kit/XDesk"
 
 
 class ReleasePolicyTests(unittest.TestCase):
+    def test_prepare_requires_a_main_ci_run_but_can_build_while_it_runs(self):
+        completed = {"status": "completed", "conclusion": "success", "html_url": "https://example.com/ci"}
+        with patch.object(policy, "git", return_value="tagged-commit\n"):
+            for runs, error in (
+                ([], "No main push CI run found"),
+                ([{"status": "queued"}], None),
+                ([{"status": "in_progress"}], None),
+                ([completed], None),
+                ([{**completed, "conclusion": "failure"}], "finished with failure"),
+            ):
+                with (self.subTest(runs=runs),
+                      patch.object(policy, "gh", return_value={"workflow_runs": runs}) as gh,
+                      patch("builtins.print") as log):
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            policy.check_prepare_ci(TAG, REPO)
+                    else:
+                        policy.check_prepare_ci(TAG, REPO)
+                        self.assertIn("pending" if runs[0] != completed else "Verified", log.call_args.args[0])
+                    self.assertIn("head_sha=tagged-commit", gh.call_args.args)
+        with patch.object(policy, "gh") as gh:
+            policy.check_prepare_ci(PREVIEW, REPO)
+            gh.assert_not_called()
+
+    def test_public_notes_hide_internal_trailers(self):
+        redact = runpy.run_path(str(Path(__file__).with_name("gen-release-notes.py")))["public_commit_body"]
+        self.assertEqual(
+            redact("Public change\n\nVerified-From: v0.6.3-dev.2\n"
+                   " folded detail\nrelease-hotfix: true\nCo-authored-by: contributor"),
+            "Public change\n\nCo-authored-by: contributor",
+        )
+        self.assertEqual(redact("Release-Hotfix: true"), "")
+
     def test_preview_needs_no_approval(self):
         with patch.object(policy, "gh", return_value=[[]]):
             self.assertFalse(policy.requires_approval(PREVIEW, REPO))

@@ -4,15 +4,15 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"flag"
 	"fmt"
-	"github.com/pion/opus"
 	"log"
 	"os"
 	"time"
 
+	"github.com/pion/opus"
 	"github.com/pion/webrtc/v4/pkg/media"
+
 	"xdesk/server/internal/hostagent"
 )
 
@@ -81,15 +81,18 @@ type audioCheck struct {
 	err           error
 }
 
+const audioCheckChannels = 2
+
 func (c *audioCheck) WriteSample(s media.Sample) error {
-	var pcm [960 * 4]byte
-	_, _, err := c.decoder.Decode(s.Data, pcm[:])
+	// An Opus packet can contain more than one frame, up to 120 ms.
+	var pcm [5760 * audioCheckChannels]int16
+	frames, err := c.decoder.DecodeToInt16(s.Data, pcm[:])
 	if err != nil {
 		c.err = err
 		return err
 	}
-	for j := 0; j < len(pcm); j += 2 {
-		v := int(int16(binary.LittleEndian.Uint16(pcm[j:])))
+	for _, sample := range pcm[:frames*audioCheckChannels] {
+		v := int(sample)
 		c.peak = max(c.peak, v, -v)
 	}
 	c.packets++
@@ -97,7 +100,7 @@ func (c *audioCheck) WriteSample(s media.Sample) error {
 }
 
 func checkAudio(seconds int) {
-	d, err := opus.NewDecoderWithOutput(48000, 2)
+	d, err := opus.NewDecoderWithOutput(48000, audioCheckChannels)
 	if err != nil {
 		log.Fatal(err)
 	}

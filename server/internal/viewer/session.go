@@ -124,6 +124,7 @@ type Session struct {
 	clipboardMode        atomic.Uint32
 	privacyMode          atomic.Bool
 	privacyPending       atomic.Pointer[privacyRequest]
+	status               statusPublisher
 	decoderRefresh       decoderRefresh
 	preferenceWrites     nativePreferenceWrites
 	initialRelayTried    atomic.Bool
@@ -170,6 +171,7 @@ type Session struct {
 	fpsHistory      []int
 	rttHistory      []int
 	pingAt          time.Time
+	pingSequence    int64 // retained across route resets to reject late replies
 	gapBudget       gapBudget
 	wsRelaySince    time.Time
 	connected       atomic.Bool
@@ -201,12 +203,14 @@ type Session struct {
 	fileClipboard   *stream.ClipboardLink
 	fileClipboardMu sync.Mutex
 
-	nextDisplay atomic.Uint32
-	videoSSRC   atomic.Uint32
-	earlyICE    []webrtc.ICECandidateInit
+	nextDisplay     atomic.Uint32
+	videoSSRC       atomic.Uint32
+	earlyICE        []webrtc.ICECandidateInit
+	remoteDescReady bool // pcMu protects the SDP and candidate replay boundary
 
-	p2pTimerMu sync.Mutex
-	p2pTimer   *time.Timer
+	p2pTimerMu         sync.Mutex
+	p2pTimer           *time.Timer
+	p2pDisconnectTimer *time.Timer
 
 	frameCounter  atomic.Int64
 	byteCounter   atomic.Int64
@@ -236,7 +240,9 @@ type Session struct {
 
 	uploadGate chan struct{}
 
-	closedOnce sync.Once
+	lifecycleMu sync.Mutex
+	started     bool
+	closing     atomic.Bool
 }
 
 func randomSessionID() string {
@@ -296,22 +302,41 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		}
 		s.audio.play = s.cb.OnPCM
 	}
+	if s.cb.OnStatus != nil {
+		s.status.deliver = s.cb.OnStatus
+		s.cb.OnStatus = func(msg string) { s.publishStatus(msg, 0) }
+	}
 	return s
 }
 
-func (s *Session) Start(parentCtx context.Context) error {
+func (s *Session) begin(parentCtx context.Context) bool {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.started || s.closing.Load() {
+		return false
+	}
 	s.ctx, s.cancel = context.WithCancel(parentCtx)
+	s.started = true
+	return true
+}
+
+func (s *Session) Start(parentCtx context.Context) error {
+	if !s.begin(parentCtx) {
+		return nil
+	}
 	return s.run()
 }
 
-// StartAsync installs cancellation before returning so an immediate Close
-// from the Android activity cannot race startup or leave a session running.
 func (s *Session) StartAsync(parentCtx context.Context) {
-	s.ctx, s.cancel = context.WithCancel(parentCtx)
-	go s.run()
+	if s.begin(parentCtx) {
+		go s.run()
+	}
 }
 
 func (s *Session) run() error {
+	if s.closing.Load() || s.ctx.Err() != nil {
+		return nil
+	}
 	defer s.stopRumble()
 	go s.mouseMoveLoop()
 	go s.statsLoop()
@@ -321,12 +346,15 @@ func (s *Session) run() error {
 	}
 
 	for {
-		if s.ctx.Err() != nil {
+		if s.closing.Load() || s.ctx.Err() != nil {
 			return nil
 		}
 		err := s.runAttempt()
 		if s.candidateFor != "" {
 			return err
+		}
+		if s.closing.Load() {
+			return nil
 		}
 		if errors.Is(err, stream.ErrProtocolMismatch) || errors.Is(err, errHostDisconnected) {
 			s.resetAttempt()
@@ -368,11 +396,9 @@ func (s *Session) resetAttempt() {
 	s.attempt.Store(newAttempt())
 	s.connected.Store(false)
 	s.stopRumble()
-	if upload := s.upload.Load(); upload != nil {
-		upload.finish("", errors.New(Localized("会话已断开", "Session disconnected")))
-	}
+	s.stopUpload()
 	s.stopFileClipboard()
-	s.privacyPending.Store(nil)
+	s.clearPrivacyRequest()
 	s.privacyMode.Store(false)
 	s.canSendCAD.Store(false)
 	s.mainDisplay.Store(false)
@@ -391,13 +417,13 @@ func (s *Session) resetAttempt() {
 	s.wsMu.Unlock()
 
 	s.pcMu.Lock()
-	if s.pc != nil {
-		_ = s.pc.Close()
-		s.pc = nil
-	}
-	s.inputDC = nil
-	s.ctrlDC = nil
+	pc := s.pc
+	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
+	s.earlyICE, s.remoteDescReady = nil, false
 	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
 
 	s.closeRelay()
 
@@ -596,54 +622,83 @@ func waitForShutdown(timeout time.Duration, fn func()) {
 }
 
 func (s *Session) Close() {
-	s.closedOnce.Do(func() {
-		s.routed().stopRumble()
-		if s.cancel != nil {
-			// Closing the signaling socket via its context interrupts a
-			// blocked hangup, including one waiting on an earlier writer.
-			fallback := time.AfterFunc(250*time.Millisecond, s.cancel)
-			defer fallback.Stop()
+	s.lifecycleMu.Lock()
+	if s.closing.Swap(true) {
+		s.lifecycleMu.Unlock()
+		return
+	}
+	cancel := s.cancel
+	s.lifecycleMu.Unlock()
+	s.status.stop()
+	active := s.routed()
+	active.stopRumble()
+	if cancel != nil {
+		// Closing the signaling socket via its context interrupts a
+		// blocked hangup, including one waiting on an earlier writer.
+		fallback := time.AfterFunc(250*time.Millisecond, cancel)
+		defer fallback.Stop()
+	}
+	s.clearPrivacyRequest()
+	s.audio.set(false)
+	s.clearQUICTimer()
+	s.clearP2PTimer()
+	s.stopFileClipboard()
+	upload := s.stopUpload()
+	s.finishDisplayOperation(s.displayOperation.Load())
+	var activeUpload *fileUpload
+	if active != s {
+		active.clearPrivacyRequest()
+		active.status.stop()
+		active.stopFileClipboard()
+		activeUpload = active.stopUpload()
+		active.finishDisplayOperation(active.displayOperation.Load())
+	}
+	waitForShutdown(100*time.Millisecond, func() {
+		s.closeInput()
+		if upload != nil {
+			s.sendControlUnchecked(map[string]any{"type": "file.cancel", "id": upload.id})
 		}
-		s.privacyPending.Store(nil)
-		s.audio.set(false)
-		s.clearQUICTimer()
-		s.clearP2PTimer()
-		waitForShutdown(100*time.Millisecond, s.closeInput)
-		s.drainRelay()
-		s.sendSignaling(signalingMsg{
-			Type:      "rtc.hangup",
-			To:        s.cfg.DeviceID,
-			SessionID: s.attempt.Load().id,
-		})
-		if s.cancel != nil {
-			s.cancel()
+		if activeUpload != nil {
+			active.sendControlUnchecked(map[string]any{"type": "file.cancel", "id": activeUpload.id})
 		}
-		s.wsMu.Lock()
-		if s.ws != nil {
-			_ = s.ws.Close()
-			s.ws = nil
-		}
-		s.wsMu.Unlock()
-
-		s.pcMu.Lock()
-		if s.pc != nil {
-			_ = s.pc.Close()
-			s.pc = nil
-		}
-		s.inputDC = nil
-		s.ctrlDC = nil
-		s.pcMu.Unlock()
-
-		s.closeRelay()
-
-		s.quicMu.Lock()
-		if s.quicClient != nil {
-			s.quicClient.Close()
-			s.quicClient = nil
-		}
-		s.quicMu.Unlock()
-		s.preferenceWrites.drain()
 	})
+	s.drainRelay()
+	s.sendSignaling(signalingMsg{
+		Type:      "rtc.hangup",
+		To:        s.cfg.DeviceID,
+		SessionID: s.attempt.Load().id,
+	})
+	if cancel != nil {
+		cancel()
+	}
+	s.wsMu.Lock()
+	if s.ws != nil {
+		_ = s.ws.Close()
+		s.ws = nil
+	}
+	s.wsMu.Unlock()
+
+	s.pcMu.Lock()
+	pc := s.pc
+	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
+	s.earlyICE, s.remoteDescReady = nil, false
+	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
+
+	s.closeRelay()
+
+	s.quicMu.Lock()
+	if s.quicClient != nil {
+		s.quicClient.Close()
+		s.quicClient = nil
+	}
+	s.quicMu.Unlock()
+	s.modeMu.Lock()
+	s.connected.Store(false)
+	s.modeMu.Unlock()
+	s.preferenceWrites.drain()
 }
 
 func (s *Session) fetchICEServers() []webrtc.ICEServer {
@@ -664,6 +719,10 @@ func (s *Session) clearP2PTimer() {
 	if s.p2pTimer != nil {
 		s.p2pTimer.Stop()
 		s.p2pTimer = nil
+	}
+	if s.p2pDisconnectTimer != nil {
+		s.p2pDisconnectTimer.Stop()
+		s.p2pDisconnectTimer = nil
 	}
 	s.p2pTimerMu.Unlock()
 }

@@ -7,10 +7,13 @@ import (
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
+
+	"xdesk/server/internal/winclipboard"
 )
 
 const (
 	cfUnicodeText = 13
+	cfDIB         = 8
 	gmemMoveable  = 0x0002
 )
 
@@ -116,48 +119,95 @@ func pngClipboardFormat() uintptr {
 	return fmtID
 }
 
-func ReadClipboardImagePNG() ([]byte, bool) {
-	fmtID := pngClipboardFormat()
-	if fmtID == 0 {
-		return nil, false
+func readClipboardBytes(format uintptr, limit int) []byte {
+	if format == 0 {
+		return nil
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
-		return nil, false
-	}
-	defer procCloseClipboard.Call()
-	hMem, _, _ := procGetClipboardData.Call(fmtID)
+	hMem, _, _ := procGetClipboardData.Call(format)
 	if hMem == 0 {
-		return nil, false
+		return nil
 	}
 	size, _, _ := procGlobalSize.Call(hMem)
-	if size == 0 || size > clipboardImageMaxBytes {
-		return nil, false
+	if size == 0 || size > uintptr(limit) {
+		return nil
 	}
 	ptr, _, _ := procGlobalLock.Call(hMem)
 	if ptr == 0 {
-		return nil, false
+		return nil
 	}
 	defer procGlobalUnlock.Call(hMem)
-	src := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(size))
-	out := make([]byte, len(src))
-	copy(out, src)
-	if len(out) < 8 || string(out[:8]) != "\x89PNG\r\n\x1a\n" {
-		return nil, false
+	return append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(size))...)
+}
+
+func hasPNGSignature(data []byte) bool {
+	return len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n"
+}
+
+func ReadClipboardImagePNG() ([]byte, bool) {
+	var pngBytes, dib []byte
+	func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+			return
+		}
+		defer procCloseClipboard.Call()
+		pngBytes = readClipboardBytes(pngClipboardFormat(), clipboardImageMaxBytes)
+		if !hasPNGSignature(pngBytes) {
+			dib = readClipboardBytes(cfDIB, winclipboard.MaxDIBBytes)
+			pngBytes = nil
+		}
+	}()
+	if pngBytes == nil {
+		pngBytes = winclipboard.PNGFromDIB(dib, clipboardImageMaxBytes)
 	}
-	return out, true
+	return pngBytes, len(pngBytes) != 0
+}
+
+func clipboardMemory(data []byte) uintptr {
+	if len(data) == 0 {
+		return 0
+	}
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(data)))
+	if hMem == 0 {
+		return 0
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return 0
+	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(data)), data)
+	procGlobalUnlock.Call(hMem)
+	return hMem
 }
 
 func WriteClipboardImagePNG(pngBytes []byte) bool {
-	if len(pngBytes) == 0 || len(pngBytes) > clipboardImageMaxBytes {
+	if len(pngBytes) > clipboardImageMaxBytes || !hasPNGSignature(pngBytes) {
 		return false
 	}
-	fmtID := pngClipboardFormat()
-	if fmtID == 0 {
+	dib := winclipboard.DIBFromPNG(pngBytes)
+	formats := [...]struct {
+		format, handle uintptr
+	}{
+		{pngClipboardFormat(), 0},
+		{cfDIB, clipboardMemory(dib)},
+	}
+	if formats[0].format != 0 {
+		formats[0].handle = clipboardMemory(pngBytes)
+	}
+	defer func() {
+		for _, item := range formats {
+			if item.handle != 0 {
+				procGlobalFree.Call(item.handle)
+			}
+		}
+	}()
+	if formats[0].handle == 0 && formats[1].handle == 0 {
 		return false
 	}
-	okOut := false
+
+	published := false
 	runIsolatedClipboardThread(func() {
 		class, _ := syscall.UTF16PtrFromString("STATIC")
 		const hwndMessage = ^uintptr(2)
@@ -170,29 +220,18 @@ func WriteClipboardImagePNG(pngBytes []byte) bool {
 			return
 		}
 		defer procCloseClipboard.Call()
-
-		hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(pngBytes)))
-		if hMem == 0 {
-			return
-		}
-		ptr, _, _ := procGlobalLock.Call(hMem)
-		if ptr == 0 {
-			procGlobalFree.Call(hMem)
-			return
-		}
-		dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(pngBytes))
-		copy(dst, pngBytes)
-		procGlobalUnlock.Call(hMem)
-
 		if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
-			procGlobalFree.Call(hMem)
 			return
 		}
-		if r, _, _ := procSetClipboardData.Call(fmtID, hMem); r == 0 {
-			procGlobalFree.Call(hMem)
-			return
+		for i, item := range formats {
+			if item.handle == 0 {
+				continue
+			}
+			if result, _, _ := procSetClipboardData.Call(item.format, item.handle); result != 0 {
+				formats[i].handle = 0 // Windows now owns this allocation.
+				published = true
+			}
 		}
-		okOut = true
 	})
-	return okOut
+	return published
 }

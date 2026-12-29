@@ -5,6 +5,7 @@ package hostagent
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -13,11 +14,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"xdesk/server/internal/linuxclipboard"
 )
 
 var linuxTypeTextMu sync.Mutex
+
+func linuxTypeTextTimeout(text string) time.Duration {
+	return min(120*time.Second, max(2*time.Second, time.Duration(utf8.RuneCountInString(text))*25*time.Millisecond))
+}
 
 // InjectText types text via xdotool on Linux X11 sessions.
 func InjectText(text string) {
@@ -26,8 +32,7 @@ func InjectText(text string) {
 	}
 	linuxTypeTextMu.Lock()
 	defer linuxTypeTextMu.Unlock()
-	timeout := min(30*time.Second, max(2*time.Second, time.Duration(len(text))*25*time.Millisecond))
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), linuxTypeTextTimeout(text))
 	defer cancel()
 	_ = exec.CommandContext(ctx, "xdotool", "type", "--clearmodifiers", "--delay", "12", "--", text).Run()
 }
@@ -190,11 +195,30 @@ func ReadClipboardText() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if cmd := clipboardCommand(ctx, false); cmd != nil {
-		if out, err := cmd.Output(); err == nil {
-			return string(out)
-		}
+		return readClipboardCommand(ctx, cmd)
 	}
 	return ""
+}
+
+// Leave room for JSON escaping inside the 1 MiB QUIC control frame.
+const maxClipboardTextBytes = 128 << 10
+
+func readClipboardCommand(ctx context.Context, cmd *exec.Cmd) string {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return ""
+	}
+	stop := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	defer stop()
+	text, err := io.ReadAll(io.LimitReader(stdout, maxClipboardTextBytes+1))
+	if err != nil || len(text) > maxClipboardTextBytes {
+		_ = stdout.Close()
+		_ = cmd.Process.Kill()
+	}
+	if waitErr := cmd.Wait(); waitErr != nil || err != nil || len(text) > maxClipboardTextBytes || ctx.Err() != nil {
+		return ""
+	}
+	return string(text)
 }
 
 func ReadClipboardImagePNG() ([]byte, bool) {

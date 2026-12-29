@@ -35,6 +35,7 @@ type winHDRRenderer struct {
 
 func (r *winRenderer) invalidateOutput() {
 	r.outputDirty.Store(true)
+	r.wakeRender()
 }
 
 // The window doesn't exist yet at viewer startup. Offer HDR only if Windows
@@ -133,7 +134,7 @@ func (r *winRenderer) forgetOutput() {
 	r.hdrMonitor = 0
 }
 
-// Called on resize ticks as well as new frames, including on a static desktop.
+// Called on display notifications as well as new frames, including on a static desktop.
 // Avoid DXGI enumeration during normal playback and while dragging a window
 // across the same display.
 func (r *winRenderer) outputChanged() bool {
@@ -141,7 +142,7 @@ func (r *winRenderer) outputChanged() bool {
 		return false
 	}
 	// A new input frame can invalidate the monitor before its transform
-	// emits an output. Keep the resize tick armed until a draw rechecks it.
+	// emits an output. A later draw must recheck it.
 	if r.outputFactory == nil {
 		return true
 	}
@@ -151,7 +152,7 @@ func (r *winRenderer) outputChanged() bool {
 	}
 	r.nextOutputCheck = now.Add(time.Second)
 	monitor, _, _ := procMonitorFromWindow.Call(r.hwnd, 2)
-	if monitor == r.hdrMonitor && r.outputFactory.call(13) != 0 { // IDXGIFactory1::IsCurrent
+	if monitor == r.hdrMonitor && uint32(r.outputFactory.call(13)) != 0 { // IDXGIFactory1::IsCurrent
 		return false
 	}
 	r.forgetOutput()

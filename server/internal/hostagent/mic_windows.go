@@ -5,6 +5,7 @@ package hostagent
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -102,7 +103,7 @@ func closeWinMicLocked() {
 	}
 	procWaveOutReset.Call(winMicOut)
 	for i := range winMicSlots {
-		if winMicSlots[i].hdr.dwFlags&whdrPrepared != 0 {
+		if atomic.LoadUint32(&winMicSlots[i].hdr.dwFlags)&whdrPrepared != 0 {
 			procWaveOutUnprepHdr.Call(winMicOut, uintptr(unsafe.Pointer(&winMicSlots[i].hdr)), unsafe.Sizeof(winMicSlots[i].hdr))
 		}
 		winMicSlots[i].hdr = waveHdr{}
@@ -165,11 +166,14 @@ func openWinMicLocked(sampleRate int) bool {
 }
 
 func (winVirtualMic) write(pcm []byte) bool {
+	if len(pcm) == 0 {
+		return true
+	}
 	slot := &winMicSlots[winMicIdx%winMicRingCount]
 	winMicIdx++
 
-	if slot.hdr.dwFlags&whdrPrepared != 0 {
-		if slot.hdr.dwFlags&whdrDone == 0 {
+	if flags := atomic.LoadUint32(&slot.hdr.dwFlags); flags&whdrPrepared != 0 {
+		if flags&whdrDone == 0 {
 			// Buffer is still playing; drop this chunk to avoid blocking the control loop.
 			winMicBlocked++
 			return winMicBlocked < 25 // End after 500ms without a free slot.

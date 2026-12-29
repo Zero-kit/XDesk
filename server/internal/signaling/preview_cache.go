@@ -109,7 +109,7 @@ func (h *Hub) GetOrRequestPreview(ctx context.Context, userID, deviceID string, 
 		entry = &devicePreview{lastReqAt: now, requestID: auth.RandomID("preview"), ready: make(chan struct{})}
 		h.previews[key] = entry
 		req, _ := json.Marshal(Message{Type: "device.preview.req", DeviceID: deviceID, SessionID: entry.requestID})
-		h.trySend(host, req)
+		host.enqueue(req)
 	}
 	entry.waiters++
 	ready := entry.ready

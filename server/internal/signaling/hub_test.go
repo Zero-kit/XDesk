@@ -21,11 +21,32 @@ func TestConcurrentSendAndDisconnect(t *testing.T) {
 		}()
 	}
 	close(start)
-	close(p.done)
+	p.stop()
 	wg.Wait()
 	n := len(p.sendCh)
 	h.trySend(p, []byte("late"))
 	if len(p.sendCh) != n {
 		t.Fatal("accepted late message")
+	}
+}
+
+func TestFullSignalingQueueStopsPeer(t *testing.T) {
+	h := NewHub(nil, nil)
+	p := &peer{sendCh: make(chan []byte, 1), done: make(chan struct{})}
+	if !h.trySend(p, []byte("first")) {
+		t.Fatal("first message was rejected")
+	}
+	if h.trySend(p, []byte("rtc.offer")) {
+		t.Fatal("overflow reported success")
+	}
+	select {
+	case <-p.done:
+	default:
+		t.Fatal("slow peer remained connected")
+	}
+	p.stop()
+	<-p.sendCh
+	if h.trySend(p, []byte("late")) {
+		t.Fatal("accepted a message after disconnect")
 	}
 }

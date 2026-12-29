@@ -123,6 +123,7 @@ func (a *hostABR) setCeiling(ceilingKbps, startKbps int) {
 
 func (a *hostABR) resetFeedback() {
 	a.resetDelay()
+	a.holdGrowthUntil = time.Time{}
 	a.previous, a.latest = abrEstimate{}, abrEstimate{}
 	a.lastChange, a.lastDrop, a.nextHandoverStep = time.Time{}, time.Time{}, time.Time{}
 	a.badStreak, a.goodStreak = 0, 0
@@ -314,7 +315,6 @@ func (a *hostABR) resetDelay() {
 	a.rttWindow = [30]int64{}
 	a.rttIndex = 0
 	a.lastRTT = time.Time{}
-	a.holdGrowthUntil = time.Time{}
 }
 
 // Estimate excess delay relative to the recent path, ignoring missing RTT.

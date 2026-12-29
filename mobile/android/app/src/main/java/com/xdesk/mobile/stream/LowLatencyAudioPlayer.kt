@@ -17,6 +17,13 @@ class LowLatencyAudioPlayer {
     fun start() {
         synchronized(lock) {
             if (track != null) return
+            track = openTrack(lowLatency = true) ?: openTrack(lowLatency = false)
+        }
+    }
+
+    private fun openTrack(lowLatency: Boolean): AudioTrack? {
+        var candidate: AudioTrack? = null
+        return try {
             val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelConfig, encoding).coerceAtLeast(3840 * 2)
             val builder = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -34,21 +41,31 @@ class LowLatencyAudioPlayer {
                 )
                 .setBufferSizeInBytes(minBuf)
                 .setTransferMode(AudioTrack.MODE_STREAM)
-            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            val at = builder.build()
-            at.play()
-            track = at
+            if (lowLatency) builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            val audio = builder.build()
+            candidate = audio
+            check(audio.state == AudioTrack.STATE_INITIALIZED)
+            audio.play()
+            audio
+        } catch (_: RuntimeException) {
+            runCatching { candidate?.release() }
+            null
         }
     }
 
     fun write(pcm16LE: ByteArray?) {
         synchronized(lock) {
             val at = track ?: return
-            if (pcm16LE == null || pcm16LE.isEmpty()) {
-                runCatching { at.pause(); at.flush(); at.play() }
-                return
+            val restart = if (pcm16LE == null || pcm16LE.isEmpty()) {
+                runCatching { at.pause(); at.flush(); at.play() }.isFailure
+            } else {
+                runCatching { at.write(pcm16LE, 0, pcm16LE.size, AudioTrack.WRITE_NON_BLOCKING) }
+                    .getOrDefault(AudioTrack.ERROR_DEAD_OBJECT) == AudioTrack.ERROR_DEAD_OBJECT
             }
-            at.write(pcm16LE, 0, pcm16LE.size, AudioTrack.WRITE_NON_BLOCKING)
+            if (restart) {
+                release()
+                start()
+            }
         }
     }
 
@@ -57,7 +74,8 @@ class LowLatencyAudioPlayer {
             val at = track
             track = null
             if (at != null) {
-                runCatching { at.pause(); at.flush(); at.stop(); at.release() }
+                runCatching { at.pause(); at.flush(); at.stop() }
+                runCatching { at.release() }
             }
         }
     }

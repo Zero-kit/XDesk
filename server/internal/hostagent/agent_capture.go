@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"sync/atomic"
 	"time"
-	"xdesk/server/internal/displayprotocol"
 
+	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/messages"
 )
 
@@ -54,7 +54,29 @@ type captureState struct {
 	encodedCodec       string
 }
 
-func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
+// Snapshot after serializing publication so a delayed publisher cannot send
+// settings older than those already published. Encoder callbacks are tied to
+// their capture generation.
+func (a *Agent) publishCaptureState(ps *peerSession, generation chan struct{}) {
+	ps.captureStateSend.Lock()
+	defer ps.captureStateSend.Unlock()
+	ps.capLock.Lock()
+	current, state, revision := ps.capDone, ps.applied, ps.cursorOverlayRev
+	if generation != nil && current != generation {
+		ps.capLock.Unlock()
+		return
+	}
+	portal := ps.portal.Load()
+	orderCursor := portal != nil && state.Pipeline != "" && state.Error != "av1_unavailable" && state.Error != "hevc_unavailable"
+	if orderCursor {
+		ps.cursorAckPending.Store(true)
+		if !ps.cursorPositionSend.TryLock() {
+			ps.capLock.Unlock()
+			return
+		}
+	}
+	ps.capLock.Unlock()
+
 	if state.Error == "av1_unavailable" || state.Error == "hevc_unavailable" {
 		// The controller handles these machine codes by renegotiating AVC.
 		// Do not first show a generic capture error containing the raw code.
@@ -62,6 +84,7 @@ func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 		a.sendCtrlJSON(ps, status)
 		return
 	}
+	snapshot := state
 	state.Type = "stream.state"
 	state.OS = runtime.GOOS
 	state.CanSendCAD = canSendCtrlAltDel()
@@ -74,10 +97,14 @@ func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 		state.Error = messages.Text(state.ErrorCode, nil, state.Error, false)
 	}
 	raw, _ := json.Marshal(state)
-	if ps.portal.Load() != nil && state.Pipeline != "" {
-		// Keep the capture lock free of network waits. The cursor sampler
-		// retries the latest applied state before sending any overlay data.
-		ps.cursorAckPending.Store(!ps.sendControl(ps.rootCtx, raw, false, false))
+	if orderCursor {
+		sent := ps.sendControl(ps.rootCtx, raw, false, false)
+		ps.capLock.Lock()
+		if current == ps.capDone && portal == ps.portal.Load() && revision == ps.cursorOverlayRev && snapshot == ps.applied {
+			ps.cursorAckPending.Store(!sent)
+		}
+		ps.cursorPositionSend.Unlock()
+		ps.capLock.Unlock()
 	} else {
 		a.sendCtrlJSON(ps, raw)
 	}
@@ -162,15 +189,7 @@ func (a *Agent) startCapture(ps *peerSession, onlyIfIdle bool) {
 	if onlyIfIdle && running {
 		return
 	}
-	if id == 0 && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
-		for _, d := range ListDisplays() {
-			if d.IsMain {
-				id = d.ID
-				break
-			}
-		}
-	}
-	a.switchDisplayLocked(ps, id)
+	a.switchDisplayLocked(ps, id, nil, runtime.GOOS == "darwin" || runtime.GOOS == "windows")
 }
 
 func (a *Agent) stopCapture(ps *peerSession) {
@@ -194,7 +213,7 @@ func (a *Agent) stopCapture(ps *peerSession) {
 }
 
 // Caller holds extension.mu, including during validation of the selected ID.
-func (a *Agent) selectOutput(ps *peerSession, id uint32) {
+func (a *Agent) selectOutput(ps *peerSession, id uint32, displays []DisplayInfo) {
 	ps.switchLock.Lock()
 	defer ps.switchLock.Unlock()
 	ps.capLock.Lock()
@@ -205,9 +224,9 @@ func (a *Agent) selectOutput(ps *peerSession, id uint32) {
 	} else if old != 0 && (old == a.extension.automatic || old == a.extension.owned) {
 		ps.migratingFrom = old
 	}
-	a.switchDisplayLocked(ps, id)
+	a.switchDisplayLocked(ps, id, displays, false)
 }
-func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
+func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32, displays []DisplayInfo, resolvePrimaryID bool) {
 	if ps.rootCtx.Err() != nil {
 		return
 	}
@@ -230,6 +249,28 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 
 	if ps.rootCtx.Err() != nil {
 		return
+	}
+	if displays == nil {
+		displays = ListDisplays()
+	}
+	hz := 0
+	for _, d := range displays {
+		selected := d.ID == displayID
+		if displayID == 0 {
+			// Linux reports a single capture output, even if XRandR has
+			// no primary output configured.
+			selected = d.IsMain || runtime.GOOS == "linux"
+		}
+		if selected {
+			hz = d.RefreshRate
+			if displayID == 0 && resolvePrimaryID {
+				displayID = d.ID
+			}
+			break
+		}
+	}
+	if displayID == 0 && hz == 0 && runtime.GOOS != "linux" {
+		hz = PrimaryRefreshRate()
 	}
 	encoder := captureEncoderPreference(a.cfg.SessionSettings)
 	ps.capLock.Lock()
@@ -261,6 +302,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	ps.firstFrame = new(atomic.Bool)
 	capCtx = context.WithValue(capCtx, firstFrameKey{}, ps.firstFrame)
 	ps.applied = captureState{}
+	ps.cursorAckPending.Store(false)
 	if qw, ok := ps.videoTrack.(*quicSampleWriter); ok {
 		qw.forceH264.Store(ps.targetCodec == codecH264 || !allowHEVC(ps.hevcHint, true, ctrl.hdr10))
 	}
@@ -272,6 +314,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 		capCtx = context.WithValue(capCtx, poolKey{}, &a.gpu)
 	}
 	track := ps.videoTrack
+	_, isRTC := track.(*rtcWriter)
 	fps := ps.targetFPS
 	if fps <= 0 {
 		fps = a.cfg.FPS
@@ -279,28 +322,17 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	ps.capLock.Unlock()
 	bitrate := ctrl.openBitrate(a.cfg.BitrateKbps)
 
-	hz := 0
-	if displayID == 0 {
-		hz = PrimaryRefreshRate()
-	} else {
-		for _, d := range ListDisplays() {
-			if d.ID == displayID {
-				hz = d.RefreshRate
-				break
-			}
-		}
-	}
 	fps = captureFPS(fps, hz)
 	ps.capLock.Lock()
 	if ps.background {
 		fps = min(fps, backgroundFPS)
 	}
 	ps.capLock.Unlock()
-	a.sendCaptureState(ps, captureState{})
+	a.publishCaptureState(ps, done)
 	capCtx = context.WithValue(capCtx, captureCallbackKey{}, func(state captureState) {
 		ps.capLock.Lock()
-		defer ps.capLock.Unlock()
 		if ps.capDone != done || capCtx.Err() != nil {
+			ps.capLock.Unlock()
 			return
 		}
 		// Only an encoder callback can update the confirmed setting. Sending
@@ -316,7 +348,11 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 			state.Quality = ps.targetQuality
 		}
 		ps.applied = state
-		a.sendCaptureState(ps, state)
+		if state.CursorOverlay {
+			ps.cursorAckPending.Store(true)
+		}
+		ps.capLock.Unlock()
+		a.publishCaptureState(ps, done)
 		if state.FPS > 0 {
 			log.Printf("[capture] active pipeline=%s quality=%s fps_cap=%d encoder_kbps=%d", state.Pipeline, state.Quality, state.FPS, state.Bitrate)
 		}
@@ -339,7 +375,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 				audio = sessionAudioWriter{ps}
 			}
 			// Do not feed a native AVC encoder into a negotiated AV1 track.
-			if !ctrl.av1 || runtime.GOOS == "windows" || runtime.GOOS == "linux" || ps.pc == nil {
+			if !ctrl.av1 || runtime.GOOS == "windows" || runtime.GOOS == "linux" || !isRTC {
 				StartScreenCaptureOnDisplay(capCtx, track, audio, displayID, fps, bitrate)
 			}
 			if capCtx.Err() == nil {
@@ -349,5 +385,5 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	} else {
 		close(done)
 	}
-	a.sendDisplayList(ps)
+	a.sendDisplaySnapshot(ps, displays)
 }

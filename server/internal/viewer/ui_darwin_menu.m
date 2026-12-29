@@ -34,6 +34,7 @@
 @property (nonatomic, assign) BOOL dark;
 @property (nonatomic, strong) NSTrackingArea *trackArea;
 @property (nonatomic, copy) void (^onSelect)(XDeskMenuItemSpec *spec);
+@property (nonatomic, copy) void (^onHover)(XDeskShadcnMenuRow *row, BOOL inside);
 @end
 
 @implementation XDeskShadcnMenuRow
@@ -117,13 +118,11 @@
 }
 
 - (void)mouseEntered:(NSEvent *)event {
-    self.hovered = YES;
-    [self applyHoverColor];
+    if (self.onHover) self.onHover(self, YES);
 }
 
 - (void)mouseExited:(NSEvent *)event {
-    self.hovered = NO;
-    [self applyHoverColor];
+    if (self.onHover) self.onHover(self, NO);
 }
 
 - (void)mouseUp:(NSEvent *)event {
@@ -245,6 +244,7 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     panel.backgroundColor = [NSColor clearColor];
     panel.hasShadow = YES;
     panel.level = NSPopUpMenuWindowLevel;
+    panel.collectionBehavior |= NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorMoveToActiveSpace;
     panel.hidesOnDeactivate = YES;
 
     NSView *box = [[XDeskShadcnMenuSurface alloc] initWithFrame:NSMakeRect(0, 0, menuW, totalH)];
@@ -261,6 +261,19 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     box.layer.cornerRadius = 8.0;
     CGColorRelease(bg);
     CGColorRelease(bd);
+
+    __block __weak XDeskShadcnMenuRow *selectedRow = nil;
+    __block BOOL pointerSelection = NO;
+    void (^selectRow)(XDeskShadcnMenuRow *, BOOL) = ^(XDeskShadcnMenuRow *row, BOOL fromPointer) {
+        XDeskShadcnMenuRow *previous = selectedRow;
+        pointerSelection = fromPointer;
+        if (previous == row) return;
+        previous.hovered = NO;
+        [previous applyHoverColor];
+        selectedRow = row;
+        row.hovered = YES;
+        [row applyHoverColor];
+    };
 
     CGFloat curY = totalH - pad;
     for (XDeskMenuItemSpec *sp in items) {
@@ -289,6 +302,10 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
         }
         curY -= rowH;
         XDeskShadcnMenuRow *row = [[XDeskShadcnMenuRow alloc] initWithFrame:NSMakeRect(pad, curY, menuW - pad * 2.0, rowH) spec:sp dark:dark];
+        row.onHover = ^(XDeskShadcnMenuRow *hovered, BOOL inside) {
+            if (inside) selectRow(hovered, YES);
+            else if (pointerSelection && selectedRow == hovered) selectRow(nil, YES);
+        };
         row.onSelect = ^(XDeskMenuItemSpec *chosen) {
             void (^fn)(void) = chosen.handler;
             xdeskDismissShadcnMenu();
@@ -317,7 +334,6 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     [panel orderFront:nil];
     if (xdeskShadcnMenuContainsPointer()) [[NSCursor arrowCursor] set];
 
-    __block XDeskShadcnMenuRow *selectedRow = nil;
     gShadcnMenuLocalMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown)
                                                                 handler:^NSEvent *(NSEvent *ev) {
         if (!gShadcnMenuPanel) return ev;
@@ -332,18 +348,18 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
                     return [view isKindOfClass:XDeskShadcnMenuRow.class];
                 }]];
                 if (rows.count == 0) return nil;
-                NSInteger i = selectedRow ? [rows indexOfObjectIdenticalTo:selectedRow] : (up ? 0 : -1);
-                selectedRow.hovered = NO;
-                [selectedRow applyHoverColor];
                 NSInteger n = (NSInteger)rows.count;
-                selectedRow = rows[(i + n + (up ? -1 : 1)) % n];
-                selectedRow.hovered = YES;
-                [selectedRow applyHoverColor];
-                [selectedRow scrollRectToVisible:selectedRow.bounds];
+                XDeskShadcnMenuRow *current = selectedRow;
+                NSUInteger index = current ? [rows indexOfObjectIdenticalTo:current] : NSNotFound;
+                NSInteger i = index == NSNotFound ? (up ? 0 : -1) : (NSInteger)index;
+                XDeskShadcnMenuRow *next = rows[(i + n + (up ? -1 : 1)) % n];
+                selectRow(next, NO);
+                [next scrollRectToVisible:next.bounds];
                 return nil;
             }
             if (ev.keyCode == 36 || ev.keyCode == 49 || ev.keyCode == 76) {
-                if (selectedRow && !ev.isARepeat) selectedRow.onSelect(selectedRow.spec);
+                XDeskShadcnMenuRow *current = selectedRow;
+                if (current.onSelect && !ev.isARepeat) current.onSelect(current.spec);
                 return nil;
             }
             return ev;
@@ -384,17 +400,21 @@ static XDeskShadcnConfirmTarget *gConfirmTarget = nil;
     if (fn) fn();
 }
 - (void)closeDialog {
-    if (self.panel) {
-        [self.panel orderOut:nil];
-        self.panel = nil;
-    }
-    gConfirmTarget = nil;
+    NSPanel *panel = self.panel;
+    self.panel = nil;
+    self.onConfirm = nil;
+    if (gConfirmTarget == self) gConfirmTarget = nil;
+    [panel orderOut:nil];
 }
 @end
 
+void xdeskDismissShadcnConfirm(void) {
+    [gConfirmTarget closeDialog];
+}
+
 void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void)) {
     if (!parentWindow) return;
-    if (gConfirmTarget) [gConfirmTarget closeDialog];
+    xdeskDismissShadcnConfirm();
 
     BOOL dark = (parentWindow.styleMask & NSWindowStyleMaskFullScreen) || isDarkAppearance();
     CGFloat w = XDUseEnglish() ? 400.0 : 360.0, h = 148.0;
@@ -409,6 +429,7 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
     panel.backgroundColor = [NSColor clearColor];
     panel.hasShadow = YES;
     panel.level = NSFloatingWindowLevel;
+    panel.collectionBehavior |= NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorMoveToActiveSpace;
 
     XDeskShadcnConfirmTarget *target = [XDeskShadcnConfirmTarget new];
     target.panel = panel;

@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/copyText";
 import { DisclosureRow } from "../ui";
 import { useState } from "react";
 import { ClipboardCopy, Download, ExternalLink, RefreshCw } from "lucide-react";
@@ -35,14 +36,14 @@ export function ServerUpgradeSection({ serverVersion }: { serverVersion: string 
         <RefreshCw aria-hidden className={`size-3.5 shrink-0 ${checkingServer ? "motion-safe:animate-spin" : ""}`} />
         {tr(checkingServer ? "checking" : "checkForServerUpdates")}
       </button>
-      {serverCheckFailed && <p role="alert" className="px-2 text-xs text-error-text dark:text-hud-danger">{tr("checkFailed")}</p>}
+      {serverCheckFailed && <p role="alert" className="px-2 text-xs text-error-text">{tr("checkFailed")}</p>}
       {serverResult && (serverResult.hasUpdate ? <>
         <button type="button" className={`${rowClass} text-xs`} onClick={() => void openExternalUrl(serverResult.releaseUrl)}>
           <ExternalLink aria-hidden className="size-3.5 shrink-0" />
           v{serverResult.latestVersion} · {tr("guideReleaseNotes")}
         </button>
         {serverResult.notes && <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words px-2 text-xs">{serverResult.notes}</p>}
-      </> : <p role="status" className="px-2 text-xs text-emerald-text dark:text-online">{tr("upToDate")}</p>)}
+      </> : <p role="status" className="px-2 text-xs text-emerald-text">{tr("upToDate")}</p>)}
       <button type="button" className={`${rowClass} mt-2 text-xs`} onClick={() => void openExternalUrl(`${sourceUrl}/releases/latest`)}>
         <Download aria-hidden className="size-3.5 shrink-0" />
         {tr("guideServerDownload")}
@@ -50,13 +51,12 @@ export function ServerUpgradeSection({ serverVersion }: { serverVersion: string 
       <p className="my-2 text-xs text-muted-foreground">{tr("guideCopyComposeHelp")}</p>
       <code className="block break-all rounded-md border border-border bg-muted px-2 py-1.5 font-mono text-xs">{composeCommand}</code>
       <button type="button" className={`${rowClass} mt-2 text-xs`} onClick={() => {
-        if (!navigator.clipboard?.writeText) { setCopied(false); return; }
-        void navigator.clipboard.writeText(composeCommand).then(() => setCopied(true), () => setCopied(false));
+        void copyText(composeCommand).then(() => setCopied(true), () => setCopied(false));
       }}>
         <ClipboardCopy aria-hidden className="size-3.5 shrink-0" />
         {tr("guideCopyCompose")}
       </button>
-      {copied !== null && <p role={copied ? "status" : "alert"} className={copied ? "text-xs text-emerald-text dark:text-online" : "text-xs text-error-text dark:text-hud-danger"}>{tr(copied ? "copied" : "copyPermissionError")}</p>}
+      {copied !== null && <p role={copied ? "status" : "alert"} className={copied ? "text-xs text-emerald-text" : "text-xs text-error-text"}>{tr(copied ? "copied" : "copyPermissionError")}</p>}
     </details>
   );
 }

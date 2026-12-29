@@ -69,11 +69,14 @@ export function FileBrowserPanel({
 }: FileBrowserPanelProps) {
   const [editingPath, setEditingPath] = useState(false);
   const uploadRef = useRef<HTMLInputElement | null>(null);
+  const newFolderButton = useRef<HTMLButtonElement>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
+  const [focusedPath, setFocusedPath] = useState<string | null>(null);
+  const activePath = entries.some(entry => entry.path === focusedPath) ? focusedPath : entries[0]?.path;
 
   useEffect(() => {
     setCreatingFolder(false);
@@ -82,23 +85,40 @@ export function FileBrowserPanel({
     setRenameValue("");
     setDeletingPath(null);
     setEditingPath(false);
+    setFocusedPath(null);
   }, [currentPath]);
+
+  const closeCreateFolder = () => {
+    setCreatingFolder(false);
+    setNewFolderName("");
+    newFolderButton.current?.focus();
+  };
 
   const submitCreateFolder = () => {
     const trimmed = newFolderName.trim();
     if (!trimmed) return;
+    closeCreateFolder();
     onCreateFolder(trimmed);
-    setCreatingFolder(false);
-    setNewFolderName("");
   };
 
-  const submitRename = (entry: FileEntry) => {
+  const startRename = (entry: FileEntry) => {
+    setDeletingPath(null);
+    setRenamingPath(entry.path);
+    setRenameValue(entry.name);
+  };
+
+  const closeRename = (row: HTMLElement | null) => {
+    setRenamingPath(null);
+    setRenameValue("");
+    row?.focus();
+  };
+
+  const submitRename = (entry: FileEntry, row: HTMLElement | null) => {
     const trimmed = renameValue.trim();
+    closeRename(row);
     if (trimmed && trimmed !== entry.name) {
       onRename(entry, trimmed);
     }
-    setRenamingPath(null);
-    setRenameValue("");
   };
 
   const canModifyDir = connected && !loading && (canEdit ?? Boolean(currentPath && currentPath !== "/"));
@@ -149,13 +169,13 @@ export function FileBrowserPanel({
               aria-label={tr("editFolderPath")}
               data-tip={currentPath}
               data-tip-truncate
-              className="min-w-0 flex-1 h-7 text-left font-mono truncate rounded-md px-2 hover:bg-card text-muted-foreground"
+              className="min-w-0 flex-1 h-7 text-left font-mono truncate rounded-md px-2 hover:bg-card text-muted-foreground select-text"
             >
               {currentPath || tr("home")}
             </button>
           ) : (
             <span
-              className="font-mono text-muted-foreground truncate"
+              className="font-mono text-muted-foreground truncate select-text"
               data-tip={currentPath}
               data-tip-truncate
             >
@@ -164,7 +184,7 @@ export function FileBrowserPanel({
           )}
         </div>
 
-        <div className="ml-auto flex flex-wrap items-center gap-1.5 border-l border-border pl-2">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {!local && (
             <input
               ref={uploadRef}
@@ -181,6 +201,7 @@ export function FileBrowserPanel({
           )}
           {canEdit !== false && (
             <Button
+              ref={newFolderButton}
               variant="secondary"
               size="xs"
               disabled={!canModifyDir}
@@ -201,12 +222,11 @@ export function FileBrowserPanel({
           )}
           <Button
             variant="ghost"
-            size="xs"
+            size="icon-xs"
             disabled={!connected}
             onClick={() => onNavigate(currentPath)}
             data-tip={tr("refreshDirectory")}
             aria-label={tr("refreshDirectory")}
-            className="!p-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>
@@ -218,14 +238,15 @@ export function FileBrowserPanel({
           <Input
             type="text"
             autoFocus
+            aria-label={tr("enterFolderName")}
             value={newFolderName}
             onChange={(e) => setNewFolderName(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "Enter") submitCreateFolder();
               if (e.key === "Escape") {
-                setCreatingFolder(false);
-                setNewFolderName("");
+                e.stopPropagation();
+                closeCreateFolder();
               }
             }}
             placeholder={tr("enterFolderName")}
@@ -238,10 +259,7 @@ export function FileBrowserPanel({
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => {
-              setCreatingFolder(false);
-              setNewFolderName("");
-            }}
+            onClick={closeCreateFolder}
           >
             {tr("cancel")}
           </Button>
@@ -263,39 +281,70 @@ export function FileBrowserPanel({
           entries.map((entry) => {
             const isRenaming = renamingPath === entry.path;
             const isDeleting = deletingPath === entry.path;
+            const tabIndex = activePath === entry.path ? 0 : -1;
             return (
               <div
                 key={entry.path}
-                className="min-w-0 px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-muted text-[13px]"
+                role="group"
+                aria-label={entry.name}
+                data-file-row
+                tabIndex={tabIndex}
+                onFocus={() => setFocusedPath(entry.path)}
+                onKeyDown={(e) => {
+                  if (isRenaming || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                  const row = e.currentTarget;
+                  const list = row.parentElement;
+                  let next: Element | null | undefined;
+                  switch (e.key) {
+                    case "ArrowUp": next = row.previousElementSibling; break;
+                    case "ArrowDown": next = row.nextElementSibling; break;
+                    case "Home": next = list?.firstElementChild; break;
+                    case "End": next = list?.lastElementChild; break;
+                    case "F2":
+                      if (!canModifyDir) return;
+                      e.preventDefault();
+                      startRename(entry);
+                      return;
+                    case "Enter":
+                      if (e.target !== row || loading) return;
+                      e.preventDefault();
+                      if (entry.is_dir) onNavigate(entry.path);
+                      else if (canTransfer) onTransfer(entry);
+                      return;
+                    default: return;
+                  }
+                  e.preventDefault();
+                  if (next instanceof HTMLElement) next.focus();
+                }}
+                className="min-w-0 px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring text-[13px]"
               >
                 {isRenaming ? (
                   <div className="flex items-center gap-2 flex-1 min-w-0">
                     <Input
                       type="text"
                       autoFocus
+                      aria-label={tr("rename")}
                       value={renameValue}
                       onChange={(e) => setRenameValue(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                        if (e.key === "Enter") submitRename(entry);
+                        const row = e.currentTarget.closest<HTMLElement>("[data-file-row]");
+                        if (e.key === "Enter") submitRename(entry, row);
                         if (e.key === "Escape") {
-                          setRenamingPath(null);
-                          setRenameValue("");
+                          e.stopPropagation();
+                          closeRename(row);
                         }
                       }}
                       className="h-7 min-w-0 flex-1 text-[12px]"
                     />
-                    <Button variant="primary" size="xs" onClick={() => submitRename(entry)}>
+                    <Button variant="primary" size="xs" onClick={(e) => submitRename(entry, e.currentTarget.closest("[data-file-row]"))}>
                       <Check className="w-3 h-3" />
                       <span>{tr("save")}</span>
                     </Button>
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => {
-                        setRenamingPath(null);
-                        setRenameValue("");
-                      }}
+                      onClick={(e) => closeRename(e.currentTarget.closest("[data-file-row]"))}
                     >
                       {tr("cancel")}
                     </Button>
@@ -304,6 +353,7 @@ export function FileBrowserPanel({
                   <>
                     <button
                       type="button"
+                      tabIndex={-1}
                       disabled={loading || (!entry.is_dir && !canTransfer)}
                       draggable={canTransfer}
                       onDragStart={(e) => {
@@ -340,12 +390,13 @@ export function FileBrowserPanel({
                       )}
                       {isDeleting ? (
                         <>
-                          <span className="text-[11px] text-error-text dark:text-hud-danger mr-1">
+                          <span className="text-[11px] text-error-text mr-1">
                             {tr("deleteThisItem")}
                           </span>
                           <Button
                             variant="danger"
                             size="xs"
+                            tabIndex={tabIndex}
                             onClick={() => {
                               onDelete(entry);
                               setDeletingPath(null);
@@ -353,7 +404,7 @@ export function FileBrowserPanel({
                           >
                             {tr("delete")}
                           </Button>
-                          <Button variant="ghost" size="xs" onClick={() => setDeletingPath(null)}>
+                          <Button variant="ghost" size="xs" tabIndex={tabIndex} onClick={() => setDeletingPath(null)}>
                             {tr("cancel")}
                           </Button>
                         </>
@@ -362,6 +413,7 @@ export function FileBrowserPanel({
                           <Button
                             variant="secondary"
                             size="xs"
+                            tabIndex={tabIndex}
                             disabled={!canTransfer}
                             data-tip={entry.is_dir ? tr(local ? "uploadAsZip" : "downloadAsZip") : undefined}
                             onClick={() => onTransfer(entry)}
@@ -372,8 +424,8 @@ export function FileBrowserPanel({
                           {onReveal && (
                             <Button
                               variant="ghost"
-                              size="xs"
-                              className="!px-1.5"
+                              size="icon-xs"
+                              tabIndex={tabIndex}
                               data-tip={tr("revealLocal")}
                               aria-label={tr("revealLocal")}
                               onClick={() => onReveal(entry)}
@@ -385,24 +437,21 @@ export function FileBrowserPanel({
                             <>
                               <Button
                                 variant="ghost"
-                                size="xs"
+                                size="icon-xs"
+                                tabIndex={tabIndex}
                                 data-tip={tr("rename")}
                                 aria-label={tr("rename")}
-                                className="!px-1.5"
-                                onClick={() => {
-                                  setDeletingPath(null);
-                                  setRenamingPath(entry.path);
-                                  setRenameValue(entry.name);
-                                }}
+                                onClick={() => startRename(entry)}
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </Button>
                               <Button
                                 variant="ghost"
-                                size="xs"
+                                size="icon-xs"
+                                tabIndex={tabIndex}
                                 data-tip={tr("delete")}
                                 aria-label={tr("delete")}
-                                className="!px-1.5 text-error-text dark:text-hud-danger hover:bg-error-surface/60 dark:hover:bg-hud-danger-bg"
+                                className="text-error-text hover:bg-error-surface/60 hover:text-error-text"
                                 onClick={() => {
                                   setRenamingPath(null);
                                   setDeletingPath(entry.path);

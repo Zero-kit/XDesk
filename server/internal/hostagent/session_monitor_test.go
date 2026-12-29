@@ -4,12 +4,41 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pion/webrtc/v4"
 )
+
+func TestSessionMonitorCanReadWhilePeerCloses(t *testing.T) {
+	a := NewAgent(Config{})
+	slot := a.reservePeer(t.Context(), signalingEnvelope{From: "controller", SessionID: "current"})
+	defer slot.cancel()
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.attachPeer(slot, &peerSession{pc: pc, rootCtx: slot.ctx, cancel: slot.cancel}) {
+		_ = pc.Close()
+		t.Fatal("could not attach peer")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- pc.Close() }()
+	for range 100 {
+		out := httptest.NewRecorder()
+		a.monitorSessions(out, httptest.NewRequest(http.MethodGet, "/sessions", nil))
+		if out.Code != http.StatusOK || strings.TrimSpace(out.Body.String()) != "[]" {
+			t.Fatalf("monitor returned a peer that never connected: %d %s", out.Code, out.Body.String())
+		}
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSessionMonitorAuthenticatesAndDisconnectsOnlyCurrentSession(t *testing.T) {
 	dir := t.TempDir()

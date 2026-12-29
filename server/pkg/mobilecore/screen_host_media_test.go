@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/iceconfig"
 )
 
 func TestShareAudioCaptureQueueKeepsRecentFrames(t *testing.T) {
@@ -135,6 +140,107 @@ func TestShareVideoUsesOnlyTheEncoderCodec(t *testing.T) {
 	}
 }
 
+func connectShareSignaling(t *testing.T, h *ScreenHost) *websocket.Conn {
+	t.Helper()
+	accepted := make(chan *websocket.Conn, 1)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		socket, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			accepted <- socket
+		}
+	}))
+	t.Cleanup(server.Close)
+	h.ws, _, _ = websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if h.ws == nil {
+		t.Fatal("could not dial signaling")
+	}
+	t.Cleanup(func() { _ = h.ws.Close() })
+	select {
+	case socket := <-accepted:
+		t.Cleanup(func() { _ = socket.Close() })
+		_ = socket.SetReadDeadline(time.Now().Add(3 * time.Second))
+		return socket
+	case <-time.After(time.Second):
+		t.Fatal("signaling did not accept the connection")
+		return nil
+	}
+}
+
+func TestShareAnswerPrecedesQueuedCandidates(t *testing.T) {
+	signals := make(chan string, 3)
+	s := iceconfig.AnswerSignals{Send: func(kind string, payload json.RawMessage) bool {
+		signals <- kind + ":" + string(payload)
+		return true
+	}}
+	s.Candidate(json.RawMessage("1"))
+	if len(signals) != 0 {
+		t.Fatal("sent candidate before answer")
+	}
+	if !s.Answer(json.RawMessage("2")) {
+		t.Fatal("failed to publish answer")
+	}
+	s.Candidate(json.RawMessage("3"))
+	for _, want := range []string{"rtc.answer:2", "rtc.ice:1", "rtc.ice:3"} {
+		select {
+		case got := <-signals:
+			if got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for %s", want)
+		}
+	}
+}
+
+func TestShareQUICRepliesToImmediateControlPacket(t *testing.T) {
+	h := NewScreenHost(nil, nil)
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reply, returned := make(chan []byte, 1), make(chan struct{})
+	go func() {
+		defer close(returned)
+		h.replyShareQUICControl(ctx, ready, &shareViewer{}, []byte(`{"type":"relay.ping","ts":42}`),
+			func(packet []byte) { reply <- packet })
+	}()
+	select {
+	case <-returned:
+		t.Fatal("the control packet was dropped before attachment")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(ready)
+	select {
+	case packet := <-reply:
+		if string(packet) != `{"ts":42,"type":"relay.pong"}` {
+			t.Fatalf("unexpected reply: %s", packet)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("immediate ping was not answered")
+	}
+}
+
+func TestDirectShareSendsQueuedKeyframeDuringRecovery(t *testing.T) {
+	h := NewScreenHost(nil, nil)
+	v := &shareViewer{directVideo: make(chan shareVideoFrame, 2)}
+	v.directVideo <- shareVideoFrame{}
+	v.directVideo <- shareVideoFrame{key: true}
+	v.needKey.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	var written []bool
+	h.sendDirectVideo(ctx, v, func(frame shareVideoFrame) error {
+		written = append(written, frame.key)
+		if frame.key {
+			cancel()
+		}
+		return nil
+	})
+	if len(written) != 1 || !written[0] {
+		t.Fatalf("expected just the queued keyframe, wrote %v", written)
+	}
+}
+
 func TestShareAV1OfferAttachesNegotiatedTrack(t *testing.T) {
 	receiver, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -159,6 +265,7 @@ func TestShareAV1OfferAttachesNegotiatedTrack(t *testing.T) {
 	}
 	env := hostEnvelope{From: "viewer", SessionID: "av1", Type: "rtc.offer", Payload: payload}
 	h := NewScreenHost(&ScreenHostConfig{Codec: "av1"}, nil)
+	signaling := connectShareSignaling(t, h)
 	ctx, pending := h.reserveViewerOffer(context.Background(), env)
 	defer pending.cancel()
 	h.handleRemoteICE(hostEnvelope{From: env.From, SessionID: env.SessionID, Payload: []byte(`{"candidate":"candidate:1 1 udp 1 192.0.2.5 12345 typ host"}`)})
@@ -173,7 +280,12 @@ func TestShareAV1OfferAttachesNegotiatedTrack(t *testing.T) {
 	if codec := v.track.Codec().MimeType; codec != webrtc.MimeTypeAV1 {
 		t.Fatalf("got %s track for the AV1 encoder", codec)
 	}
-	if answer := v.pc.LocalDescription(); answer == nil || receiver.SetRemoteDescription(*answer) != nil {
+	var message hostEnvelope
+	if err := signaling.ReadJSON(&message); err != nil || message.Type != "rtc.answer" {
+		t.Fatalf("first signal was %q: %v", message.Type, err)
+	}
+	var answer webrtc.SessionDescription
+	if err := json.Unmarshal(message.Payload, &answer); err != nil || receiver.SetRemoteDescription(answer) != nil {
 		t.Fatal("receiver could not apply the AV1 answer")
 	}
 }
@@ -214,6 +326,7 @@ func TestShareAV1ConfigurationAndIndependentKeyframe(t *testing.T) {
 		t.Fatal("accepted AV1 without sequence header")
 	}
 	h.PushCodecConfig("av1", []byte{0x81, 0, 0, 0, 0x08, 0x01})
+	h.PushCodecConfig("av1", []byte{0x0a, 9, 0x01})
 	h.PushEncodedFrame("av1", []byte{0x12, 0, 0x30, 0x10}, true)
 	want := []byte{0x12, 0, 0x0a, 1, 0x01, 0x32, 1, 0x10}
 	for i := 0; i < 2; i++ {

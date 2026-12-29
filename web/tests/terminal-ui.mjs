@@ -26,12 +26,19 @@ const fixture = await build({
     const tool = location.search.slice(1).split("=")[0];
     window.relays = [];
     window.messages = [];
+    let signalSocket;
     window.WebSocket = class {
       static OPEN = 1;
       readyState = 1;
       constructor(url) {
         const relay = url.includes("/ws/relay");
-        if (relay) relays.push(this);
+        if (relay) {
+          relays.push(this);
+          if (window.dropNextSignal) {
+            window.dropNextSignal = false;
+            signalSocket.close();
+          }
+        } else signalSocket = this;
         queueMicrotask(() => {
           this.onopen?.();
           if (!relay) {
@@ -69,8 +76,8 @@ const fixture = await build({
   },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-async function openTool(platform, tool = "terminal", desktop = false, workspaceFromDevices = false) {
-  const page = await browser.newPage({ viewport: { width: 800, height: 480 } });
+async function openTool(platform, tool = "terminal", desktop = false, workspaceFromDevices = false, hasTouch = false, dropNextSignal = false) {
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch });
   await page.addInitScript((value) => Object.defineProperty(navigator, "platform", { value }), platform);
   page.setDefaultTimeout(5000);
   const errors = [];
@@ -84,6 +91,7 @@ async function openTool(platform, tool = "terminal", desktop = false, workspaceF
         }),
   );
   await page.goto("http://localhost/?" + tool + "=demo");
+  if (dropNextSignal) await page.evaluate(() => { window.dropNextSignal = true; });
   if (desktop)
     await page.evaluate(({ platform, tool, workspaceFromDevices }) => {
       window.desktop = true;
@@ -148,6 +156,10 @@ async function checkPlatform(platform) {
         .evaluate((el) => el.getBoundingClientRect().top - el.closest("section").getBoundingClientRect().top >= 10),
     );
   }
+  assert.ok(await page.locator(".xterm-rows").first().evaluate(el => {
+    const stack = getComputedStyle(el).fontFamily;
+    return stack.includes("Cascadia Mono") && stack === getComputedStyle(el.closest(".font-mono")).fontFamily;
+  }), "xterm must use the shared monospace stack");
   assert.equal(await page.evaluate(() => messages.filter(p => p.type === "pty.open").length), 1,
     "theme changes must not restart a running shell");
   await tab("zsh 1").press("F2");
@@ -319,6 +331,22 @@ async function checkDesktop(platform, tool) {
   await page.close();
 }
 try {
+  const interrupted = await openTool("Linux x86_64", "terminal", false, false, false, true);
+  await interrupted.page.getByText("Connection interrupted", { exact: true }).waitFor();
+  assert.equal(await interrupted.page.evaluate(() => messages.filter(p => p.type === "relay.request").length), 0);
+  await interrupted.page.getByRole("button", { name: "Reconnect", exact: true }).click();
+  await interrupted.page.getByRole("tab", { name: "zsh 1", exact: true }).waitFor();
+  assert.deepEqual(interrupted.errors, []);
+  await interrupted.page.close();
+  const touchTerminal = await openTool("Linux x86_64", "terminal", false, false, true);
+  const touchClose = touchTerminal.page.getByRole("tablist").getByRole("button", { name: /close terminal tab/i });
+  await touchClose.waitFor();
+  assert.ok(await touchClose.evaluate(el => {
+    const button = el.getBoundingClientRect();
+    const row = el.parentElement.getBoundingClientRect();
+    return button.height >= 40 && row.top <= button.top && row.bottom >= button.bottom;
+  }), "The touch close button must fit within the tab");
+  await touchTerminal.page.close();
   for (const platform of ["MacIntel", "Linux x86_64"]) {
     for (const tool of ["workspace", "files", "terminal"]) await checkDesktop(platform, tool);
   }

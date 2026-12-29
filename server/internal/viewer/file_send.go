@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -33,6 +32,14 @@ type uploadResult struct {
 	err  error
 }
 
+func (s *Session) stopUpload() *fileUpload {
+	upload := s.upload.Swap(nil)
+	if upload != nil {
+		upload.finish("", errors.New(Localized("会话已断开", "Session disconnected")))
+	}
+	return upload
+}
+
 func (u *fileUpload) finish(path string, err error) {
 	select {
 	case u.ack <- uploadResult{path, err}:
@@ -48,6 +55,11 @@ func (s *Session) beginUpload(upload *fileUpload) *Session {
 		defer m.mu.Unlock()
 	}
 	active := s.routed()
+	active.lifecycleMu.Lock()
+	defer active.lifecycleMu.Unlock()
+	if active.closing.Load() {
+		return nil
+	}
 	active.upload.Store(upload)
 	return active
 }
@@ -58,40 +70,21 @@ func randomTransferID() string {
 	return "f_" + hex.EncodeToString(b[:])
 }
 
-func computeLocalFileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
+func computeLocalFileSHA256(ctx context.Context, file io.Reader, size int64) (string, error) {
+	hash := sha256.New()
+	buffer := make([]byte, 256*1024)
+	for size > 0 {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := io.ReadFull(file, buffer[:min(int64(len(buffer)), size)])
+		if err != nil {
+			return "", err
+		}
+		_, _ = hash.Write(buffer[:n])
+		size -= int64(n)
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func (s *Session) notifyTransientStatus(msg string, clearAfter time.Duration) {
-	if s.cb.OnNotice != nil {
-		s.cb.OnNotice(msg)
-		return
-	}
-	if s.cb.OnStatus == nil {
-		return
-	}
-	s.cb.OnStatus(msg)
-	if clearAfter > 0 && s.ctx != nil {
-		go func() {
-			select {
-			case <-s.ctx.Done():
-				return
-			case <-time.After(clearAfter):
-				if s.gotFirstFrame.Load() && s.cb.OnStatus != nil {
-					s.cb.OnStatus("")
-				}
-			}
-		}()
-	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (s *Session) probeUploadOffset(ctx context.Context, upload *fileUpload, name, targetDir string, size int64, shaHex string) int64 {
@@ -146,26 +139,20 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if s.ctx == nil {
+	s.lifecycleMu.Lock()
+	sessionCtx := s.ctx
+	s.lifecycleMu.Unlock()
+	if sessionCtx == nil || s.closing.Load() || sessionCtx.Err() != nil {
 		return id, errors.New(Localized("会话已断开", "Session disconnected"))
 	}
+	transferCtx, stopTransfer := context.WithCancel(ctx)
+	defer stopTransfer()
+	stopOnClose := context.AfterFunc(sessionCtx, stopTransfer)
+	defer stopOnClose()
+	ctx = transferCtx
 	clean := strings.TrimSpace(filePath)
 	if clean == "" {
 		return "", errors.New(Localized("文件路径为空", "Empty file path"))
-	}
-	info, err := os.Stat(clean)
-	if err != nil {
-		return "", fmt.Errorf(Localized("无法读取文件: %s", "Cannot read file: %s"), filepath.Base(clean))
-	}
-	if info.IsDir() {
-		return "", errors.New(Localized("暂不支持直接传输文件夹，请压缩后传输", "Compress folders before sending them"))
-	}
-	size := info.Size()
-	if size <= 0 {
-		return "", fmt.Errorf(Localized("空文件无法传输: %s", "Cannot send an empty file: %s"), info.Name())
-	}
-	if size > maxViewerFileBytes {
-		return "", fmt.Errorf(Localized("文件超过 %d MB 上限: %s", "File exceeds the %d MB limit: %s"), stream.MaxTransferFileMB, info.Name())
 	}
 
 	// Serialize file transfers because hostagent tracks one active fileReceiver per session.
@@ -185,6 +172,29 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		return id, s.ctx.Err()
 	}
 
+	f, err := openLocalUpload(clean)
+	if err != nil {
+		return id, fmt.Errorf(Localized("无法读取文件: %s", "Cannot read file: %s"), filepath.Base(clean))
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf(Localized("无法读取文件: %s", "Cannot read file: %s"), filepath.Base(clean))
+	}
+	if info.IsDir() {
+		return "", errors.New(Localized("暂不支持直接传输文件夹，请压缩后传输", "Compress folders before sending them"))
+	}
+	if !info.Mode().IsRegular() {
+		return id, errors.New(Localized("仅支持传输常规文件", "Only regular files can be sent"))
+	}
+	size := info.Size()
+	if size <= 0 {
+		return "", fmt.Errorf(Localized("空文件无法传输: %s", "Cannot send an empty file: %s"), info.Name())
+	}
+	if size > maxViewerFileBytes {
+		return "", fmt.Errorf(Localized("文件超过 %d MB 上限: %s", "File exceeds the %d MB limit: %s"), stream.MaxTransferFileMB, info.Name())
+	}
+
 	if id == "" {
 		id = randomTransferID()
 	}
@@ -193,7 +203,10 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	if !stream.ValidTransferID(id) {
 		return id, errors.New(Localized("文件传输标识无效", "Invalid file transfer ID"))
 	}
-	shaHex, err := computeLocalFileSHA256(clean)
+	shaHex, err := computeLocalFileSHA256(ctx, f, size)
+	if ctx.Err() != nil {
+		return id, ctx.Err()
+	}
 	if err != nil {
 		return id, fmt.Errorf(Localized("读取文件失败: %s", "File read failed: %s"), name)
 	}
@@ -202,7 +215,10 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	}
 	upload := &fileUpload{id: id, offset: make(chan int64, 1), ack: make(chan uploadResult, 1)}
 	s = s.beginUpload(upload)
-	defer s.upload.Store(nil)
+	if s == nil {
+		return id, errors.New(Localized("会话已断开", "Session disconnected"))
+	}
+	defer s.upload.CompareAndSwap(upload, nil)
 	attempt := s.attempt.Load()
 	var offset int64
 	if size > fileSendChunkBytes {
@@ -215,17 +231,12 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		return id, errors.New(Localized("会话已断开", "Session disconnected"))
 	}
 
-	f, err := os.Open(clean)
-	if err != nil {
-		return "", fmt.Errorf(Localized("打开文件失败: %s", "Cannot open file: %s"), info.Name())
+	current, err := f.Stat()
+	if err != nil || current.Size() != size || !current.ModTime().Equal(info.ModTime()) {
+		return id, fmt.Errorf(Localized("文件已修改: %s", "File changed before upload: %s"), name)
 	}
-	defer f.Close()
-
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			offset = 0
-			_, _ = f.Seek(0, io.SeekStart)
-		}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return id, fmt.Errorf(Localized("定位文件偏移失败: %s", "Could not seek to upload offset: %s"), name)
 	}
 
 	remaining := size - offset
@@ -247,6 +258,13 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		return "", errors.New(Localized("控制通道未就绪，文件发送失败", "Control channel unavailable. Could not send file"))
 	}
 
+	committed := false
+	defer func() {
+		if !committed && s.live(attempt) && s.upload.Load() == upload {
+			s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
+		}
+	}()
+
 	if onProgress == nil && s.cb.OnStatus != nil {
 		if offset > 0 {
 			s.cb.OnStatus(fmt.Sprintf(Localized("断点续传 %s…", "Resuming %s…"), name))
@@ -264,7 +282,6 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	for idx := 0; idx < chunks; idx++ {
 		select {
 		case <-ctx.Done():
-			s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
 			return id, ctx.Err()
 		case <-s.ctx.Done():
 			return id, errors.New(Localized("会话已断开", "Session disconnected"))
@@ -277,8 +294,10 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		}
 		n, readErr := io.ReadFull(f, buf[:min(int64(len(buf)), size-sent)])
 		if readErr != nil {
-			s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
 			return id, fmt.Errorf(Localized("读取文件失败: %s", "File read failed: %s"), name)
+		}
+		if !s.live(attempt) || s.upload.Load() != upload {
+			return id, errors.New(Localized("会话已断开", "Session disconnected"))
 		}
 		frame := stream.EncodeFileChunk(stream.FileChunkUpload, id, idx, buf[:n])
 		if !s.sendControlRaw(frame) {
@@ -315,10 +334,10 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		if result.path != "" {
 			msg = Localized("已发送至远端: ", "Sent to remote device: ") + result.path
 		}
+		committed = true
 		s.notifyTransientStatus(msg, 3*time.Second)
 		return id, nil
 	case <-ctx.Done():
-		s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
 		return id, ctx.Err()
 	case <-s.ctx.Done():
 		return id, errors.New(Localized("会话已断开", "Session disconnected"))

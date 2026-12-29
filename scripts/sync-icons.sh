@@ -26,7 +26,10 @@ case "${1:-}" in
       exit 1
     }
     exit 0 ;;
-  "") python3 -c 'import PIL' || { echo "Install Pillow to generate icons." >&2; exit 1; } ;;
+  "") python3 -c 'from importlib.metadata import version; raise SystemExit(version("Pillow") != "12.2.0" or version("zopfli") != "0.4.3")' || {
+    echo "Install the icon tools: python3 -m pip install Pillow==12.2.0 zopfli==0.4.3" >&2
+    exit 1
+  } ;;
   *) echo "Usage: $0 [--check]" >&2; exit 2 ;;
 esac
 
@@ -38,48 +41,56 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-resize_png() {
-  local sz="$1"
-  local out="$2"
-  if command -v sips >/dev/null 2>&1; then
-    sips -s format png -z "$sz" "$sz" "$ICON_SRC" --out "$out" >/dev/null
-  else
-    python3 - "$ICON_SRC" "$out" "$sz" <<'PY'
+python3 - "$ICON_SRC" "$TMP_DIR" \
+  "$ROOT_DIR/mobile/android/app/src/main/res/drawable-nodpi" <<'PY'
+from pathlib import Path
+import struct
 import sys
-from PIL import Image
-src, dst, sz = sys.argv[1], sys.argv[2], int(sys.argv[3])
-Image.open(src).convert("RGBA").resize((sz, sz), Image.LANCZOS).save(dst, "PNG")
-PY
-  fi
-}
+from zlib import crc32
 
-for sz in 16 32 48 64 128 256 512 1024; do
-  resize_png "$sz" "$TMP_DIR/${sz}.png"
-done
+from PIL import Image
+from zopfli.zlib import compress
+
+
+def write_png(image, path):
+    # Explicit PNG filters and a pinned encoder keep PNG bytes independent
+    # of the zlib implementations bundled with Python or Pillow.
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc32(kind + data))
+
+    width, height = image.size
+    pixels = image.tobytes()
+    stride = width * 4
+    filtered = bytearray()
+    for start in range(0, len(pixels), stride):
+        row = pixels[start:start + stride]
+        filtered.append(1)  # PNG Sub filter, with a 4-byte RGBA pixel stride.
+        filtered.extend(row[:4])
+        filtered.extend((current - previous) & 0xFF for previous, current in zip(row, row[4:]))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                     + chunk(b"IDAT", compress(bytes(filtered), numiterations=5)) + chunk(b"IEND", b""))
+
+
+source, tmp, android = map(Path, sys.argv[1:])
+with Image.open(source) as original:
+    icon = original.convert("RGBA")
+
+for size in (16, 32, 48, 64, 128, 256, 512, 1024):
+    write_png(icon.resize((size, size), Image.Resampling.LANCZOS), tmp / f"{size}.png")
+
+# Android masks the adaptive icon. Keep the mark inside the central safe circle.
+android.mkdir(parents=True, exist_ok=True)
+foreground = Image.new("RGBA", (432, 432))
+foreground.paste(icon.resize((216, 216), Image.Resampling.LANCZOS), (108, 108))
+write_png(foreground, android / "ic_launcher_foreground_img.png")
+PY
 
 cp "$TMP_DIR/32.png" "$ICON_DIR/32x32.png"
 cp "$TMP_DIR/128.png" "$ICON_DIR/128x128.png"
 cp "$TMP_DIR/128.png" "$ROOT_DIR/web/public/favicon.png"
 cp "$TMP_DIR/32.png" "$ROOT_DIR/server/internal/viewer/icon_32.png"
-
-# 0. The Android minimum is API 26. The system masks a single adaptive icon.
-ANDROID_RES="$ROOT_DIR/mobile/android/app/src/main/res"
-python3 - "$ICON_SRC" "$ANDROID_RES" <<'PY'
-import os, sys
-from PIL import Image
-
-src_path, res_dir = sys.argv[1], sys.argv[2]
-src = Image.open(src_path).convert("RGBA")
-
-fg_dir = os.path.join(res_dir, "drawable-nodpi")
-os.makedirs(fg_dir, exist_ok=True)
-canvas_sz = 432
-icon_sz = 216  # Keeps this mark inside Android's central 66 dp safe circle.
-fg = Image.new("RGBA", (canvas_sz, canvas_sz), (0, 0, 0, 0))
-offset = (canvas_sz - icon_sz) // 2
-fg.paste(src.resize((icon_sz, icon_sz), Image.LANCZOS), (offset, offset))
-fg.save(os.path.join(fg_dir, "ic_launcher_foreground_img.png"), "PNG")
-PY
 
 python3 - "$TMP_DIR" "$ICON_DIR/icon.icns" "$ICON_DIR/icon.ico" <<'PY'
 import struct, sys

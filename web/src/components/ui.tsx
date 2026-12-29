@@ -18,9 +18,9 @@ export function cn(...inputs: ClassValue[]) {
 
 const badgeTones = {
   neutral: "border-border bg-muted text-muted-foreground   ",
-  success: "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online",
-  warning: "border-warning-border bg-warning-surface text-warning-text dark:border-warning/30 dark:bg-warning/15 dark:text-warning",
-  danger: "border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger",
+  success: "border-emerald-border bg-emerald-surface text-emerald-text",
+  warning: "border-warning-border bg-warning-surface text-warning-text",
+  danger: "border-error-border bg-error-surface text-error-text",
 };
 
 export function Badge({ tone = "neutral", className, ...props }: React.ComponentProps<"span"> & {
@@ -29,19 +29,20 @@ export function Badge({ tone = "neutral", className, ...props }: React.Component
   return <span {...props} className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium", badgeTones[tone], className)} />;
 }
 
-export function ProgressBar({ value, label, className }: {
+export function ProgressBar({ value, label, className, barClassName }: {
   value: number | null;
   label: string;
   className?: string;
+  barClassName?: string;
 }) {
   const percent = value !== null && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined;
   return (
     <div role="progressbar" aria-label={label} aria-valuenow={percent}
       className={cn("h-1.5 w-full overflow-hidden rounded-full bg-muted", className)}>
       {percent === undefined ? (
-        <div className="progress-indeterminate h-full w-1/3 rounded-full bg-primary" />
+        <div className={cn("progress-indeterminate h-full w-1/3 rounded-full bg-primary", barClassName)} />
       ) : (
-        <div className="h-full origin-left rounded-full bg-primary motion-safe:transition-transform"
+        <div className={cn("h-full origin-left rounded-full bg-primary motion-safe:transition-transform", barClassName)}
           style={{ transform: "scaleX(" + percent / 100 + ")" }} />
       )}
     </div>
@@ -109,11 +110,18 @@ export interface SelectOption {
   label: string;
 }
 
+const selectSizes = {
+  xs: "h-7 px-1.5 py-0 text-xs",
+  sm: "h-8 px-2.5 py-1 text-xs",
+  md: "",
+};
+
 export function Select({
   value,
   onValueChange,
   options,
   className = "",
+  size = "md",
   disabled,
   placeholder,
   "aria-label": ariaLabel,
@@ -123,6 +131,7 @@ export function Select({
   onValueChange: (value: string) => void;
   options: SelectOption[];
   className?: string;
+  size?: keyof typeof selectSizes;
   disabled?: boolean;
   placeholder?: string;
   "aria-label"?: string;
@@ -143,6 +152,7 @@ export function Select({
         className={cn(
           fieldClass,
           "inline-flex items-center justify-between gap-2 overflow-hidden whitespace-nowrap [&>span]:truncate",
+          selectSizes[size],
           className,
         )}
       >
@@ -212,7 +222,7 @@ export function Checkbox({
       aria-label={ariaLabel}
       onCheckedChange={(next) => onCheckedChange(next === true)}
       className={cn(
-        "peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-border-strong  bg-card  text-primary-foreground  transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary dark:data-[state=checked]: dark:data-[state=checked]: disabled:cursor-not-allowed disabled:opacity-50",
+        "peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-border-strong  bg-card  text-primary-foreground  transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
     >
@@ -230,14 +240,14 @@ export const Input = React.forwardRef<
   return (
     <input
       ref={ref}
-      className={cn(fieldClass, "w-full", className)}
+      className={cn(fieldClass, "w-full select-text", className)}
       {...props}
     />
   );
 });
 
 export function Textarea({ className, ...props }: React.ComponentPropsWithoutRef<"textarea">) {
-  return <textarea className={cn(fieldClass, "block h-auto w-full resize-y", className)} {...props} />;
+  return <textarea className={cn(fieldClass, "block h-auto w-full resize-y select-text", className)} {...props} />;
 }
 
 export function DropdownMenu(props: React.ComponentProps<typeof Dropdown.Root>) {
@@ -260,10 +270,11 @@ export function DropdownMenuContent({ children, className, anchor, onClose, ...p
     anchor?: React.RefObject<HTMLButtonElement>;
     onClose?: () => void;
   }) {
+  const container = useFullscreenContainer();
   if (typeof window === "undefined") return null;
   const target = anchor?.current;
   const content = (
-    <Dropdown.Portal container={document.fullscreenElement ?? document.body}>
+    <Dropdown.Portal container={container}>
       <Dropdown.Content
         loop align="end" sideOffset={6} collisionPadding={8}
         onFocus={event => {
@@ -337,7 +348,7 @@ export function DropdownMenuItem({ children, onClick, danger, checked, disabled,
         className={cn(
           "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] outline-none transition-colors disabled:opacity-50",
           danger
-            ? "text-error-text dark:text-hud-danger data-[highlighted]:bg-error-surface dark:data-[highlighted]:bg-hud-danger-bg font-medium"
+            ? "text-error-text data-[highlighted]:bg-error-surface dark:data-[highlighted]:bg-hud-danger-bg font-medium"
             : "text-card-foreground data-[highlighted]:bg-muted aria-checked:font-medium",
           className,
         )}
@@ -407,7 +418,7 @@ export function Switch({
       className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-border-strong data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50"
     >
       <SwitchPrimitive.Thumb
-        className="pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 translate-x-0 bg-card bg-muted-foreground data-[state=checked]:translate-x-4 data-[state=checked]:bg-primary-foreground dark:data-[state=checked]:"
+        className="pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 translate-x-0 bg-muted-foreground data-[state=checked]:translate-x-4 data-[state=checked]:bg-primary-foreground"
       />
     </SwitchPrimitive.Root>
   );
@@ -491,9 +502,10 @@ export function SegmentedControl<T extends string | number>({
             disabled={opt.disabled}
             type="button"
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className={cn("choice-item shrink-0", iconOnly
-              ? "inline-flex size-7 items-center justify-center transition-colors [@media(any-pointer:coarse)]:size-9"
-              : "px-2.5 py-1 text-xs", opt.mono && "font-mono tabular-nums")}
+            className={cn("choice-item", iconOnly
+              ? "inline-flex size-7 shrink-0 items-center justify-center transition-colors [@media(any-pointer:coarse)]:size-9"
+              : "px-2.5 py-1 text-xs", displayTabs ? "shrink-0" : !iconOnly && "min-w-0 max-w-full [overflow-wrap:anywhere]",
+              opt.mono && "font-mono tabular-nums")}
           >
             {opt.label}
           </button>
@@ -525,7 +537,7 @@ export function SettingRow({
         wideControl ? "lg:flex-row lg:items-center" : "sm:flex-row sm:items-center"
       } justify-between gap-3 sm:gap-5`}
     >
-      <div className="flex flex-col gap-1 min-w-0 flex-1 [overflow-wrap:anywhere]">
+      <div className="flex flex-1 min-w-0 flex-col gap-1 [overflow-wrap:anywhere] sm:min-w-[min(8rem,30%)]">
         <span className="text-[14px] font-medium text-foreground">
           {title}
         </span>
@@ -535,13 +547,13 @@ export function SettingRow({
           </span>
         )}
       </div>
-      <div className="shrink-0">{control}</div>
+      <div className="min-w-0 max-w-full">{control}</div>
     </div>
   );
 }
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-type ButtonSize = "xs" | "sm" | "md";
+type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "danger-secondary";
+type ButtonSize = "xs" | "icon-xs" | "sm" | "md";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -560,10 +572,13 @@ const buttonVariants = cva(
         ghost:
           "border border-transparent bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
         danger:
-          "bg-error-surface dark:bg-hud-danger-bg text-error-text dark:text-hud-danger border border-error-border dark:border-hud-danger/30 hover:opacity-90",
+          "bg-error-surface text-error-text border border-error-border hover:opacity-90",
+        "danger-secondary":
+          "border border-border bg-card text-error-text hover:bg-error-surface",
       },
       size: {
         xs: "h-7 px-2 rounded-sm text-[11px] gap-1",
+        "icon-xs": "size-7 rounded-sm",
         sm: "h-8 px-3 rounded-md text-[12px] gap-1.5",
         md: "h-9 px-4 rounded-md text-[13px] gap-1.5",
       },
@@ -662,14 +677,14 @@ export function ConfirmDialog({
             }
           }}
           className={cn(
-            "fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm [translate:-50%_-50%] pointer-events-auto bg-card border border-border rounded-xl max-h-[calc(100dvh-2rem)] overflow-y-auto text-card-foreground shadow-xl p-6 flex flex-col gap-4 cursor-default animate-modal-enter focus:outline-none",
+            "fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm [translate:-50%_-50%] pointer-events-auto bg-card border border-border rounded-xl max-h-[calc(100dvh-2rem)] overflow-hidden text-card-foreground shadow-xl flex flex-col cursor-default animate-modal-enter focus:outline-none",
             streamOverlay && "dark",
           )}
         >
-          <div className="flex flex-col gap-1.5">
-            <DialogPrimitive.Title className="text-[15px] font-semibold text-card-foreground">
-              {title}
-            </DialogPrimitive.Title>
+          <DialogPrimitive.Title className="shrink-0 px-5 pt-4 pb-2 text-[15px] font-semibold text-card-foreground [overflow-wrap:anywhere]">
+            {title}
+          </DialogPrimitive.Title>
+          <div className="min-h-0 overflow-y-auto overscroll-contain px-5 [overflow-wrap:anywhere]">
             {description ? (
               <DialogPrimitive.Description className="text-[13px] text-muted-foreground leading-relaxed">
                 {description}
@@ -678,7 +693,7 @@ export function ConfirmDialog({
               <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
             )}
           </div>
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-5 py-4">
             <Button variant="secondary" size="sm" onClick={onCancel}>
               {cancelLabel}
             </Button>
@@ -694,8 +709,8 @@ export function ConfirmDialog({
 
 const feedbackTones = {
   info: "text-muted-foreground",
-  success: "text-emerald-text dark:text-online",
-  error: "text-error-text dark:text-hud-danger",
+  success: "text-emerald-text",
+  error: "text-error-text",
 };
 
 export const InlineFeedback = React.forwardRef<HTMLSpanElement, React.ComponentPropsWithoutRef<"span"> & {

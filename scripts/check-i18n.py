@@ -35,18 +35,37 @@ for path in (android / "java").rglob("*.kt"):
             failures.append(f"{path.name}:{number}: use an Android resource")
 
 
+native_format = re.compile(
+    r"%%|%(?:\d+\$|\[\d+\])?[-+ #0']*(?:\d+|\*(?:\d+\$)?)?"
+    r"(?:\.(?:\d+|\*(?:\d+\$)?)?)?(?:hh|ll|[hlztjL])?[diuoxXfFeEgGaAcsp@vwtbq]"
+)
+native_text_pair = re.compile(
+    r'(?:Localized|XDText|XDString)\(\s*@?"((?:[^"\\]|\\.)*)"\s*,\s*@?"((?:[^"\\]|\\.)*)"\s*\)'
+)
+
+
+def check_native_viewer(path):
+    source = "\n".join(
+        "" if line.strip().startswith(("//", "*", "/*")) else line
+        for line in path.read_text().splitlines()
+    )
+    for match in native_text_pair.finditer(source):
+        left, right = match.groups()
+        if not right or han.search(right) or native_format.findall(left) != native_format.findall(right):
+            number = source.count("\n", 0, match.start()) + 1
+            yield f"{path.name}:{number}: invalid translation or format parameters"
+
+    # Preserve line numbers while removing the recognized translation pairs.
+    source = native_text_pair.sub(lambda match: "\n" * match[0].count("\n"), source)
+    for number, line in enumerate(source.splitlines(), 1):
+        if re.search(r'"(?:[^"\\]|\\.)*[一-龥](?:[^"\\]|\\.)*"', line):
+            yield f"{path.name}:{number}: unlocalized viewer string"
+
+
 viewer = root / "server/internal/viewer"
-for path in [*viewer.glob("*.m"), *viewer.glob("*.go"), root / "server/cmd/xdesk-viewer/main.go"]:
-    if path.name.endswith("_test.go") or path.name == "locale.go":
-        continue
-    for number, line in enumerate(path.read_text().splitlines(), 1):
-        if line.strip().startswith(("//", "*", "/*")):
-            continue
-        for left, right in re.findall(r'(?:Localized|XDText|XDString)\(@?"([^"]*)", @?"([^"]*)"\)', line):
-            if not right or han.search(right) or re.findall(r"%[a-z@%]", left) != re.findall(r"%[a-z@%]", right):
-                failures.append(f"{path.name}:{number}: invalid translation or format parameters")
-        if re.search(r'"[^"]*[一-龥][^"]*"', line) and not re.search(r"(?:Localized|XDText|XDString)\(", line):
-            failures.append(f"{path.name}:{number}: unlocalized viewer string")
+for path in [*viewer.glob("*.c"), *viewer.glob("*.m"), *viewer.glob("*.go"), root / "server/cmd/xdesk-viewer/main.go"]:
+    if not path.name.endswith("_test.go") and path.name != "locale.go":
+        failures.extend(check_native_viewer(path))
 
 desktop = root / "client/src-tauri"
 for path in (desktop / "src").rglob("*.rs"):

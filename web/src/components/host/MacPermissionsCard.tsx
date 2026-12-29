@@ -1,8 +1,9 @@
 import { tr } from "../../i18n/index.ts";
 import { useState } from "react";
 import { ExternalLink, KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
-import { Button, Card, SettingRow } from "../ui";
+import { Button, Card, ConfirmDialog, InlineFeedback, SettingRow } from "../ui";
 import { invokeTauri, invokeTauriStrict } from "../../lib/platform";
+import { useSubmitLock } from "../../hooks/useSubmitLock";
 
 export interface MacPermissions {
   supported: boolean;
@@ -34,30 +35,39 @@ export function MacPermissionsCard({
   onRequestPerm,
   onSignStatusChange,
 }: MacPermissionsCardProps) {
-  const [signing, setSigning] = useState(false);
+  const signing = useSubmitLock();
+  const restarting = useSubmitLock();
   const [signMsg, setSignMsg] = useState("");
   const [signDone, setSignDone] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [restartFailed, setRestartFailed] = useState(false);
 
   const openSettings = async (kind: "screen" | "accessibility") => {
     await invokeTauri("open_macos_privacy_settings", { kind });
   };
 
-  const handleSetupLocalSign = async () => {
-    if (signing) return;
-    setSigning(true);
+  const handleSetupLocalSign = () => signing.run(async signal => {
     setSignDone(false);
     setSignMsg(tr("signingProgress"));
     try {
       const next = await invokeTauriStrict<MacLocalSignStatus>("setup_macos_local_sign");
+      if (signal.aborted) return;
       onSignStatusChange(next);
       setSignDone(true);
       setSignMsg(tr("signingComplete"));
     } catch (err) {
-      setSignMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSigning(false);
+      if (!signal.aborted) setSignMsg(err instanceof Error ? err.message : String(err));
     }
-  };
+  });
+  const restart = () => restarting.run(async signal => {
+    setConfirmRestart(false);
+    setRestartFailed(false);
+    try {
+      await invokeTauriStrict("restart_app");
+    } catch {
+      if (!signal.aborted) setRestartFailed(true);
+    }
+  });
 
   const allPermsReady = perms.screen_recording && perms.accessibility;
 
@@ -70,8 +80,8 @@ export function MacPermissionsCard({
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
                 allPermsReady
-                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                  : "bg-warning-surface border-warning-border text-warning-text dark:bg-warning/15 dark:border-warning/30 dark:text-warning"
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text"
+                  : "bg-warning-surface border-warning-border text-warning-text"
               }`}
             >
               {allPermsReady ? (
@@ -102,8 +112,8 @@ export function MacPermissionsCard({
               <span
                 className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                   perms.screen_recording
-                    ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
-                    : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
+                    ? "bg-emerald-surface text-emerald-text border border-emerald-border"
+                    : "bg-error-surface text-error-text border border-error-border"
                 }`}
               >
                 {perms.screen_recording ? tr("granted") : tr("denied")}
@@ -129,8 +139,8 @@ export function MacPermissionsCard({
               <span
                 className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                   perms.accessibility
-                    ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
-                    : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
+                    ? "bg-emerald-surface text-emerald-text border border-emerald-border"
+                    : "bg-error-surface text-error-text border border-error-border"
                 }`}
               >
                 {perms.accessibility ? tr("granted") : tr("denied")}
@@ -163,16 +173,16 @@ export function MacPermissionsCard({
                 <span
                   className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                     signStatus.app_signed
-                      ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      ? "bg-emerald-surface text-emerald-text border border-emerald-border"
                       : "bg-muted  text-muted-foreground  border border-border "
                   }`}
                 >
                   {signStatus.app_signed ? tr("configured") : tr("notConfigured")}
                 </span>
                 {!signStatus.app_signed && signStatus.can_sign_app && (
-                  <Button variant="primary" size="sm" disabled={signing} onClick={() => void handleSetupLocalSign()}>
+                  <Button variant="primary" size="sm" disabled={signing.pending} onClick={() => void handleSetupLocalSign()}>
                     <KeyRound className="w-3 h-3" />
-                    {signing ? tr("signing") : signStatus.has_cert ? tr("signAgain") : tr("setUpSigning")}
+                    {signing.pending ? tr("signing") : signStatus.has_cert ? tr("signAgain") : tr("setUpSigning")}
                   </Button>
                 )}
               </div>
@@ -182,16 +192,20 @@ export function MacPermissionsCard({
       </div>
       {signMsg && (
         <div className="flex flex-wrap items-center justify-between gap-2 animate-panel-enter">
-          <p role={!signing && !signDone ? "alert" : "status"} className={`text-[12px] [overflow-wrap:anywhere] ${signDone ? "text-emerald-text dark:text-online" : signing ? "text-muted-foreground " : "text-error-text dark:text-hud-danger"}`}>
+          <p role={!signing.pending && !signDone ? "alert" : "status"} className={`text-[12px] [overflow-wrap:anywhere] ${signDone ? "text-emerald-text" : signing.pending ? "text-muted-foreground" : "text-error-text"}`}>
             {signMsg}
           </p>
           {signDone && (
-            <Button variant="primary" size="sm" className="shrink-0" onClick={() => void invokeTauri("restart_app")}>
+            <Button variant="primary" size="sm" disabled={restarting.pending} onClick={() => setConfirmRestart(true)}>
               {tr("restartXdeskNow")}
             </Button>
           )}
         </div>
       )}
+      {restartFailed && <InlineFeedback tone="error">{tr("restartXdeskFailed")}</InlineFeedback>}
+      <ConfirmDialog open={confirmRestart} title={tr("restartXdeskNow")}
+        description={tr("restartXdeskInterruptsSessions")} confirmLabel={tr("restartXdeskNow")}
+        onCancel={() => setConfirmRestart(false)} onConfirm={() => void restart()} />
     </Card>
   );
 }

@@ -50,6 +50,8 @@ var (
 	clsidCMSH264DecoderMFT = guid{0x62ce7e72, 0x4c71, 0x4d20, [8]byte{0xb1, 0x5d, 0x45, 0x28, 0x31, 0xa8, 0x7d, 0x9d}}
 	mfCategoryVideoDecoder = guid{0xd6c02d4b, 0x6833, 0x45b4, [8]byte{0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91}}
 	iidIMFTransform        = guid{0xbf94c121, 0x5b05, 0x4e6f, [8]byte{0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d}}
+	iidIMF2DBuffer         = guid{0x7dc9d5f9, 0x9ed9, 0x44ec, [8]byte{0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb}}
+	iidIMF2DBuffer2        = guid{0x33ae5ea6, 0x4316, 0x436f, [8]byte{0x8d, 0xdd, 0xd7, 0x3d, 0x22, 0xf8, 0x29, 0xec}}
 	iidIMFDXGIBuffer       = guid{0xe7174cfa, 0x1c9e, 0x48b1, [8]byte{0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58}}
 	mfMediaTypeVideo       = guid{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFormatH264      = guid{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
@@ -59,6 +61,7 @@ var (
 	mfVideoFormatAYUV      = guid{0x56555941, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfMtMajorType          = guid{0x48eba18e, 0xf8c9, 0x4687, [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
 	mfMtSubtype            = guid{0xf7e34c9a, 0x42e8, 0x4714, [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
+	mfMtDefaultStride      = guid{0x644b4e48, 0x1e02, 0x4516, [8]byte{0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6}}
 	mfMtFrameSize          = guid{0x1652c33d, 0xd6b2, 0x4012, [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
 	mfMtInterlaceMode      = guid{0xe2724bb8, 0xe676, 0x4806, [8]byte{0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}}
 	mfLowLatency           = guid{0x9c27891a, 0xed7a, 0x40e1, [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
@@ -91,7 +94,14 @@ func checkHR(name string, hr uintptr) error {
 }
 
 func (c *comObj) call(slot int, args ...any) uintptr {
+	return c.callWithABI(slot, 0, args...)
+}
+
+func (c *comObj) callWithABI(slot int, trampoline uintptr, args ...any) uintptr {
 	var a [12]uintptr
+	if len(args) >= len(a) {
+		panic(fmt.Sprintf("COM slot %d: %d arguments exceed limit %d", slot, len(args), len(a)-1))
+	}
 	a[0] = uintptr(unsafe.Pointer(c))
 	for i, arg := range args {
 		switch v := arg.(type) {
@@ -115,8 +125,15 @@ func (c *comObj) call(slot int, args ...any) uintptr {
 			panic(fmt.Sprintf("unsupported comObj.call arg type %T", arg))
 		}
 	}
-	r1, _, _ := syscall.SyscallN(c.vtbl[slot], a[:1+len(args)]...)
+	fn := c.vtbl[slot]
+	var r1 uintptr
+	if trampoline == 0 {
+		r1, _, _ = syscall.SyscallN(fn, a[:1+len(args)]...)
+	} else {
+		r1, _, _ = syscall.SyscallN(trampoline, fn, uintptr(unsafe.Pointer(&a[0])))
+	}
 	runtime.KeepAlive(args)
+	runtime.KeepAlive(c)
 	return r1
 }
 
@@ -125,8 +142,12 @@ func (c *comObj) invoke(name string, slot int, args ...any) error {
 }
 
 func (c *comObj) object(name string, slot int, args ...any) (*comObj, error) {
+	return c.objectWithABI(name, slot, 0, args...)
+}
+
+func (c *comObj) objectWithABI(name string, slot int, trampoline uintptr, args ...any) (*comObj, error) {
 	var v *comObj
-	hr := c.call(slot, append(args, unsafe.Pointer(&v))...)
+	hr := c.callWithABI(slot, trampoline, append(args, unsafe.Pointer(&v))...)
 	if int32(hr) < 0 || v == nil {
 		return nil, fmt.Errorf("%s HRESULT=0x%08x", name, uint32(hr))
 	}

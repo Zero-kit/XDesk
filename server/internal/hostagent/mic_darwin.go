@@ -26,6 +26,9 @@ func openVirtualMic(_ context.Context) micDevice {
 	return macVirtualMic{}
 }
 func (macVirtualMic) write(pcm []byte) bool {
+	if len(pcm) == 0 {
+		return true
+	}
 	return C.xdeskHostMicFeed((*C.uint8_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm))) == 0
 }
 func (macVirtualMic) close() { C.xdeskHostMicStop() }

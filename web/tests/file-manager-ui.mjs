@@ -18,6 +18,7 @@ const fixture = await build({
     contents: `
     import { createRoot } from "react-dom/client";
     import { FileManager } from "./src/components/headless/FileManager";
+    import { browseFolder, chooseFolder, joinLocalPath } from "./src/lib/localFiles";
     import { ToolFrame, useToolToast } from "./src/components/headless/ToolFrame";
     import { useRemoteFileBrowser } from "./src/hooks/useRemoteFileBrowser";
     import { decodeFileChunk, encodeFileChunk, FILE_DOWNLOAD } from "./src/lib/fileProtocol";
@@ -26,6 +27,11 @@ const fixture = await build({
     import { useEffect } from "react";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
+    window.joinLocalPath = joinLocalPath;
+    window.writeTestDownload = async (local, name, signal) => {
+      const folder = await (local ? browseFolder("home") : chooseFolder());
+      return folder.save(name, [new Uint8Array([1])], signal);
+    };
     window.sent = [];
     window.writes = [];
     const readBlock = 384 * 1024;
@@ -53,8 +59,14 @@ const fixture = await build({
       if(cmd === "local_pin") return 8;
       if(cmd === "local_unpin") return;
       if(cmd === "local_begin") { writes.push(args); return "tmp"; }
-      if(cmd === "local_append") writes.push(atob(args.data));
-      if(cmd === "local_finish") writes.push(args.commit);
+      if(cmd === "local_append") {
+        if (window.failLocalWrite) throw new Error("Disk full");
+        writes.push(atob(args.data));
+      }
+      if(cmd === "local_finish") {
+        if (window.failLocalWrite) throw new Error("Cleanup failed");
+        writes.push(args.commit);
+      }
     } };
     window.simulateDownload = (id, text) => {
       const bytes = new TextEncoder().encode(text);
@@ -92,6 +104,23 @@ async function openManager(hasTouch = false) {
   );
   await page.goto("http://localhost/");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  assert.deepEqual(await page.evaluate(() => [
+    window.joinLocalPath(String.raw`C:\Users\Zero`, "report.txt"),
+    window.joinLocalPath("C:/", "report.txt"),
+    window.joinLocalPath(String.raw`\\server\share`, "report.txt"),
+    window.joinLocalPath("/", "report.txt"),
+  ]), [String.raw`C:\Users\Zero\report.txt`, "C:/report.txt", String.raw`\\server\share\report.txt`, "/report.txt"]);
+  await page.evaluate(async () => {
+    window.failLocalWrite = true;
+    try {
+      await window.writeTestDownload(true, "broken.txt", new AbortController().signal);
+      throw new Error("Expected write failure");
+    } catch (error) {
+      if (!String(error).includes("Disk full")) throw error;
+    } finally {
+      window.failLocalWrite = false;
+    }
+  });
   return page;
 }
 
@@ -201,9 +230,24 @@ try {
     fs.receive({ type: "file.ack", id: start.id, ok: true });
     fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: fs.fsEntries });
   });
-  await local.getByRole("button", { name: "New folder" }).click();
-  await local.getByRole("textbox").press("Escape");
+  const newFolder = local.getByRole("button", { name: "New folder" });
+  await newFolder.click();
+  await local.getByRole("textbox", { name: "Enter folder name…" }).press("Escape");
   assert.equal(await local.getByRole("textbox").count(), 0);
+  assert.ok(await newFolder.evaluate(el => document.activeElement === el));
+  const documentsRow = local.getByRole("group", { name: "Documents", exact: true });
+  const localFileRow = local.getByRole("group", { name: "local.txt", exact: true });
+  await documentsRow.focus();
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await localFileRow.evaluate(el => document.activeElement === el));
+  assert.equal(await documentsRow.getAttribute("tabindex"), "-1");
+  await page.keyboard.press("F2");
+  const rename = local.getByRole("textbox", { name: "Rename" });
+  assert.equal(await rename.inputValue(), "local.txt");
+  await rename.press("Escape");
+  assert.ok(await localFileRow.evaluate(el => document.activeElement === el));
+  await page.keyboard.press("ArrowUp");
+  assert.ok(await documentsRow.evaluate(el => document.activeElement === el));
   await local.getByText("ZIP").click();
   await page.waitForFunction(() => sent.some((p) => p.name === "Documents.zip"));
   await page.evaluate(() => {
@@ -309,6 +353,27 @@ try {
   });
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await local.getByText("Choose local folder").click();
+  await page.evaluate(async () => {
+    const controller = new AbortController();
+    const original = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = async function (...args) {
+      const stream = await original.apply(this, args);
+      controller.abort();
+      return stream;
+    };
+    try {
+      await window.writeTestDownload(false, "cancelled.txt", controller.signal);
+      throw new Error("Expected cancellation");
+    } catch (error) {
+      if (error.name !== "AbortError") throw error;
+    } finally {
+      FileSystemFileHandle.prototype.createWritable = original;
+    }
+    const dir = await window.showDirectoryPicker();
+    for await (const name of dir.keys()) {
+      if (name === "cancelled.txt") throw new Error("Cancellation left an empty file");
+    }
+  });
   await local.getByText("remote.txt").waitFor();
   await remote.getByText("Download", { exact: true }).click();
   await page.evaluate(() => {

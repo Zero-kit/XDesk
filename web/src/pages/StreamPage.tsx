@@ -1,6 +1,6 @@
 import { useStreamCodec } from "../hooks/useStreamCodec";
 import { FirstStreamHint } from "../components/stream/FirstStreamHint";
-import { isMobileOs } from "../lib/deviceOs";
+import { formatOsName, isMobileOs } from "../lib/deviceOs";
 import { flushSync } from "react-dom";
 import { useStreamAudio } from "../hooks/useStreamAudio";
 import { tr, powerLabel } from "../i18n/index.ts";
@@ -10,11 +10,12 @@ import { useStreamDisplays } from "../hooks/useStreamDisplays";
 import { VideoWatch } from "../lib/videoWatch";
 import { StreamRetry } from "../lib/streamRetry";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 import { Device, SignalingSocket } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { useCursorOverlay } from "../hooks/useCursorOverlay";
 import { CursorImages, type CursorSprite } from "../lib/cursorImages";
-import { dispatchControlMessage, type StreamRates } from "../lib/streamControl";
+import { dispatchControlMessage, isViewOnlyControlMessage, type StreamRates } from "../lib/streamControl";
 import { ControllerPreferences, SmartMouseMode, type DeviceStreamPreferences } from "../lib/prefs";
 import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { StreamHudBar } from "../components/stream/StreamHudBar";
@@ -68,24 +69,26 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   const viewOnlyRef = useRef(viewOnly);
   const sendInputRt = useCallback((payload: Uint8Array) => !viewOnlyRef.current && sendInput(payload), [sendInput]);
   const sendCtrl = useCallback((message: string | Uint8Array) => {
-    if (viewOnlyRef.current) {
-      if (typeof message !== "string") return false;
-      const { type } = JSON.parse(message);
-      if (!["stream.prefs", "stream.visibility", "keyframe.req", "capture.restart", "relay.ping", "audio.prefs", "file.cancel", "mic.stop",
-        "abr.telemetry", "display.select", "display.list", "stream.promote"].includes(type)) return false;
-    }
+    if (viewOnlyRef.current && !isViewOnlyControlMessage(message)) return false;
     return sendControl(message);
   }, [sendControl]);
   const clipMode = viewOnly || options.secondary ? "off" : mode === "desktop" ? prefs.desktopClipboardMode : prefs.webClipboardMode;
   const hostClipboard = clipMode === "manual_only" ? "text_only" : clipMode === "auto_focus" ? "text_image" : clipMode;
   const [connState, setConnState] = useState<ConnState>("connecting");
   const [connStage, setConnStage] = useState(tr("connectingToRemoteDesktop"));
-  const [connError, setConnError] = useState("");
+  const [connError, setConnectionIssue] = useState({ message: "", noVideo: false });
+  const setConnError = useCallback((message: string, noVideo = false) => {
+    setConnectionIssue(previous => previous.message === message && previous.noVideo === noVideo
+      ? previous : { message, noVideo });
+  }, []);
+  const hostOs = formatOsName(device.os);
+  const noVideoHint = hostOs === "macOS" ? "noVideoMacHint" : hostOs === "Windows" ? "noVideoWindowsHint"
+    : hostOs === "Linux" ? "noVideoLinuxHint" : hostOs === "Android" ? "noVideoAndroidHint" : undefined;
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
   const [hudCollapsed, setHudCollapsed] = useState(false);
   const [showMetrics, setShowMetrics] = useState(false);
-  const showMetricsRef = useRef(false);
-  showMetricsRef.current = showMetrics;
+  const showMetricsRef = useRef(showMetrics);
+  useIsomorphicLayoutEffect(() => { showMetricsRef.current = showMetrics; }, [showMetrics]);
   const [metricsExpanded, setMetricsExpanded] = useState(false);
   const {
     audioHint, setAudioHint, audioOn, setAudioOn, audioEnabled,
@@ -101,7 +104,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   const requestedQuality = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const requestedFps = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
   const transportPrefRef = useRef<ControllerPreferences["transportMode"]>(prefs.transportMode);
-  transportPrefRef.current = prefs.transportMode;
+  useIsomorphicLayoutEffect(() => { transportPrefRef.current = prefs.transportMode; }, [prefs.transportMode]);
   const userCeilingQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const abrStateRef = useRef<AbrState>({
     badStreak: 0,
@@ -142,6 +145,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   const [dragOverFile, setDragOverFile] = useState(false);
   const [clipToast, setClipToast] = useState("");
   const clipToastTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (clipToastTimerRef.current === null) return;
+    window.clearTimeout(clipToastTimerRef.current);
+    clipToastTimerRef.current = null;
+  }, []);
   const showToast = (msg: string, durationMs = 2500) => {
     setClipToast(msg);
     if (clipToastTimerRef.current !== null) {
@@ -601,6 +609,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
       autoplayMutedRef.current = true;
       showToast(tr("autoplayBlocked"), 3500);
     },
+    onRelayAudioGestureWait: waiting => {
+      if (waiting) {
+        autoplayMutedRef.current = true;
+        setAudioHint("clickToEnableAudio");
+      } else if (autoplayMutedRef.current) {
+        autoplayMutedRef.current = false;
+        setAudioHint("");
+      }
+    },
     setStats: reportStats,
     stopMic,
     cancelPendingPaste,
@@ -633,12 +650,24 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   });
 
 
-  const captureScreenshot = () => {
-    const isWS = transportModeRef.current === "ws-relay";
-    const src = isWS ? canvasRef.current : videoRef.current;
-    const w = isWS ? canvasRef.current?.width || 0 : videoRef.current?.videoWidth || 0;
-    const h = isWS ? canvasRef.current?.height || 0 : videoRef.current?.videoHeight || 0;
-    captureStageScreenshot(src, w, h, videoRotationRef.current, device.name, showToast);
+  const captureScreenshot = async () => {
+    const rotation = videoRotationRef.current;
+    if (transportModeRef.current !== "ws-relay") {
+      const video = videoRef.current;
+      await captureStageScreenshot(video, video?.videoWidth ?? 0, video?.videoHeight ?? 0, rotation, device.name, showToast);
+      return;
+    }
+    const relay = wsRelayRef.current;
+    let frame: VideoFrame | null = null;
+    try {
+      frame = await relay?.captureFrame() ?? null;
+      if (wsRelayRef.current !== relay) return;
+      await captureStageScreenshot(frame, frame?.displayWidth ?? 0, frame?.displayHeight ?? 0, rotation, device.name, showToast);
+    } catch {
+      showToast(tr("screenshotFailed"), 2000);
+    } finally {
+      frame?.close();
+    }
   };
 
   const sendShortcut = (combo: string) => {
@@ -725,7 +754,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
         deviceName={device.name}
         connState={connState}
         connStage={connStage}
-        connError={connError}
+        connError={connError.message}
+        recoveryHint={connError.noVideo && noVideoHint ? tr(noVideoHint) : undefined}
         dragOverFile={dragOverFile}
         transportMode={transportMode}
         videoRotation={videoRotation}

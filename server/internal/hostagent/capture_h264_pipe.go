@@ -57,33 +57,112 @@ func readAVIPacket(r *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// multipartmux emits one length-prefixed part per AU-aligned GStreamer buffer.
-// A MIME boundary scanner alone would still wait for the *next* picture.
-func readMultipartPacket(r *bufio.Reader) ([]byte, error) {
-	size := 0
-	for i := 0; i < 12; i++ {
-		line, err := r.ReadSlice('\n')
-		if err != nil {
-			return nil, err
-		}
-		field := strings.TrimSpace(string(line))
-		if field == "" && size > 0 {
-			data := make([]byte, size)
-			_, err := io.ReadFull(r, data)
-			return data, err
-		}
-		if key, value, ok := strings.Cut(field, ":"); ok && strings.EqualFold(key, "Content-Length") {
-			size, err = strconv.Atoi(strings.TrimSpace(value))
-			if err != nil || size <= 0 || size > stream.MaxVideoFrameSize {
-				return nil, fmt.Errorf("invalid multipart packet size %q", value)
+const (
+	captureMultipartBoundary = "xdesk-frame"
+	multipartLineLimit       = 8 << 10
+	multipartHeaderBudget    = 256 << 10
+	multipartLineCountLimit  = 64
+)
+
+// Keep only a bounded prefix of each line, and spend the same budget on
+// discarded bytes so a malformed producer cannot stall the parser indefinitely.
+func readMultipartLine(r *bufio.Reader, budget *int) (string, bool, error) {
+	var prefix []byte
+	oversize := false
+	for {
+		part, err := r.ReadSlice('\n')
+		*budget -= len(part)
+		if *budget < 0 {
+			if len(prefix) == 0 {
+				prefix = part
 			}
+			return "", false, fmt.Errorf("multipart headers exceed %d bytes near %.80q", multipartHeaderBudget, prefix)
+		}
+		if err == io.EOF && (len(part) != 0 || len(prefix) != 0) {
+			if len(prefix) == 0 {
+				prefix = part
+			}
+			return "", false, fmt.Errorf("unterminated multipart header line near %.80q: %w", prefix, io.ErrUnexpectedEOF)
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			return "", false, err
+		}
+		if prefix == nil && err == nil && len(part) <= multipartLineLimit {
+			return string(part), false, nil
+		}
+		keep := min(len(part), multipartLineLimit-len(prefix))
+		prefix = append(prefix, part[:keep]...)
+		oversize = oversize || keep < len(part)
+		if err == nil {
+			return string(prefix), oversize, nil
 		}
 	}
-	return nil, fmt.Errorf("missing multipart packet size")
+}
+
+// Synchronize at the configured muxer boundary, then consume exactly one AU.
+// Waiting for the next boundary after the payload would delay an idle desktop.
+func readMultipartPacket(r *bufio.Reader) ([]byte, error) {
+	const boundary = "--" + captureMultipartBoundary
+	var inPart bool
+	var lastField string
+	size, budget := 0, multipartHeaderBudget
+	for i := 0; i < multipartLineCountLimit; i++ {
+		line, oversize, err := readMultipartLine(r, &budget)
+		if err != nil {
+			if err == io.EOF && (inPart || lastField != "") {
+				return nil, fmt.Errorf("incomplete multipart headers near %.80q: %w", lastField, io.ErrUnexpectedEOF)
+			}
+			return nil, err
+		}
+		field := strings.TrimSpace(line)
+		if field != "" {
+			lastField = field[:min(len(field), 80)]
+		}
+		if !inPart {
+			if !oversize && field == boundary+"--" {
+				return nil, io.EOF
+			}
+			inPart = !oversize && field == boundary
+			continue
+		}
+		key, value, hasValue := strings.Cut(field, ":")
+		if hasValue && strings.EqualFold(strings.TrimSpace(key), "Content-Length") {
+			if size != 0 {
+				return nil, fmt.Errorf("duplicate multipart Content-Length near %.80q", field)
+			}
+			if oversize {
+				return nil, fmt.Errorf("oversize multipart Content-Length near %.80q", field)
+			}
+			size, err = strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || size <= 0 || size > stream.MaxVideoFrameSize {
+				return nil, fmt.Errorf("invalid multipart packet size near %.80q", field)
+			}
+		}
+		if oversize {
+			continue
+		}
+		if field == boundary || field == boundary+"--" {
+			return nil, fmt.Errorf("multipart boundary before end of headers near %.80q", field)
+		}
+		if field == "" {
+			if size == 0 {
+				return nil, fmt.Errorf("missing multipart Content-Length near %.80q", lastField)
+			}
+			data := make([]byte, size)
+			_, err := io.ReadFull(r, data)
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return data, err
+		}
+	}
+	return nil, fmt.Errorf("multipart headers exceed %d lines near %.80q", multipartLineCountLimit, lastField)
 }
 
 // Keep startup diagnostics bounded even on long-running captures.
 type captureLog struct{ text strings.Builder }
+
+const captureFirstFrameTimeout = 5 * time.Second
 
 func (b *captureLog) Write(p []byte) (int, error) {
 	b.text.Write(p[:min(len(p), 4096-b.text.Len())])
@@ -111,7 +190,7 @@ func streamVideoProcess(ctx context.Context, bin string, args []string, read fun
 	defer stopClose()
 	// Only bound startup. Once the first frame is available, a static
 	// desktop may stay quiet indefinitely.
-	wait := 5 * time.Second
+	wait := captureFirstFrameTimeout
 	if ctrl := controls(ctx); ctrl.autoAV1 && ctrl.av1 && len(args) >= 2 && args[len(args)-2] == "ivf" {
 		wait = autoAV1StartTimeout
 	}
@@ -122,7 +201,7 @@ func streamVideoProcess(ctx context.Context, bin string, args []string, read fun
 	if err == io.EOF {
 		err = io.ErrUnexpectedEOF
 	}
-	for err == nil && child.Err() == nil {
+	for !timedOut && err == nil && child.Err() == nil {
 		if err = track.WriteSample(media.Sample{Data: frame, Duration: time.Second / time.Duration(fps)}); err != nil {
 			break
 		}
@@ -134,7 +213,7 @@ func streamVideoProcess(ctx context.Context, bin string, args []string, read fun
 	}
 	// A malformed length or writer failure may leave the producer blocked
 	// on the pipe. Always reap it, and bound shutdown after stdout closes.
-	if err != nil {
+	if timedOut || err != nil {
 		cancel()
 	}
 	shutdown := time.AfterFunc(time.Second, cancel)
@@ -144,9 +223,8 @@ func streamVideoProcess(ctx context.Context, bin string, args []string, read fun
 		return ctx.Err()
 	}
 	if timedOut {
-		return fmt.Errorf("capture process timed out before its first frame")
-	}
-	if err == nil {
+		err = fmt.Errorf("capture process timed out before its first frame")
+	} else if err == nil {
 		err = waitErr
 	}
 	if msg := strings.TrimSpace(stderr.text.String()); err != nil && msg != "" {

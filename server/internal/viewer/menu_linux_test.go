@@ -61,6 +61,55 @@ func TestLinuxSessionCmdCtrlSwap(t *testing.T) {
 	}
 }
 
+func TestLinuxClipboardMenuBoundsSavedMode(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	s.clipboardMode.Store(^uint32(0))
+	names := s.nativeClipboardLabels()
+	calls := 0
+	linuxSessionMenu(s, func(_ *Session, _, info string, _ []string) int {
+		calls++
+		switch calls {
+		case 1:
+			return 2 // Input settings
+		case 2:
+			if !strings.HasSuffix(info, names[len(names)-1]) {
+				t.Fatalf("invalid clipboard mode showed %q", info)
+			}
+			return 1 // Clipboard picker
+		default:
+			return -1
+		}
+	})
+	if calls != 3 {
+		t.Fatal("clipboard picker did not remain accessible")
+	}
+}
+
+func TestLinuxDisplayManagementReportsUnavailableActions(t *testing.T) {
+	nativeSelection.mu.Lock()
+	previous := nativeSelection.confirmed
+	nativeSelection.confirmed = nil
+	nativeSelection.mu.Unlock()
+	t.Cleanup(func() {
+		nativeSelection.mu.Lock()
+		nativeSelection.confirmed = previous
+		nativeSelection.mu.Unlock()
+	})
+	var notice string
+	s := NewSession(Config{}, Callbacks{OnNotice: func(msg string) { notice = msg }})
+	manageLinuxDisplay(s, 0)
+	if notice != Localized("正在等待显示器列表，请稍后再试", "Waiting for the display list. Try again shortly.") {
+		t.Fatalf("missing empty inventory notice: %q", notice)
+	}
+	nativeSelection.mu.Lock()
+	nativeSelection.confirmed = []DisplayTab{{ID: 1, Managed: true, Virtual: true}}
+	nativeSelection.mu.Unlock()
+	manageLinuxDisplay(s, 1)
+	if notice != Localized("此虚拟显示器没有可用的管理操作", "No management actions are available for this virtual display.") {
+		t.Fatalf("missing notice for a display without management actions: %q", notice)
+	}
+}
+
 func TestLinuxPowerRequiresConfirmation(t *testing.T) {
 	s := &Session{}
 	for _, action := range []int{1, 2, 3, 4} {

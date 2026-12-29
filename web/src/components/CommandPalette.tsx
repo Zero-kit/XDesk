@@ -160,7 +160,7 @@ export function CommandPalette({
                         : "hover:bg-muted "
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex flex-1 items-center gap-2.5 min-w-0">
                       <DeviceOsIcon os={d.os} className="w-4 h-4 shrink-0 text-muted-foreground" />
                       <div className="min-w-0">
                         <div className="text-[13px] font-medium truncate" data-tip={d.name} data-tip-truncate>
@@ -168,13 +168,13 @@ export function CommandPalette({
                           {isSelfBlocked ? tr("thisDeviceSuffix") : ""}
                         </div>
                         <div
-                          className="text-[12px] text-muted-foreground break-words leading-snug"
+                          className="text-[12px] text-muted-foreground [overflow-wrap:anywhere] leading-snug"
                         >
                           {[d.group_name, formatOsName(d.os), d.gpu, d.notes].filter(Boolean).join(" · ")}
                         </div>
                       </div>
                     </div>
-                    <span className="max-w-[45%] text-right text-xs text-muted-foreground">
+                    <span className="max-w-[45%] shrink-0 text-right text-xs text-muted-foreground [overflow-wrap:anywhere]">
                       {isSelfBlocked ? tr("thisDevice") : mobile && d.controller_online && blocked ? tr("mobileClientOnly")
                         : !d.online ? tr("offline") : !d.allow_remote_control ? tr("remoteAccessDisabled") : tr(mobile ? "watchScreen" : "connect")}
                     </span>

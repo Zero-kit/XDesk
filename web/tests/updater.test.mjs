@@ -111,3 +111,25 @@ test("Windows ignores ordinary executables and component installers in the curre
   names.push("XDesk_999_x64-setup.exe");
   assert.match((await checkForUpdates()).downloadUrl, /-setup\.exe$/);
 });
+
+test("version history de-duplicates and separates newer release tags", async () => {
+  const { splitExternalReleaseTags } = await import("../src/lib/releaseHistory.ts");
+  const tags = ["v0.6.4", "v0.6.4", "v0.6.5-dev.2", "v0.6.5-dev.10", "v0.6.2", "v0.6.3", "v0.6.6-.", undefined, ["v8.0.0"]];
+  const known = new Set(["v0.6.3"]);
+  assert.deepEqual(splitExternalReleaseTags(tags, known, "0.6.3", true), {
+    newer: ["v0.6.5-dev.10", "v0.6.5-dev.2", "v0.6.4"],
+    older: ["v0.6.2"],
+  });
+  assert.deepEqual(splitExternalReleaseTags(tags, known, "0.6.3", false), {
+    newer: ["v0.6.4"],
+    older: ["v0.6.2"],
+  });
+});
+
+test("version history only links to a usable repository URL", async () => {
+  const { normalizeReleaseSource } = await import("../src/lib/releaseHistory.ts");
+  assert.equal(normalizeReleaseSource(" https://github.com/Zero-kit/XDesk/// "), "https://github.com/Zero-kit/XDesk");
+  for (const source of ["", "javascript:alert(1)", "https://user@github.com/org/repo", "https://github.com/org/repo?x=1", "https://github.com/"]) {
+    assert.equal(normalizeReleaseSource(source), null, source);
+  }
+});

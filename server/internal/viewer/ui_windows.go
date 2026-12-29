@@ -35,6 +35,8 @@ var (
 	procSetWindowTextW          = user32DLL.NewProc("SetWindowTextW")
 	procGetClientRect           = user32DLL.NewProc("GetClientRect")
 	procGetWindowRect           = user32DLL.NewProc("GetWindowRect")
+	procGetWindowPlacement      = user32DLL.NewProc("GetWindowPlacement")
+	procSetWindowPlacement      = user32DLL.NewProc("SetWindowPlacement")
 	procGetSystemMetrics        = user32DLL.NewProc("GetSystemMetrics")
 	procLoadCursorW             = user32DLL.NewProc("LoadCursorW")
 	procLoadImageW              = user32DLL.NewProc("LoadImageW")
@@ -81,6 +83,7 @@ const (
 	wsClipChildren     = 0x02000000
 	wsVisible          = 0x10000000
 	wsPopup            = 0x80000000
+	wsMaximize         = 0x01000000
 
 	wmDestroy           = 0x0002
 	wmMove              = 0x0003
@@ -185,6 +188,12 @@ type winPoint struct {
 	X, Y int32
 }
 
+type winWindowPlacement struct {
+	Length, Flags, ShowCmd   uint32
+	MinPosition, MaxPosition winPoint
+	NormalPosition           winRect
+}
+
 type minMaxInfo struct {
 	PtReserved     winPoint
 	PtMaxSize      winPoint
@@ -269,6 +278,7 @@ type winUIState struct {
 	remoteCursor      bool
 	hiddenCursor      bool
 	captureSysKeys    bool
+	keyQueue          *nativeInputQueue
 	fsBarHwnd         uintptr
 	showMetrics       bool
 	metricsHwnd       uintptr
@@ -276,8 +286,9 @@ type winUIState struct {
 	videoButtons      winVideoButtons
 	fullscreen        bool
 	savedStyle        uintptr
-	savedRect         winRect
+	savedPlacement    winWindowPlacement
 	lastClipText      string
+	lastClipAttempt   *attempt
 }
 
 type kbdLLHookStruct struct {
@@ -370,6 +381,7 @@ func SetNativeClipboard(text string) {
 	enabled := winUI.sess != nil && winUI.sess.routed().effectiveClipboard() != clipOff
 	if enabled {
 		winUI.lastClipText = text
+		winUI.lastClipAttempt = winUI.sess.routed().attempt.Load()
 	}
 	winUI.mu.Unlock()
 	if !enabled || text == "" {
@@ -481,7 +493,10 @@ func layoutWinChildren(hwnd uintptr) {
 	}
 }
 
-func RunNativeUI(title string, s *Session) {
+func RunNativeUI(ctx context.Context, title string, s *Session) {
+	if ctx.Err() != nil {
+		return
+	}
 	if s == nil {
 		return
 	}
@@ -593,6 +608,7 @@ func RunNativeUI(title string, s *Session) {
 	if hwnd == 0 {
 		return
 	}
+	defer context.AfterFunc(ctx, func() { procPostMessageW.Call(hwnd, wmClose, 0, 0) })()
 	// Disable local IME on the viewer window so Chinese/CJK IME never hijacks keys (VK_PROCESSKEY 0xE5).
 	if procImmAssociateContext.Find() == nil {
 		procImmAssociateContext.Call(hwnd, 0)
@@ -650,7 +666,12 @@ func RunNativeUI(title string, s *Session) {
 	winUI.rawMouseReady = registered != 0
 	winUI.videoHwnd = videoHwnd
 	winUI.renderer = renderer
+	keys := newNativeInputQueue(64)
+	winUI.keyQueue = keys
 	winUI.mu.Unlock()
+	keyCtx, stopKeys := context.WithCancel(ctx)
+	defer stopKeys()
+	go keys.run(keyCtx, s.sendKeyIf, s.ResetInput)
 
 	// Install WH_KEYBOARD_LL (13) so Win / Alt+Tab / Alt+Esc / Ctrl+Esc stay inside the remote session when focused.
 	kbHook, _, _ := procSetWindowsHookExW.Call(13, winKBHookCB, hInst, 0)
@@ -689,8 +710,10 @@ func RunNativeUI(title string, s *Session) {
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 	}
 
+	stopKeys()
 	winUI.mu.Lock()
 	winUI.hwnd = 0
+	winUI.keyQueue = nil
 	winUI.videoHwnd = 0
 	winUI.renderer = nil
 	winUI.customCursor = 0
@@ -840,30 +863,35 @@ func saveWinViewerGeometry(hwnd uintptr) {
 }
 
 func toggleWinFullscreen(hwnd uintptr) {
+	const swMaximized = 3
+	const swRestore = 9
+	gwlStyle := int32(-16)
 	winUI.mu.Lock()
 	fs := !winUI.fullscreen
-	winUI.fullscreen = fs
 	s := winUI.sess
+	style, placement := winUI.savedStyle, winUI.savedPlacement
+	winUI.mu.Unlock()
+	if fs {
+		placement.Length = uint32(unsafe.Sizeof(placement))
+		if ok, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&placement))); ok == 0 {
+			return
+		}
+		style, _, _ = procGetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle))
+	}
+	winUI.mu.Lock()
+	winUI.fullscreen = fs
+	if fs {
+		winUI.savedStyle = style
+		winUI.savedPlacement = placement
+	}
 	winUI.mu.Unlock()
 	if fs {
 		resetWinToolbarInput()
-	} else {
-		hideWinFullscreenBar()
-	}
-	enableWinDarkTitleBar(hwnd)
-
-	gwlStyle := int32(-16)
-	if fs {
-		style, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle))
-		var rc winRect
-		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-		winUI.mu.Lock()
-		winUI.savedStyle = style
-		winUI.savedRect = rc
-		winUI.mu.Unlock()
-
 		monitor := winMonitorBounds(hwnd, true)
-		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), (style&^wsOverlappedWindow)|wsPopup|wsVisible)
+		if placement.ShowCmd == swMaximized {
+			procShowWindow.Call(hwnd, swRestore)
+		}
+		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), (style&^(wsOverlappedWindow|wsMaximize))|wsPopup|wsVisible)
 		procSetWindowPos.Call(
 			hwnd, 0,
 			uintptr(monitor.Left), uintptr(monitor.Top),
@@ -874,20 +902,11 @@ func toggleWinFullscreen(hwnd uintptr) {
 			s.notifyTransientStatus(Localized("已进入全屏 · 按 F11 / Ctrl+Alt+F 或移至顶部退出", "Full screen · Press F11 / Ctrl+Alt+F or move to the top to exit"), 3000000000)
 		}
 	} else {
-		winUI.mu.Lock()
-		style := winUI.savedStyle
-		rc := winUI.savedRect
-		winUI.mu.Unlock()
-		if style == 0 {
-			style = wsOverlappedWindow | wsVisible
-		}
-		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), style)
-		procSetWindowPos.Call(
-			hwnd, 0,
-			uintptr(rc.Left), uintptr(rc.Top),
-			uintptr(rc.Right-rc.Left), uintptr(rc.Bottom-rc.Top),
-			0x0020|0x0040,
-		)
+		hideWinFullscreenBar()
+		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), style&^wsMaximize)
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, 0x0027) // FRAMECHANGED | NOSIZE | NOMOVE | NOZORDER
+		procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&placement)))
 	}
+	enableWinDarkTitleBar(hwnd)
 	layoutWinChildren(hwnd)
 }

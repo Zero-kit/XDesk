@@ -62,6 +62,7 @@ type macHIDPad struct {
 	// Device writes and close are serialized by padRouter.mu. Keep the
 	// feedback lock out of IOKit calls, which can invoke our report blocks.
 	device unsafe.Pointer
+	token  cgo.Handle
 	active bool
 	router *padRouter
 	index  int
@@ -80,7 +81,7 @@ func (p *macHIDPad) write(s stream.GamepadState) string {
 	if !p.active {
 		// The router binds the device before the first write. Delay exposure
 		// until now so an application's first output has the right owner.
-		C.xdesk_pad_activate(p.device)
+		C.xdesk_pad_activate(p.device, C.uintptr_t(p.token))
 		p.active = true
 	}
 	report := macHIDReport(s)
@@ -92,7 +93,7 @@ func (p *macHIDPad) write(s stream.GamepadState) string {
 }
 
 func (p *macHIDPad) close() {
-	if p.device != nil {
+	if p.device != nil && p.active {
 		p.write(stream.GamepadState{})
 	}
 	p.shutdown()
@@ -107,7 +108,11 @@ func (p *macHIDPad) shutdown() {
 	}
 	p.mu.Unlock()
 	if p.device != nil {
-		C.xdesk_pad_close(p.device)
+		active := C.int(0)
+		if p.active {
+			active = 1
+		}
+		C.xdesk_pad_close(p.device, C.uintptr_t(p.token), active)
 		p.device = nil
 	}
 }
@@ -141,6 +146,7 @@ func (a *Agent) openGamepad(ps *peerSession, index int) (hostPad, string) {
 	}
 	p := newMacHIDPad(&a.gamepads, index)
 	h := cgo.NewHandle(p)
+	p.token = h
 	p.device = C.xdesk_pad_open(C.int(index), (*C.uint8_t)(unsafe.Pointer(&padHIDDescriptor[0])), C.int(len(padHIDDescriptor)), C.uintptr_t(h))
 	if p.device == nil {
 		h.Delete()

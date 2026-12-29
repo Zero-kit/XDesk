@@ -136,12 +136,11 @@ internal object RemoteApkInstall {
         }
         // A vendor-specific intent may hold data that cannot be persisted.
         // Release the old session before preparing a fresh verified install.
-        try {
-            prefs.record { remove("session:$id").remove("confirmation:$id") }
-            if (session != null) installer.abandonSession(sessionId)
-        } catch (error: Exception) {
-            prefs.record { putInt("session:$id", sessionId).putString("confirmation:$id", saved.orEmpty()) }
-            throw error
+        prefs.record { remove("session:$id").remove("confirmation:$id") }
+        if (session != null) {
+            runCatching { installer.abandonSession(sessionId) }.onFailure {
+                Log.w("XDeskUpdatePolicy", "Previous installer session is no longer available", it)
+            }
         }
         if (confirmation.value?.first == id) confirmation.value = null
         return false

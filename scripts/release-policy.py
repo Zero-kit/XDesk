@@ -118,11 +118,17 @@ def requires_approval(tag, repo):
                for path in changes for pattern in SENSITIVE)
 
 
+def check_prepare_ci(tag, repo):
+    if (version := semver(tag)) and version[3]:
+        commit = git("rev-parse", "HEAD").strip()
+        if not stable_ci_succeeded(repo, commit, gh, require_run=True):
+            print(f"Main CI for {commit} is still pending; publication will wait for success")
+
+
 if __name__ == "__main__":
     try:
         tag, repo = os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_REPOSITORY"]
-        if (version := semver(tag)) and version[3]:
-            stable_ci_succeeded(repo, git("rev-parse", "HEAD").strip(), gh)
+        check_prepare_ci(tag, repo)
         approval = requires_approval(tag, repo)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"requires_approval={str(approval).lower()}", file=output)

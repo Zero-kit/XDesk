@@ -88,7 +88,12 @@ func (s *Session) writeNativePreferences() {
 		}
 		cancel()
 		if err != nil || response.StatusCode != 200 {
-			s.notifyTransientStatus(Localized("本次设置已应用，未保存到设备", "Settings applied for this session only"), 3*time.Second)
+			s.lifecycleMu.Lock()
+			sessionCtx := s.ctx
+			s.lifecycleMu.Unlock()
+			if sessionCtx != nil && sessionCtx.Err() == nil {
+				s.notifyTransientStatus(Localized("本次设置已应用，未保存到设备", "Settings applied for this session only"), 3*time.Second)
+			}
 		}
 	}
 }
@@ -219,8 +224,16 @@ func (s *Session) pingTransport() time.Time {
 		return time.Time{}
 	}
 	s.pingAt = now
+	s.pingSequence++
+	sequence := s.pingSequence
 	s.modeMu.Unlock()
-	if !s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": now.UnixMilli()}) {
+	// Hosts echo ts as an opaque value. Only the local monotonic clock measures RTT.
+	if !s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": sequence}) {
+		s.modeMu.Lock()
+		if s.pingSequence == sequence && s.pingAt.After(s.lastPongAt) {
+			s.pingAt = time.Time{}
+		}
+		s.modeMu.Unlock()
 		return time.Time{}
 	}
 	return now

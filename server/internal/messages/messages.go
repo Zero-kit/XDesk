@@ -4,6 +4,8 @@ package messages
 import (
 	_ "embed"
 	"encoding/json"
+	"maps"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -45,16 +47,19 @@ func Text(code string, args []string, fallback string, english bool) string {
 // Marshal sends a code and arguments for catalog messages. Uncatalogued diagnostics keep their text.
 // Call only for status and error packets, never for file or terminal data.
 func Marshal(packet map[string]any) ([]byte, error) {
+	rewritten := false
 	for _, field := range []string{"error", "message"} {
 		code, _ := packet[field].(string)
 		if _, ok := catalog[code]; !ok {
 			continue
 		}
-		args, _ := packet[field+"_args"].([]string)
+		if !rewritten {
+			packet = maps.Clone(packet)
+			rewritten = true
+		}
 		switch code {
 		case "file_invalid_size", "file_too_large", "zip_too_large":
-			args = []string{strconv.Itoa(product.MaxTransferFileMB)}
-			packet[field+"_args"] = args
+			packet[field+"_args"] = []string{strconv.Itoa(product.MaxTransferFileMB)}
 		}
 		packet[field+"_code"] = code
 		delete(packet, field)
@@ -69,10 +74,34 @@ type Fields struct {
 	MessageArgs []string `json:"message_args,omitempty"`
 }
 
-// PreferEnglish resolves the first locale requested by XDesk clients.
+var (
+	languageRange = regexp.MustCompile(`^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$`)
+	qualityValue  = regexp.MustCompile(`^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$`)
+)
+
+// PreferEnglish uses the highest-weight language range. Equal weights retain
+// the header order, and an empty header or wildcard uses the Chinese default.
 func PreferEnglish(header string) bool {
-	tag, _, _ := strings.Cut(header, ",")
-	tag, _, _ = strings.Cut(tag, ";")
-	tag = strings.ToLower(strings.TrimSpace(tag))
-	return tag != "" && tag != "*" && tag != "zh" && !strings.HasPrefix(tag, "zh-")
+	var preferred string
+	var best float64
+	for entry := range strings.SplitSeq(header, ",") {
+		tag, parameters, weighted := strings.Cut(entry, ";")
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if tag != "*" && !languageRange.MatchString(tag) {
+			continue
+		}
+		weight := 1.0
+		if weighted {
+			key, value, ok := strings.Cut(parameters, "=")
+			value = strings.TrimSpace(value)
+			if !ok || !strings.EqualFold(strings.TrimSpace(key), "q") || !qualityValue.MatchString(value) {
+				continue
+			}
+			weight, _ = strconv.ParseFloat(value, 64)
+		}
+		if weight > best {
+			preferred, best = tag, weight
+		}
+	}
+	return preferred != "" && preferred != "*" && preferred != "zh" && !strings.HasPrefix(preferred, "zh-")
 }

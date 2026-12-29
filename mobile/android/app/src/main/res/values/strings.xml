@@ -19,6 +19,10 @@
     <string name="registration_closed">"Registration disabled by administrator"</string>
     <string name="username_already_taken">"Username already taken"</string>
     <string name="invalid_credentials_length">"Enter at least 2 characters for your username and 6 for your password"</string>
+    <string name="password_max_bytes">Password must be at most 72 bytes (UTF-8)</string>
+    <string name="audit_admin_create_user">Create user</string>
+    <string name="audit_admin_reset_password">Reset user password</string>
+    <string name="audit_admin_delete_user">Delete user</string>
     <string name="rate_limited">"Too many requests. Try again later"</string>
     <string name="request_http">"Request failed (%1$s)"</string>
     <string name="admin_load_http">"Could not load admin settings (%1$s)"</string>
@@ -537,4 +541,6 @@
     <string name="sessions_load_failed">Could not refresh active sessions. Check your connection and try again.</string>
     <string name="follow_quality_preset">Follow quality preset</string>
     <string name="video_limit_help">Applies to direct and relayed connections from this device. The quality preset may set a lower limit.</string>
+    <string name="server_http_confirmation_required">Use Test and Save to confirm this HTTP address.</string>
+    <string name="sign_out_revoke_failed">Signed out on this device. The server session could not be revoked.</string>
 </resources>

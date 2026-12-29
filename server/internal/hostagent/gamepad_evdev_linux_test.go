@@ -63,7 +63,11 @@ func TestLinuxGamepadEvdevLoop(t *testing.T) {
 	pads := &linuxGamepads{rumble: router.rumble}
 	pads.slots[0].file = f
 	defer func() { pads.Lock(); pads.releaseLocked(0); pads.Unlock() }()
-	go pads.readFeedback(0, f, feedbackIOCTL(f))
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		pads.readFeedback(0, f, feedbackIOCTL(f))
+	}()
 	const evSetFF = 0x40004580 | unsafe.Sizeof(ffEffect{})<<16
 	e := testLinuxRumble(-1, 0x8800, 0x3300, 90, 20)
 	if err := feedbackIOCTL(game)(evSetFF, unsafe.Pointer(&e)); err != nil {
@@ -99,6 +103,14 @@ func TestLinuxGamepadEvdevLoop(t *testing.T) {
 	const evRemoveFF = 0x40044581
 	if err := ioctlInt(game.Fd(), evRemoveFF, uintptr(e.ID)); err != nil {
 		t.Fatal("erase", err)
+	}
+	pads.Lock()
+	pads.releaseLocked(0)
+	pads.Unlock()
+	select {
+	case <-readerDone:
+	case <-time.After(time.Second):
+		t.Fatal("closing uinput did not wake its feedback reader")
 	}
 }
 func validKernelName(s, prefix string) bool {

@@ -21,12 +21,15 @@ type privacyUndo struct {
 
 func (u privacyUndo) key() [2]string { return [2]string{u.Kind, u.Target} }
 
-var privacyRecovery struct {
+type privacyRecoveryState struct {
 	sync.Mutex
+	startMu sync.Mutex
 	enabled bool
 	input   io.WriteCloser
-	records map[[2]string]struct{}
+	records map[[2]string]privacyUndo
 }
+
+var privacyRecovery privacyRecoveryState
 
 func EnablePrivacyRecovery() {
 	privacyRecovery.Lock()
@@ -37,41 +40,84 @@ func EnablePrivacyRecovery() {
 // Register the original state before changing it. The helper owns a copy
 // even if the host exits without running its deferred cleanup.
 func recordPrivacyUndo(undo privacyUndo) error {
-	privacyRecovery.Lock()
-	defer privacyRecovery.Unlock()
-	if !privacyRecovery.enabled {
+	return privacyRecovery.record(undo, startPrivacyRecovery)
+}
+
+func (r *privacyRecoveryState) record(undo privacyUndo, start func() (io.WriteCloser, error)) error {
+	r.Lock()
+	if !r.enabled {
+		r.Unlock()
 		return nil
 	}
-	if privacyRecovery.input == nil {
-		pipe, err := startPrivacyRecovery()
+	if r.input != nil {
+		defer r.Unlock()
+		return r.writeUndo(undo)
+	}
+	r.Unlock()
+
+	// A previous worker may still hold the interprocess lock while it
+	// restores outputs. Local cleanup can remove obsolete undo entries
+	// during the handshake.
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+	r.Lock()
+	if r.input == nil {
+		r.Unlock()
+		pipe, err := start()
 		if err != nil {
 			return err
 		}
-		privacyRecovery.input = pipe
-		privacyRecovery.records = make(map[[2]string]struct{})
+		r.Lock()
+		encoder := json.NewEncoder(pipe)
+		for _, pending := range r.records {
+			if err := encoder.Encode(pending); err != nil {
+				_ = pipe.Close()
+				r.Unlock()
+				return err
+			}
+		}
+		r.input = pipe
 	}
-	if err := json.NewEncoder(privacyRecovery.input).Encode(undo); err != nil {
-		_ = privacyRecovery.input.Close()
-		privacyRecovery.input = nil
+	defer r.Unlock()
+	return r.writeUndo(undo)
+}
+
+// Caller holds the state lock. Keep pending entries across pipe failures.
+func (r *privacyRecoveryState) writeUndo(undo privacyUndo) error {
+	if err := json.NewEncoder(r.input).Encode(undo); err != nil {
+		r.closePipe()
 		return err
 	}
-	privacyRecovery.records[undo.key()] = struct{}{}
+	if r.records == nil {
+		r.records = make(map[[2]string]privacyUndo)
+	}
+	r.records[undo.key()] = undo
 	return nil
 }
 
 func clearPrivacyUndo(undo privacyUndo) {
-	privacyRecovery.Lock()
-	defer privacyRecovery.Unlock()
-	if _, exists := privacyRecovery.records[undo.key()]; !exists || privacyRecovery.input == nil {
+	privacyRecovery.clear(undo)
+}
+
+func (r *privacyRecoveryState) clear(undo privacyUndo) {
+	r.Lock()
+	defer r.Unlock()
+	if _, exists := r.records[undo.key()]; !exists {
+		return
+	}
+	delete(r.records, undo.key())
+	if r.input == nil {
 		return
 	}
 	undo.Clear = true
-	err := json.NewEncoder(privacyRecovery.input).Encode(undo)
-	delete(privacyRecovery.records, undo.key())
-	if err != nil || len(privacyRecovery.records) == 0 {
-		_ = privacyRecovery.input.Close()
-		privacyRecovery.input = nil
+	if err := json.NewEncoder(r.input).Encode(undo); err != nil || len(r.records) == 0 {
+		r.closePipe()
 	}
+}
+
+func (r *privacyRecoveryState) closePipe() {
+	_ = r.input.Close()
+	r.input = nil
 }
 
 func startPrivacyRecovery() (io.WriteCloser, error) {

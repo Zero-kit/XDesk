@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.6.4-dev.2",
+    "changes": [
+      "改善 Web 与桌面端的深浅色、窄屏布局和键盘交互。更新器失败后可以重试，文件传输取消后会清理临时数据。",
+      "修复 QUIC 和 WebRTC 切线、多屏以及三平台音视频和输入问题。完善隐私模式退出恢复、文件传输与剪贴板的边界处理。",
+      "改善 Windows 覆盖安装、登录自启和后台服务恢复。MSI 的版本号支持在同一预览版本线内依次升级。",
+      "改善 Android 屏幕共享启停、音频播放、设备状态和更新恢复。Android 构建号为 47。",
+      "收紧服务端会话和访问限额，保障 SQLite 外键在连接重建后继续生效，并加强跨平台构建与发布检查。"
+    ],
+    "summaryEn": "Improved Web and desktop accessibility and update recovery, fixed streaming handover and native audio, video, and input issues, strengthened file and clipboard handling, and improved Windows upgrades and Android screen sharing. Added server and release validation safeguards."
+  },
+  {
     "version": "0.6.4-dev.1",
     "changes": [
       "桌面端新增 UDP 端口转发，支持 QUIC、WebRTC 和 WebSocket 中继。在运行中同时修改协议和本机端口覆盖时，保存两项改动后重新启用监听。",

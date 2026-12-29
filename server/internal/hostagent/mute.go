@@ -126,7 +126,7 @@ func (a *Agent) muteFor(slot *peerSlot) {
 		if a.cfg.PrivacyScreen && ps.handoverFrom == nil {
 			a.enablePrivacyLocked()
 			a.publishPrivacyLocked(nil, "")
-		} else if ps.pc == nil {
+		} else if slot.kind != "rtc.offer" {
 			// WebRTC gets its initial state when ctrl-reliable opens.
 			payload, _ := json.Marshal(a.privacyStateLocked())
 			a.sendCtrlJSON(ps, payload)

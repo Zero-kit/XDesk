@@ -1,5 +1,6 @@
 """Embedded Gio portal client. FD 3 is a private SOCK_SEQPACKET to the host."""
 import array
+import math
 import os
 import secrets
 import socket
@@ -17,6 +18,32 @@ sc = "org.freedesktop.portal.ScreenCast"
 sock = socket.socket(fileno=3)
 sender = bus.get_unique_name()[1:].replace(".", "_")
 loop = GLib.MainLoop()
+send_lock = threading.Lock()
+revoked = False
+input_packet = struct.Struct("<cdd")
+
+
+def send_packet(data, ancillary=()):
+    with send_lock:
+        if not revoked:
+            sock.sendmsg([data], ancillary)
+
+
+def revoke(*_):
+    global revoked
+    # Wake both a pending authorization request and the live input reader.
+    with send_lock:
+        if not revoked:
+            revoked = True
+            try:
+                sock.send(b"DENIED")
+            except OSError:
+                pass
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+    loop.quit()
 
 
 def properties(interface):
@@ -51,11 +78,11 @@ def request(interface, method, signature, values, options):
     except GLib.Error:
         # A portal can return a D-Bus error instead of a Response signal.
         # Never proceed to a less restricted source after a denied request.
-        sock.send(b"DENIED")
+        revoke()
         raise
     finally:
         bus.signal_unsubscribe(sub)
-    if not result:
+    if not result or revoked:
         sys.exit(1)
     code, data = result[0]
     if code:
@@ -64,7 +91,7 @@ def request(interface, method, signature, values, options):
                 os.unlink(saved)
             except OSError:
                 pass
-        sock.send(b"DENIED")
+        revoke()
         sys.exit(1)
     return data
 
@@ -82,7 +109,7 @@ def pipewire_remote():
                  args, None, Gio.DBusCallFlags.NONE, 3000, None, None)
     fd = files.get(reply.unpack()[0])
     try:
-        sock.sendmsg([b"F"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+        send_packet(b"F", [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
     finally:
         os.close(fd)
 
@@ -94,7 +121,7 @@ def send_remote():
         # The compositor may reject a second metadata-only connection.
         # Leave the existing video and input grants intact.
         try:
-            sock.send(b"E")
+            send_packet(b"E")
         except OSError:
             pass
 
@@ -117,17 +144,6 @@ if persist:
             restore["restore_token"] = GLib.Variant("s", value)
     except OSError:
         pass
-
-def revoke(*_):
-    # The session can disappear independently of encoder progress. Wake
-    # both the pending authorization loop and the live input reader.
-    try:
-        sock.send(b"DENIED")
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass
-    loop.quit()
-
 
 session = request(owner, "CreateSession", "(a{sv})", (),
                   {"session_handle_token": GLib.Variant("s", token())})["session_handle"]
@@ -152,7 +168,11 @@ if available & cursor:
     sources["cursor_mode"] = GLib.Variant("u", cursor)
 request(sc, "SelectSources", "(oa{sv})", (session,), sources)
 result = request(owner, "Start", "(osa{sv})", (session, ""), {})
-node, info = result["streams"][0]
+streams = result.get("streams")
+if not streams:
+    revoke()
+    sys.exit("Wayland portal returned no screen streams")
+node, info = streams[0]
 width, height = info.get("size", (0, 0))
 granted = result.get("devices", 0) & requested
 if width < 1 or height < 1:
@@ -166,10 +186,11 @@ if persist and result.get("restore_token"):
     except OSError:
         pass
 
+send_packet(f"{node} {granted} {cursor}".encode("ascii"))
 threading.Thread(target=loop.run, daemon=True).start()
-sock.send(f"{node} {granted} {cursor}".encode("ascii"))
 while True:
-    data = sock.recv(32)
+    # Read an extra byte to detect oversized SOCK_SEQPACKET records.
+    data = sock.recv(input_packet.size + 1)
     if not data:
         break
     if data == b"F":
@@ -177,7 +198,11 @@ while True:
         # remain responsive during a potentially slow portal round-trip.
         threading.Thread(target=send_remote, daemon=True).start()
         continue
-    kind, x, y = struct.unpack("<cdd", data)
+    if len(data) != input_packet.size:
+        continue
+    kind, x, y = input_packet.unpack(data)
+    if not math.isfinite(x) or not math.isfinite(y):
+        continue
     if kind == b"K" and granted & 1:
         notify("NotifyKeyboardKeysym", "iu", int(x), int(y))
     elif granted & 2:

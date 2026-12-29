@@ -96,8 +96,10 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 			now := time.Now()
 			ps.capLock.Lock()
 			if ps.cursorAckPending.Load() && ps.applied.Pipeline != "" && !now.Before(retryAck) {
+				ps.capLock.Unlock()
 				retryAck = now.Add(80 * time.Millisecond)
-				a.sendCaptureState(ps, ps.applied)
+				a.publishCaptureState(ps, nil)
+				ps.capLock.Lock()
 			}
 			id, pipeline := ps.activeDisplayID, ps.applied.Pipeline
 			p := ps.portal.Load()
@@ -267,53 +269,33 @@ func sanitizeTypeText(text string) string {
 	return string(out)
 }
 
-func (ps *peerSession) handleShortcutCombo(combo string) {
-	input := ps.portal.Load()
-	key := func(vk uint16, down bool) { heldControl{vk: vk, portal: input}.inject(down) }
-	tap := func(vk uint16) {
-		key(vk, true)
-		key(vk, false)
-	}
-	combo2 := func(m, k uint16) {
-		key(m, true)
-		key(k, true)
-		key(k, false)
-		key(m, false)
-	}
-	combo3 := func(m1, m2, k uint16) {
-		key(m1, true)
-		key(m2, true)
-		key(k, true)
-		key(k, false)
-		key(m2, false)
-		key(m1, false)
-	}
+func (a *Agent) handleShortcutCombo(ps *peerSession, combo string) {
 	switch combo {
 	case "Ctrl+Shift+Esc":
-		combo3(0x11, 0x10, 0x1B)
+		a.inputs.shortcut(ps, 0x11, 0x10, 0x1B)
 	case "Win", "Super":
-		tap(0x5B)
+		a.inputs.shortcut(ps, 0x5B)
 	case "Win+D", "Super+D":
-		combo2(0x5B, 0x44)
+		a.inputs.shortcut(ps, 0x5B, 0x44)
 	case "Alt+Tab":
-		combo2(0x12, 0x09)
+		a.inputs.shortcut(ps, 0x12, 0x09)
 	case "PrintScreen":
-		tap(0x2C)
+		a.inputs.shortcut(ps, 0x2C)
 	// macOS system shortcuts (0x5B maps to kVK_Command on darwin)
 	case "Cmd+Space":
-		combo2(0x5B, 0x20)
+		a.inputs.shortcut(ps, 0x5B, 0x20)
 	case "Cmd+Tab":
-		combo2(0x5B, 0x09)
+		a.inputs.shortcut(ps, 0x5B, 0x09)
 	case "Cmd+Option+Esc":
-		combo3(0x5B, 0x12, 0x1B)
+		a.inputs.shortcut(ps, 0x5B, 0x12, 0x1B)
 	case "Ctrl+Cmd+Q":
-		combo3(0x11, 0x5B, 0x51)
+		a.inputs.shortcut(ps, 0x11, 0x5B, 0x51)
 	case "Cmd+Shift+4":
-		combo3(0x5B, 0x10, 0x34)
+		a.inputs.shortcut(ps, 0x5B, 0x10, 0x34)
 	case "Cmd+H":
-		combo2(0x5B, 0x48)
+		a.inputs.shortcut(ps, 0x5B, 0x48)
 	// Linux system shortcuts
 	case "Ctrl+Alt+T":
-		combo3(0x11, 0x12, 0x54)
+		a.inputs.shortcut(ps, 0x11, 0x12, 0x54)
 	}
 }

@@ -88,7 +88,7 @@ func TestClipboardRequestTransfersActualContentsOnlyAfterPaste(t *testing.T) {
 }
 
 func TestClipboardCacheExpiryKeepsNewerTransferWithSameOfferID(t *testing.T) {
-	offer := ClipboardFileOffer{ID: "same-offer"}
+	offer := ClipboardFileOffer{ID: "same-offer", Files: []ClipboardFile{{Name: "notes.txt"}}}
 	old := &clipboardIncoming{offer: offer, dir: t.TempDir()}
 	current := &clipboardIncoming{offer: offer, dir: t.TempDir()}
 	current.paths = []string{filepath.Join(current.dir, "notes.txt")}
@@ -104,15 +104,52 @@ func TestClipboardCacheExpiryKeepsNewerTransferWithSameOfferID(t *testing.T) {
 	if err != nil || len(paths) != 1 || paths[0] != current.paths[0] {
 		t.Fatalf("old timer invalidated the current cache: %v, %v", paths, err)
 	}
-	if _, err := os.Stat(old.dir); !os.IsNotExist(err) {
-		t.Fatalf("old staging directory remains: %v", err)
-	}
-
+	// Simulate expiry after the copy lease ends.
+	link.mu.Lock()
+	current.keepUntil = time.Time{}
+	link.mu.Unlock()
 	link.expireCache(current)
 	if paths, err := link.Pull(context.Background(), offer.ID); err == nil || len(paths) != 0 {
 		t.Fatalf("paste reused expired paths: %v, %v", paths, err)
 	}
 	if _, err := os.Stat(current.dir); !os.IsNotExist(err) {
 		t.Fatalf("expired staging directory remains: %v", err)
+	}
+}
+
+func TestClipboardClearRejectsEmptyPullAndDropsUnservedStaging(t *testing.T) {
+	link := NewClipboardLink(context.Background(), func(context.Context, []byte) bool {
+		t.Error("invalid clipboard request was sent")
+		return false
+	}, nil, nil)
+	defer link.Close()
+	staged := t.TempDir()
+	link.cache = &clipboardIncoming{dir: staged}
+	link.cacheTimer = time.AfterFunc(time.Hour, func() {})
+	link.Handle(ClipboardFilesClearType, nil)
+	if _, err := link.Pull(context.Background(), ""); err == nil {
+		t.Fatal("clear was treated as a valid offer")
+	}
+	if link.cacheTimer != nil || link.cache != nil || !link.expires.IsZero() {
+		t.Fatal("clear retained cached clipboard state")
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatalf("unserved staging directory remains: %v", err)
+	}
+}
+
+func TestClipboardRejectsOutOfRangeReceive(t *testing.T) {
+	link := NewClipboardLink(context.Background(), func(context.Context, []byte) bool { return false }, nil, nil)
+	defer link.Close()
+	in := &clipboardIncoming{offer: ClipboardFileOffer{ID: "bad"}, dir: t.TempDir(), done: make(chan struct{})}
+	link.in = in
+	link.receive(clipboardPiece{Type: clipboardFilesChunk, Offer: in.offer.ID})
+	select {
+	case <-in.done:
+		if in.err == nil {
+			t.Fatal("invalid receive succeeded")
+		}
+	default:
+		t.Fatal("invalid receive did not terminate")
 	}
 }

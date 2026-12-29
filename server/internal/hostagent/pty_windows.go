@@ -20,12 +20,14 @@ var (
 	procResizePseudoConsole       = kernel32Svc.NewProc("ResizePseudoConsole")
 	procClosePseudoConsole        = kernel32Svc.NewProc("ClosePseudoConsole")
 	procUpdateProcThreadAttribute = kernel32Svc.NewProc("UpdateProcThreadAttribute")
+	procCreateRestrictedToken     = advapi32Svc.NewProc("CreateRestrictedToken")
 )
 
 const (
 	procThreadAttributeJobList       = 0x0002000d
 	procThreadAttributePseudoConsole = 0x00020016
 	extendedStartupInfoPresent       = 0x00080000
+	disableMaxPrivilege              = 0x1
 )
 
 type winConPTY struct {
@@ -49,7 +51,8 @@ func packCoord(cols, rows int) uintptr {
 // A service must never pass its own token or environment to an interactive shell.
 func shellUserToken() (windows.Token, error) {
 	var token windows.Token
-	if serviceWorkerMode.Load() {
+	service := serviceWorkerMode.Load()
+	if service {
 		sid, _, _ := procWTSGetActiveConsole.Call()
 		if uint32(sid) == 0xffffffff {
 			return 0, errors.New("no_console_user")
@@ -61,23 +64,31 @@ func shellUserToken() (windows.Token, error) {
 		return 0, err
 	}
 	for attempt := 0; attempt < 2; attempt++ {
+		user, err := token.GetTokenUser()
+		if err != nil {
+			token.Close()
+			return 0, err
+		}
+		if user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) || user.User.Sid.IsWellKnown(windows.WinLocalServiceSid) || user.User.Sid.IsWellKnown(windows.WinNetworkServiceSid) {
+			break
+		}
 		var elevated, n uint32
 		if err := windows.GetTokenInformation(token, windows.TokenElevation, (*byte)(unsafe.Pointer(&elevated)), 4, &n); err != nil {
 			token.Close()
 			return 0, err
 		}
 		if elevated == 0 {
-			user, err := token.GetTokenUser()
-			if err == nil && !user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) && !user.User.Sid.IsWellKnown(windows.WinLocalServiceSid) && !user.User.Sid.IsWellKnown(windows.WinNetworkServiceSid) {
-				return token, nil
-			}
-			break
+			return token, nil
 		}
 		if attempt == 1 {
 			break
 		}
 		limited, err := token.GetLinkedToken()
 		if err != nil {
+			if !service {
+				defer token.Close()
+				return restrictShellToken(token)
+			}
 			break
 		}
 		token.Close()
@@ -85,6 +96,36 @@ func shellUserToken() (windows.Token, error) {
 	}
 	token.Close()
 	return 0, errors.New("terminal_token")
+}
+
+// Accounts without a split UAC token still need an unelevated shell.
+func restrictShellToken(token windows.Token) (windows.Token, error) {
+	admin, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return 0, err
+	}
+	deny := windows.SIDAndAttributes{Sid: admin}
+	var limited windows.Token
+	ok, _, callErr := procCreateRestrictedToken.Call(
+		uintptr(token), disableMaxPrivilege, 1, uintptr(unsafe.Pointer(&deny)),
+		0, 0, 0, 0, uintptr(unsafe.Pointer(&limited)),
+	)
+	runtime.KeepAlive(admin)
+	if ok == 0 {
+		return 0, fmt.Errorf("restrict terminal token: %w", callErr)
+	}
+	medium, err := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
+	if err == nil {
+		label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{
+			Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY,
+		}}
+		err = windows.SetTokenInformation(limited, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size())
+	}
+	if err != nil {
+		limited.Close()
+		return 0, fmt.Errorf("set terminal token integrity: %w", err)
+	}
+	return limited, nil
 }
 
 func startLocalPTY(cols, rows int) (ptyHandle, error) {

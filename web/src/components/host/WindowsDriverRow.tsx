@@ -2,6 +2,7 @@ import { tr } from "../../i18n/index.ts";
 import { useEffect, useState } from "react";
 import { Button, ConfirmDialog, InlineFeedback, SettingRow } from "../ui";
 import { invokeTauri, invokeTauriStrict } from "../../lib/platform";
+import { useSubmitLock } from "../../hooks/useSubmitLock";
 
 type DriverStatus = "ready" | "other" | "missing";
 type DriverState = DriverStatus | "checking" | "unknown";
@@ -38,6 +39,7 @@ export function WindowsDriverRow({ running }: { running: boolean }) {
   const [{ driver, removable, error }, setStatus] = useState<DriverResult>({ driver: "checking", removable: false });
   const [busy, setBusy] = useState<DriverAction | undefined>(driverOperation?.action);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const operation = useSubmitLock();
   useEffect(() => {
     let active = true;
     void (driverOperation?.result ?? queryDriver()).then(next => {
@@ -49,15 +51,18 @@ export function WindowsDriverRow({ running }: { running: boolean }) {
     return () => { active = false; };
   }, []);
 
-  const run = async (action: DriverAction) => {
+  const run = (action: DriverAction) => operation.run(async signal => {
     driverOperation ??= {
       action,
       result: changeDriver(action).finally(() => { driverOperation = undefined; }),
     };
     setBusy(driverOperation.action);
-    setStatus(await driverOperation.result);
-    setBusy(undefined);
-  };
+    const next = await driverOperation.result;
+    if (!signal.aborted) {
+      setStatus(next);
+      setBusy(undefined);
+    }
+  });
   const descriptions = {
     checking: "checking",
     ready: running ? "driverStagedRunning" : "driverStaged",
@@ -65,14 +70,16 @@ export function WindowsDriverRow({ running }: { running: boolean }) {
   } as const;
   return <>
     <SettingRow title="VirtualDrivers VDD 26.12.3"
+      wideControl
       description={error || driver === "unknown"
         ? <InlineFeedback tone="error">{tr(error ?? "driverUnknown")}</InlineFeedback>
         : tr(descriptions[driver])}
       control={<div className="flex flex-wrap justify-end gap-2">
-        {driver === "unknown" && <Button disabled={!!busy} onClick={async () => {
+        {driver === "unknown" && <Button disabled={!!busy} onClick={() => void operation.run(async signal => {
           setStatus({ driver: "checking", removable: false });
-          setStatus(await queryDriver());
-        }}>{tr("retry")}</Button>}
+          const next = await queryDriver();
+          if (!signal.aborted) setStatus(next);
+        })}>{tr("retry")}</Button>}
         <Button variant="primary" disabled={!!busy || driver === "checking" || driver === "ready"} onClick={() => void run("install")}>
           {tr(driver === "checking" ? "checking" : busy === "install" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
         </Button>

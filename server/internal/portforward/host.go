@@ -80,6 +80,10 @@ type Session struct {
 	cancel      context.CancelFunc
 	connections map[*Target]struct{}
 	byRule      map[string]int
+	eventMu     sync.Mutex
+	events      []policyEvent
+	reporting   bool
+	revoked     bool
 }
 
 // Begin is called only after the signaling layer authenticates the controller
@@ -106,8 +110,38 @@ func (h *Host) Begin(ctx context.Context) (*Session, error) {
 }
 
 func (s *Session) report(event policyEvent) {
-	if s.notify != nil {
-		go s.notify(event)
+	if s.notify == nil {
+		return
+	}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	// A slow signaling link cannot hold the policy lock or accumulate
+	// unlimited advisory events. Reserve room for the final revocation.
+	if s.revoked || (!event.revoked && len(s.events) >= maxDeviceConnections) {
+		return
+	}
+	s.revoked = event.revoked
+	s.events = append(s.events, event)
+	if !s.reporting {
+		s.reporting = true
+		go s.drainEvents()
+	}
+}
+
+func (s *Session) drainEvents() {
+	for {
+		s.eventMu.Lock()
+		if len(s.events) == 0 {
+			s.events = nil
+			s.reporting = false
+			s.eventMu.Unlock()
+			return
+		}
+		event := s.events[0]
+		s.events[0] = policyEvent{}
+		s.events = s.events[1:]
+		s.eventMu.Unlock()
+		s.notify(event)
 	}
 }
 
@@ -186,8 +220,8 @@ func (s *Session) open(ctx context.Context, rule, host string, port uint16, prot
 		return nil, ErrRevoked
 	}
 	if !h.policy.allowsPort(port) {
-		h.mu.Unlock()
 		s.report(policyEvent{rule: rule, host: host, port: port, reason: "target_port_denied", protocol: protocol})
+		h.mu.Unlock()
 		return nil, ErrDenied
 	}
 	if h.active >= maxDeviceConnections || s.byRule[rule] >= maxRuleConnections {

@@ -40,13 +40,20 @@ export async function browseFolder(target: string): Promise<LocalFolder> {
   return nativeFolder(await invoke<FolderInfo>("local_browse", { target }));
 }
 
+export function joinLocalPath(root: string, ...parts: string[]): string {
+  if (!parts.length) return root;
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(root);
+  const separator = windows && root.lastIndexOf("\\") >= root.lastIndexOf("/") ? "\\" : "/";
+  const base = root.endsWith(separator) ? root : root + separator;
+  return base + parts.join(separator);
+}
+
 function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
   const { id, path: root } = info;
   let first = !parts.length;
   const args = { id, parts };
-  const sep = root.includes("\\") ? "\\" : "/";
   return {
-    path: parts.length ? root.replace(/[\\/]$/, "") + sep + parts.join(sep) : root,
+    path: joinLocalPath(root, ...parts),
     parent: !parts.length ? info.parent : undefined,
     drives: id === 0,
     pin: id === 0 ? undefined : async () => {
@@ -130,7 +137,8 @@ function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
         signal.throwIfAborted();
         commit = true;
       } finally {
-        await invoke("local_finish", { id, key, commit });
+        if (commit) await invoke("local_finish", { id, key, commit });
+        else await invoke("local_finish", { id, key, commit }).catch(() => {});
       }
     },
   };
@@ -170,44 +178,56 @@ function browserFolder(dir: FileSystemDirectoryHandle, path: string): LocalFolde
       return items;
     },
     async child(name) {
-      return browserFolder(await dir.getDirectoryHandle(name), path + "/" + name);
+      return browserFolder(await dir.getDirectoryHandle(name), joinLocalPath(path, name));
     },
     async file(item) {
       return (await dir.getFileHandle(item.name)).getFile();
     },
     async save(name, chunks, signal) {
-      if (!name || name === "." || name === ".." || /[\\/]/.test(name)) throw Error();
-      const dot = name.lastIndexOf(".");
-      const stem = dot > 0 ? name.slice(0, dot) : name;
-      const ext = name.slice(stem.length);
-      for (let i = 0; i < 10000; i++) {
-        signal.throwIfAborted();
-        const candidate = i ? stem + " (" + i + ")" + ext : name;
-        try {
-          await dir.getFileHandle(candidate);
-          continue;
-        } catch (err) {
-          if (!(err instanceof DOMException)) throw err;
-          if (err.name === "TypeMismatchError") continue;
-          if (err.name !== "NotFoundError") throw err;
-        }
-        const handle = await dir.getFileHandle(candidate, { create: true });
-        const stream = await handle.createWritable();
-        try {
-          signal.throwIfAborted();
-          for (const chunk of chunks) {
-            signal.throwIfAborted();
-            await stream.write(chunk as BufferSource);
-          }
-          signal.throwIfAborted();
-          await stream.close();
-        } catch (err) {
-          await stream.abort().catch(() => {});
-          throw err;
-        }
-        return;
-      }
-      throw Error();
+      const write = () => saveBrowserDownload(dir, name, chunks, signal);
+      if (navigator.locks) await navigator.locks.request("xdesk-local-download", { signal }, write);
+      else await write();
     },
   };
+}
+
+async function saveBrowserDownload(dir: FileSystemDirectoryHandle, name: string, chunks: readonly Uint8Array[], signal: AbortSignal) {
+  if (!name || name === "." || name === ".." || /[\\/]/.test(name)) throw Error();
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = name.slice(stem.length);
+  for (let i = 0; i < 10000; i++) {
+    signal.throwIfAborted();
+    const candidate = i ? stem + " (" + i + ")" + ext : name;
+    try {
+      await dir.getFileHandle(candidate);
+      continue;
+    } catch (err) {
+      if (!(err instanceof DOMException)) throw err;
+      if (err.name === "TypeMismatchError") continue;
+      if (err.name !== "NotFoundError") throw err;
+    }
+    signal.throwIfAborted();
+    const handle = await dir.getFileHandle(candidate, { create: true });
+    let stream: FileSystemWritableFileStream | undefined;
+    try {
+      signal.throwIfAborted();
+      stream = await handle.createWritable();
+      for (const chunk of chunks) {
+        signal.throwIfAborted();
+        await stream.write(chunk as BufferSource);
+      }
+      signal.throwIfAborted();
+      await stream.close();
+    } catch (err) {
+      await stream?.abort().catch(() => {});
+      try {
+        const entry = await dir.getFileHandle(candidate);
+        if (await handle.isSameEntry(entry) && (await entry.getFile()).size === 0) await dir.removeEntry(candidate);
+      } catch { /* Preserve the write error if the placeholder could not be removed. */ }
+      throw err;
+    }
+    return;
+  }
+  throw Error();
 }

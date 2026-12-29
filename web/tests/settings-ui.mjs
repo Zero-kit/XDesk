@@ -16,6 +16,7 @@ const fixture = await build({
     import { LocalHostPage } from "./src/pages/LocalHostPage";
     import { AccountPage } from "./src/pages/AccountPage";
     import { AppShell } from "./src/components/AppShell";
+    import { PageBoundary } from "./src/components/PageBoundary";
     import { AuditLogsPage } from "./src/pages/AuditLogsPage";
     import { CommandPalette } from "./src/components/CommandPalette";
     import { LoginPage } from "./src/pages/LoginPage";
@@ -30,9 +31,17 @@ const fixture = await build({
     window.releaseChecks = [];
     window.logsFolder = "C:/Users/" + "LongDirectory".repeat(20) + "/XDesk/logs";
     window.policyChecks = 0;
+    window.startupChecks = [];
+    window.launchTests = [];
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
       if (cmd === window.deniedAction) throw new Error("denied");
       if (cmd === "open_log_dir") return window.logsFolder;
+      if (cmd === "sync_auto_start") window.startupChecks.push(args.retry);
+      if (cmd === "test_launcher") {
+        window.launchTests.push(args.index);
+        window.launchTest = Promise.withResolvers();
+        return window.launchTest.promise;
+      }
       if (cmd === "get_port_forward_policy_status") {
         window.policyChecks++;
         return { state: "inactive" };
@@ -48,13 +57,20 @@ const fixture = await build({
       const [hostVisible, setHostVisible] = useState(true);
       const [draft, setDraft] = useState({});
       const [svcBusy, setSvcBusy] = useState(false);
+      const [autoStart, setAutoStart] = useState(DEFAULT_HOST_CONFIG.auto_start);
       const [palette, setPalette] = useState(false);
       window.showHostSettings = setHostVisible;
       window.showPalette = () => setPalette(true);
       return <>
-      <LoginPage mode="desktop" health={null} theme="system" onLoginIntent={() => {}} onServerUrlChange={async () => {}} />
-      {hostVisible && <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostState="online" winSvc={{ installed:true, running:true, supported:true }}
-        onChange={() => {}} draft={draft} setDraft={setDraft} svcBusy={svcBusy} setSvcBusy={setSvcBusy} /></div>}
+      <LoginPage mode="desktop" health={null} checkingHealth theme="system" onLoginIntent={() => {}} onServerUrlChange={async () => {}} />
+      {hostVisible && <div className="settings-page"><LocalHostPage config={{...DEFAULT_HOST_CONFIG, auto_start:autoStart,
+        launchers: [{kind:"steam", name:"Installed game", target:"456"}]}} hostState="online" winSvc={{ installed:true, running:true, supported:true }}
+        onChange={next => {
+          if (autoStart === next.auto_start) return;
+          setAutoStart(next.auto_start);
+          window.startupSave = Promise.withResolvers();
+          return window.startupSave.promise;
+        }} draft={draft} setDraft={setDraft} svcBusy={svcBusy} setSvcBusy={setSvcBusy} /></div>}
       <div id="audit"><AuditLogsPage /></div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} devices={[]}
         mode="desktop" onOpenTool={() => {}} onConnectDevice={() => {}} />
@@ -78,8 +94,16 @@ const fixture = await build({
       return <StreamInputPage mode={location.search === "?web" ? "web" : "desktop"} prefs={prefs} onChange={setPrefs}/>;
     }
     const root = createRoot(document.querySelector("#root"));
-    window.showSetupError = () => root.render(<SetupNetworkStep publicHost="" turnPublicPort="3478" error={"E".repeat(300)} />);
+    window.showSetupError = () => root.render(<SetupNetworkStep serverUrl="https://desk.test" publicHost="" turnPublicPort="3478" error={"E".repeat(300)} />);
     window.showGuide = () => root.render(<OnboardingPage mode="desktop" />);
+    function RecoverablePage() {
+      if (window.fixturePageFailed) throw new Error("Fixture page failed");
+      return <p>Page recovered</p>;
+    }
+    window.showRecoverablePage = () => {
+      window.fixturePageFailed = true;
+      root.render(<PageBoundary><RecoverablePage /></PageBoundary>);
+    };
     root.render(["?web", "?video"].includes(location.search) ? <VideoSettings/> : location.search ? <Channels /> : <Fixture />);
   ` },
 });
@@ -109,6 +133,14 @@ try {
     });
     await page.goto("http://localhost/");
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
+    const startup = page.getByRole("switch", { name: "Start in background at login" });
+    await page.waitForFunction(() => window.startupChecks.length === 1);
+    await startup.click();
+    assert.ok(await startup.isDisabled());
+    await page.waitForFunction(() => window.startupSave);
+    assert.deepEqual(await page.evaluate(() => window.startupChecks), [false]);
+    await page.evaluate(() => window.startupSave.resolve(true));
+    await startup.and(page.locator(":enabled")).waitFor();
     const password = page.getByLabel("Password", { exact: true });
     const show = page.getByRole("button", { name: "Show password" });
     await password.fill("fixture-secret");
@@ -186,6 +218,7 @@ try {
     const successColor = await logResult.evaluate(el => getComputedStyle(el).color);
     await page.evaluate(() => {
       window.deniedAction = "open_log_dir";
+      document.execCommand = () => false;
       Object.defineProperty(navigator, "clipboard", { value: {
         writeText: async () => {
           if (window.deniedAction === "copy") throw new Error("denied");
@@ -213,6 +246,12 @@ try {
     await forward.click();
     await page.waitForFunction(() => window.policyChecks === 1);
     await page.getByRole("tab", { name: "Application launcher" }).click();
+    const testLauncher = page.getByRole("button", { name: "Test", exact: true });
+    await testLauncher.evaluate(el => { el.click(); el.click(); });
+    assert.ok(await testLauncher.isDisabled());
+    assert.deepEqual(await page.evaluate(() => window.launchTests), [0]);
+    await page.evaluate(() => window.launchTest.resolve());
+    await testLauncher.and(page.locator(":enabled")).waitFor();
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     assert.equal(await page.evaluate(() => window.policyChecks), 1);
     const controls = page.getByLabel("Item type").locator("..").locator("input,select,button");
@@ -373,6 +412,13 @@ try {
         assert.equal(await hdr.getAttribute("aria-checked"), "true");
       }
     }
+    await page.evaluate(() => window.showRecoverablePage());
+    const pageError = page.getByRole("alert").filter({ hasText: "This page could not be displayed." });
+    await pageError.waitFor();
+    await pageError.getByRole("button", { name: "Reload page" }).waitFor();
+    await page.evaluate(() => { window.fixturePageFailed = false; });
+    await pageError.getByRole("button", { name: "Retry", exact: true }).click();
+    await page.getByText("Page recovered", { exact: true }).waitFor();
     await page.close();
   }
   console.log("Desktop settings, touch controls, launcher interactions and update channel navigation passed.");

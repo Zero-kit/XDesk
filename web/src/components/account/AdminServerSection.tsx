@@ -1,9 +1,12 @@
 import { AccountFeedback, type AccountMessage } from "./AccountFeedback";
 import { ServerUpgradeSection } from "./ServerUpgradeSection";
 import { tr } from "../../i18n/index.ts";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Activity, ChevronDown, ChevronUp, KeyRound, Trash2, UserPlus } from "lucide-react";
 import { Button, Card, Input, SettingRow, Switch } from "../ui";
+import { useSettingsPanelActive } from "../SettingsTabs";
+import { useSubmitLock } from "../../hooks/useSubmitLock";
+import { passwordTooLong } from "../../lib/password";
 import {
   adminCreateUser,
   adminDeleteUser,
@@ -51,6 +54,11 @@ export function AdminServerSection({
   const [resetUserId, setResetUserId] = useState<string | null>(null);
   const [resetPwDraft, setResetPwDraft] = useState("");
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [loadingAdmin, setLoadingAdmin] = useState(true);
+  const loadedForUser = useRef<string>();
+  const panelActive = useSettingsPanelActive();
+  const userSubmit = useSubmitLock();
+  const userActionsDisabled = loadingAdmin || userSubmit.pending;
 
   const [saving, setSaving] = useState(false);
   const relayDirty = adminCfg && (
@@ -70,26 +78,41 @@ export function AdminServerSection({
     setRelayProbe(null);
   };
 
-  const refreshUsers = async () => {
-    const { users } = await fetchAdminUsers();
-    setAdminUsers(users);
-    setAdminCfg(prev => prev && { ...prev, total_users: users.length });
-  };
-
-  const loadAdminData = async () => {
+  const refreshUsers = async (signal: AbortSignal) => {
     try {
-      const [adm, usrList] = await Promise.all([fetchAdminSettings(), fetchAdminUsers()]);
-      applyConfig(adm);
-      setAdminUsers(usrList.users);
-      setAdminMsg(null);
-    } catch (err) {
-      setAdminMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
+      const { users } = await fetchAdminUsers(signal);
+      if (signal.aborted) return;
+      setAdminUsers(users);
+      setAdminCfg(prev => prev && { ...prev, total_users: users.length });
+    } catch {
+      if (!signal.aborted) setUserMsg({ kind: "error", text: () => tr("requestFailed") });
     }
   };
 
   useEffect(() => {
+    if (!panelActive || loadedForUser.current === currentUserId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoadingAdmin(true);
+    const loadAdminData = async () => {
+      try {
+        const [adm, usrList] = await Promise.all([fetchAdminSettings(signal), fetchAdminUsers(signal)]);
+        if (signal.aborted) return;
+        applyConfig(adm);
+        setAdminUsers(usrList.users);
+        setAdminMsg(null);
+        loadedForUser.current = currentUserId;
+      } catch (err) {
+        if (signal.aborted) return;
+        setAdminMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
+      } finally {
+        if (!signal.aborted) setLoadingAdmin(false);
+        controller.abort();
+      }
+    };
     void loadAdminData();
-  }, [currentUserId]);
+    return () => controller.abort();
+  }, [currentUserId, panelActive]);
 
   const handleToggleRegistration = async (next: boolean) => {
     if (saving) return;
@@ -145,16 +168,27 @@ export function AdminServerSection({
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setUserMsg(null);
-    try {
-      await adminCreateUser(newUsername, newUserPw);
-      setNewUsername("");
-      setNewUserPw("");
-      setUserMsg({ kind: "success", text: () => tr("accountCreated") });
-      await refreshUsers();
-    } catch (err) {
-      setUserMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("couldNotCreateAccount") });
-    }
+    if (loadingAdmin) return;
+    await userSubmit.run(async (signal) => {
+      if (passwordTooLong(newUserPw)) {
+        setUserMsg({ kind: "error", text: () => tr("passwordTooLong") });
+        return;
+      }
+      setUserMsg(null);
+      try {
+        const { user } = await adminCreateUser(newUsername, newUserPw, signal);
+        if (signal.aborted) return;
+        setNewUsername("");
+        setNewUserPw("");
+        setAdminUsers(users => [...users, user]);
+        setAdminCfg(cfg => cfg && { ...cfg, total_users: cfg.total_users + 1 });
+        setUserMsg({ kind: "success", text: () => tr("accountCreated") });
+      } catch (err) {
+        if (!signal.aborted) setUserMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("couldNotCreateAccount") });
+        return;
+      }
+      await refreshUsers(signal);
+    });
   };
 
   const handleResetUserPw = async (targetId: string) => {
@@ -162,25 +196,39 @@ export function AdminServerSection({
       setUserMsg({ kind: "error", text: () => tr("resetPasswordTooShort") });
       return;
     }
-    try {
-      await adminResetUserPassword(targetId, resetPwDraft);
-      setResetUserId(null);
-      setResetPwDraft("");
-      setUserMsg({ kind: "success", text: () => tr("passwordReset") });
-    } catch {
-      setUserMsg({ kind: "error", text: () => tr("passwordResetFailed") });
+    if (passwordTooLong(resetPwDraft)) {
+      setUserMsg({ kind: "error", text: () => tr("passwordTooLong") });
+      return;
     }
+    await userSubmit.run(async (signal) => {
+      setUserMsg(null);
+      try {
+        await adminResetUserPassword(targetId, resetPwDraft, signal);
+        if (signal.aborted) return;
+        setResetUserId(null);
+        setResetPwDraft("");
+        setUserMsg({ kind: "success", text: () => tr("passwordReset") });
+      } catch {
+        if (!signal.aborted) setUserMsg({ kind: "error", text: () => tr("passwordResetFailed") });
+      }
+    });
   };
 
   const handleDeleteUser = async (targetId: string) => {
-    setConfirmDeleteUserId(null);
-    setUserMsg(null);
-    try {
-      await adminDeleteUser(targetId);
-      await refreshUsers();
-    } catch {
-      setUserMsg({ kind: "error", text: () => tr("couldNotDeleteUser") });
-    }
+    await userSubmit.run(async (signal) => {
+      setUserMsg(null);
+      try {
+        await adminDeleteUser(targetId, signal);
+        if (signal.aborted) return;
+        setConfirmDeleteUserId(null);
+        setAdminUsers(users => users.filter(user => user.id !== targetId));
+        setAdminCfg(cfg => cfg && { ...cfg, total_users: Math.max(0, cfg.total_users - 1) });
+      } catch {
+        if (!signal.aborted) setUserMsg({ kind: "error", text: () => tr("couldNotDeleteUser") });
+        return;
+      }
+      await refreshUsers(signal);
+    });
   };
 
   return (
@@ -275,7 +323,7 @@ export function AdminServerSection({
                   </div>
                   {adminCfg.relay_ip &&
                     /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(adminCfg.relay_ip) && (
-                      <p className="text-[11px] text-warning-text dark:text-warning">
+                      <p className="text-[11px] text-warning-text">
                         {tr("privateRelayWarning")}
                       </p>
                     )}
@@ -367,16 +415,16 @@ export function AdminServerSection({
                 <p role="status" className="secondary-text">{tr(relayDirty ? "relaySaveBeforeProbe" : "relayProbeHelp")}</p>
 
                 {relayProbe && (
-                  <div className="rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1 text-[12px] font-mono animate-panel-enter">
+                  <div className="min-w-0 rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1 text-[12px] font-mono animate-panel-enter [overflow-wrap:anywhere] [&_span]:min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-muted-foreground">{tr("stunTest")}</span>
-                      <span className={relayProbe.stun_ok ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}>
+                      <span className={relayProbe.stun_ok ? "text-emerald-text" : "text-error-text"}>
                         {relayProbe.stun_ok ? tr("reachableMs", relayProbe.stun_rtt_ms) : relayProbe.stun_error || tr("unreachable")}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-muted-foreground">{tr("turnTest")}</span>
-                      <span className={relayProbe.turn_ok ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}>
+                      <span className={relayProbe.turn_ok ? "text-emerald-text" : "text-error-text"}>
                         {relayProbe.turn_ok ? tr("reachableMs", relayProbe.turn_rtt_ms) : relayProbe.turn_error || tr("unreachable")}
                       </span>
                     </div>
@@ -385,7 +433,7 @@ export function AdminServerSection({
                       <span
                         className={
                           relayProbe.relay_ip_private
-                            ? "text-warning-text dark:text-warning"
+                            ? "text-warning-text"
                             : "text-card-foreground "
                         }
                       >
@@ -424,7 +472,7 @@ export function AdminServerSection({
           </p>
         </header>
 
-        <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <form onSubmit={handleCreateUser} aria-busy={userSubmit.pending} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-muted-foreground">{tr("newUsername")}</span>
             <Input
@@ -432,6 +480,7 @@ export function AdminServerSection({
               required
               minLength={2}
               value={newUsername}
+              readOnly={userSubmit.pending}
               onChange={(e) => setNewUsername(e.target.value)}
               placeholder={tr("atLeast2Characters")}
             />
@@ -443,11 +492,12 @@ export function AdminServerSection({
               required
               minLength={6}
               value={newUserPw}
+              readOnly={userSubmit.pending}
               onChange={(e) => setNewUserPw(e.target.value)}
               placeholder={tr("atLeast6Characters")}
             />
           </label>
-          <Button type="submit" variant="primary" size="md">
+          <Button type="submit" variant="primary" size="md" disabled={userActionsDisabled}>
             <UserPlus className="w-4 h-4" />
             {tr("createUser")}
           </Button>
@@ -461,28 +511,31 @@ export function AdminServerSection({
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate text-[13px] font-medium" data-tip={u.username} data-tip-truncate>{u.username}</span>
                 {u.is_admin && (
-                  <span className="px-2 py-0.5 rounded-full bg-muted border border-border text-[11px]">
+                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-muted border border-border text-[11px]">
                     {tr("admin")}
                   </span>
                 )}
               </div>
 
-              <div className="flex max-w-full shrink-0 items-center gap-1.5">
+              <div className={`flex min-w-0 max-w-full items-center gap-1.5 ${resetUserId === u.id ? "" : "flex-wrap"}`}>
                 {resetUserId === u.id ? (
                   <>
                     <Input
                       type="password"
+                      aria-label={tr("newPassword6Characters")}
                       value={resetPwDraft}
+                      readOnly={userSubmit.pending}
                       onChange={(e) => setResetPwDraft(e.target.value)}
                       placeholder={tr("newPassword6Characters")}
-                      className="h-7 w-40 px-2 py-0 text-[12px]"
+                      className="h-7 w-40 min-w-0 max-w-full px-2 py-0 text-[12px]"
                     />
-                    <Button variant="primary" size="xs" onClick={() => void handleResetUserPw(u.id)}>
+                    <Button variant="primary" size="xs" disabled={userActionsDisabled} onClick={() => void handleResetUserPw(u.id)}>
                       {tr("confirm")}
                     </Button>
                     <Button
                       variant="ghost"
                       size="xs"
+                      disabled={userActionsDisabled}
                       onClick={() => {
                         setUserMsg(null);
                         setResetUserId(null);
@@ -497,6 +550,7 @@ export function AdminServerSection({
                     <Button
                       variant="secondary"
                       size="xs"
+                      disabled={userActionsDisabled}
                       onClick={() => {
                         setConfirmDeleteUserId(null);
                         setUserMsg(null);
@@ -510,18 +564,18 @@ export function AdminServerSection({
                     {u.id !== currentUserId &&
                       (confirmDeleteUserId === u.id ? (
                         <>
-                          <Button variant="danger" size="xs" onClick={() => void handleDeleteUser(u.id)}>
+                          <Button variant="danger" size="xs" disabled={userActionsDisabled} onClick={() => void handleDeleteUser(u.id)}>
                             {tr("confirmDeletion")}
                           </Button>
-                          <Button variant="ghost" size="xs" onClick={() => setConfirmDeleteUserId(null)}>
+                          <Button variant="ghost" size="xs" disabled={userActionsDisabled} onClick={() => setConfirmDeleteUserId(null)}>
                             {tr("cancel")}
                           </Button>
                         </>
                       ) : (
                         <Button
-                          variant="secondary"
+                          variant="danger-secondary"
                           size="xs"
-                          className="!text-error-text dark:!text-hud-danger"
+                          disabled={userActionsDisabled}
                           onClick={() => setConfirmDeleteUserId(u.id)}
                         >
                           <Trash2 className="w-3.5 h-3.5" />

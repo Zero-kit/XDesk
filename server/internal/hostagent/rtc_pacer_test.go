@@ -69,6 +69,38 @@ func TestRTCKeyReplacesQueuedVideo(t *testing.T) {
 	}
 }
 
+func TestRTCQueueAgeRetainsFreshKeyAndHeaders(t *testing.T) {
+	base := time.Unix(100, 0)
+	now := base.Add(rtcQueueAge + time.Millisecond)
+	q := new(rtcVideoQueue)
+	q.push(rtcFrame{data: []byte{1}, at: base, headersOnly: true})
+	q.push(rtcFrame{data: []byte{2}, at: now, key: true})
+	q.push(rtcFrame{data: []byte{3}, at: now})
+	for _, want := range []byte{1, 2, 3} {
+		if f, refresh := q.next(now); refresh || !bytes.Equal(f.data, []byte{want}) {
+			t.Fatalf("lost decodable suffix at frame %d: %+v refresh=%t", want, f, refresh)
+		}
+	}
+}
+
+func TestRTCQueueAgeKeepsTrailingHeadersWhileWaitingForKey(t *testing.T) {
+	base := time.Unix(100, 0)
+	now := base.Add(rtcQueueAge + time.Millisecond)
+	q := new(rtcVideoQueue)
+	q.push(rtcFrame{data: []byte{1}, at: base, key: true})
+	q.push(rtcFrame{data: []byte{2}, at: now})
+	q.push(rtcFrame{data: []byte{3}, at: now, headersOnly: true})
+	if _, refresh := q.next(now); !refresh {
+		t.Fatal("stale keyframe reused as a recovery point")
+	}
+	q.push(rtcFrame{data: []byte{4}, at: now, key: true})
+	for _, want := range []byte{3, 4} {
+		if f, refresh := q.next(now); refresh || !bytes.Equal(f.data, []byte{want}) {
+			t.Fatalf("lost recovery frame %d: %+v refresh=%t", want, f, refresh)
+		}
+	}
+}
+
 func TestRTCPaceBudget(t *testing.T) {
 	for _, tc := range []struct {
 		size, kbps int

@@ -109,6 +109,7 @@ type waylandPortal struct {
 	granted               uint32
 	cursorMode            uint32
 	remoteMu              sync.Mutex
+	writeMu               sync.Mutex // pairs each write with its deadline
 	cursorMu              sync.Mutex
 	cursorStarted, closed bool
 	watch                 waylandCursorWatch
@@ -279,6 +280,11 @@ func (p *waylandPortal) send(kind byte, x, y float64) {
 	buf[0] = kind
 	binary.LittleEndian.PutUint64(buf[1:], math.Float64bits(x))
 	binary.LittleEndian.PutUint64(buf[9:], math.Float64bits(y))
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	if p.ctx != nil && p.ctx.Err() != nil {
+		return
+	}
 	_ = p.conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 	if _, err := p.conn.Write(buf[:]); err != nil {
 		_ = p.conn.Close()
@@ -292,11 +298,15 @@ func (p *waylandPortal) send(kind byte, x, y float64) {
 func (p *waylandPortal) pipewireFD() (*os.File, error) {
 	p.remoteMu.Lock()
 	defer p.remoteMu.Unlock()
+	p.writeMu.Lock()
 	_ = p.conn.SetWriteDeadline(time.Now().Add(time.Second))
-	if _, err := p.conn.Write([]byte{'F'}); err != nil {
+	_, err := p.conn.Write([]byte{'F'})
+	p.writeMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	_ = p.conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+	defer p.conn.SetReadDeadline(time.Time{})
 	var data [1]byte
 	oob := make([]byte, unix.CmsgSpace(4))
 	n, m, _, _, err := p.conn.ReadMsgUnix(data[:], oob)
@@ -343,7 +353,7 @@ func waylandGStreamerArgs(portal *waylandPortal, fps, bitrateKbps int) []string 
 		"!", "x264enc", "name=encoder", "tune=zerolatency", "speed-preset=ultrafast",
 		"bitrate=" + brStr, "key-int-max=" + strconv.Itoa(max(15, fps)), "bframes=0",
 		"!", "video/x-h264,stream-format=byte-stream,alignment=au",
-		"!", "multipartmux",
+		"!", "multipartmux", "boundary=" + captureMultipartBoundary,
 		"!", "fdsink", "fd=1", "sync=false",
 	}
 }

@@ -85,6 +85,12 @@ class ScreenShareService : Service() {
         const val EXTRA_QUALITY = "quality"
         const val EXTRA_SHARE_AUDIO = "share_audio"
 
+        // Stops and starts from successive service instances share one work queue.
+        private val capture by lazy {
+            val thread = HandlerThread("xdesk-screen-capture").apply { start() }
+            Handler(thread.looper)
+        }
+
         private val _state = MutableStateFlow(ScreenShareState())
         val state: StateFlow<ScreenShareState> = _state.asStateFlow()
 
@@ -99,6 +105,10 @@ class ScreenShareService : Service() {
             quality: String = "balanced",
             shareAudio: Boolean = false,
         ) {
+            if (resultCode != android.app.Activity.RESULT_OK || sessionRef.isBlank() || deviceId.isBlank()) {
+                _state.value = ScreenShareState(status = "error", error = context.getString(R.string.missing_screen_sharing_parameters))
+                return
+            }
             val intent = Intent(context, ScreenShareService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
@@ -110,7 +120,12 @@ class ScreenShareService : Service() {
                 putExtra(EXTRA_QUALITY, quality)
                 putExtra(EXTRA_SHARE_AUDIO, shareAudio)
             }
-            context.startForegroundService(intent)
+            try {
+                context.startForegroundService(intent)
+            } catch (error: RuntimeException) {
+                Log.w("XDeskShare", "Could not launch foreground service", error)
+                _state.value = ScreenShareState(status = "error", error = context.getString(R.string.could_not_start_screen_sharing))
+            }
         }
 
         fun stop(context: Context) {
@@ -120,8 +135,6 @@ class ScreenShareService : Service() {
 
     private val running = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
-    private lateinit var captureThread: HandlerThread
-    private lateinit var capture: Handler
     private var generation = 0L
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
@@ -140,12 +153,6 @@ class ScreenShareService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        captureThread = HandlerThread("xdesk-screen-capture").apply { start() }
-        capture = Handler(captureThread.looper)
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
@@ -156,6 +163,16 @@ class ScreenShareService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, msgText(R.string.xdesk_screen_sharing), NotificationManager.IMPORTANCE_LOW)
+                )
+                val notification = notification(msgText(R.string.sharing_screen_view_only))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                } else {
+                    startForeground(NOTIF_ID, notification)
+                }
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
                 val resultData = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
@@ -169,20 +186,12 @@ class ScreenShareService : Service() {
                 if (resultData == null || resultCode != android.app.Activity.RESULT_OK || sessionRef.isNullOrBlank() || deviceId.isBlank()) {
                     capture.post {
                         stopSharing()
-                        _state.value = ScreenShareState(status = "error", error = msgText(R.string.missing_screen_sharing_parameters))
-                        stopSelfResult(startId)
+                        if (!destroyed.get()) {
+                            _state.value = ScreenShareState(status = "error", error = msgText(R.string.missing_screen_sharing_parameters))
+                            if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
+                        }
                     }
                     return START_NOT_STICKY
-                }
-                val nm = getSystemService(NotificationManager::class.java)
-                nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, msgText(R.string.xdesk_screen_sharing), NotificationManager.IMPORTANCE_LOW)
-                )
-                val notification = notification(msgText(R.string.sharing_screen_view_only))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-                } else {
-                    startForeground(NOTIF_ID, notification)
                 }
                 capture.post {
                     if (destroyed.get()) return@post
@@ -504,7 +513,7 @@ class ScreenShareService : Service() {
                     // One encoder serves all transports. Coalesce overlapping
                     // join, PLI and recovery requests, keeping a trailing retry.
                     private val syncPending = AtomicBoolean(false)
-                    private var nextSyncAt = 0L
+                    @Volatile private var nextSyncAt = 0L
 
                     override fun onKeyframeRequest() {
                         if (destroyed.get() || !syncPending.compareAndSet(false, true)) return
@@ -633,6 +642,9 @@ class ScreenShareService : Service() {
     private fun stopSharing(resetState: Boolean = true) {
         generation++
         running.set(false)
+        val previousHost = screenHost
+        screenHost = null
+        runCatching { previousHost?.stop() }
         val record = audioRecord
         runCatching { record?.stop() }
         stopReader(audioThread) { runCatching { record?.release() } }
@@ -657,17 +669,12 @@ class ScreenShareService : Service() {
         runCatching { previousProjection?.stop() }
 
         if (resetState && !destroyed.get()) _state.value = ScreenShareState()
-        runCatching { screenHost?.stop() }
-        screenHost = null
     }
 
     override fun onDestroy() {
         destroyed.set(true)
         if (_state.value.status != "error") _state.value = ScreenShareState()
-        capture.post {
-            stopSharing(resetState = false)
-            captureThread.quitSafely()
-        }
+        capture.post { stopSharing(resetState = false) }
         super.onDestroy()
     }
 }

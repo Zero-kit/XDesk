@@ -33,9 +33,9 @@ func desktopNameOf(hDesk uintptr) string {
 	return ""
 }
 
-func syncInputDesktop() {
+func syncInputDesktop() error {
 	if !serviceWorkerMode.Load() {
-		return
+		return nil
 	}
 	const maximumAllowed = 0x02000000
 	const desktopAllAccess = 0x01FF
@@ -45,31 +45,36 @@ func syncInputDesktop() {
 	}
 	if hDesk == 0 {
 		log.Printf("[service] OpenInputDesktop failed: %v", err1)
-		return
+		return fmt.Errorf("OpenInputDesktop: %w", err1)
 	}
 	defer procCloseDesktop.Call(hDesk)
 	name := desktopNameOf(hDesk)
 	r, _, err2 := procSetThreadDesktop.Call(hDesk)
 	if r == 0 {
 		log.Printf("[service] SetThreadDesktop(%s) failed: %v", name, err2)
-		return
+		return fmt.Errorf("SetThreadDesktop(%s): %w", name, err2)
 	}
 	if prev, _ := lastLoggedDesktop.Load().(string); name != "" && prev != name {
 		lastLoggedDesktop.Store(name)
 		log.Printf("[service] switched thread desktop to %s", name)
 	}
+	return nil
 }
 
-// withInputDesktop runs fn on a locked OS thread attached to the current input desktop (including Winlogon UAC).
+// Existing input and overlay callers retain their best-effort behavior.
 func withInputDesktop(fn func()) {
 	if !serviceWorkerMode.Load() {
 		fn()
 		return
 	}
+	runOnInputDesktop(func(error) { fn() })
+}
+
+// Pin thread-local desktop and GDI state, and report attachment failures.
+func runOnInputDesktop(fn func(error)) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	syncInputDesktop()
-	fn()
+	fn(syncInputDesktop())
 }
 
 // Both interactive hosts and service workers must identify the input desktop
@@ -91,21 +96,13 @@ func activeInputDesktopName() string {
 // startProcessOnDesktop launches a child process (such as ffmpeg.exe) explicitly attached to
 // winsta0\<desktop> (e.g. winsta0\Winlogon) so DXGI ddagrab can capture the UAC Secure Desktop.
 func startProcessOnDesktop(ctx context.Context, exe string, args []string, desktop string) (io.ReadCloser, io.ReadCloser, func(), error) {
-	stdoutR, stdoutW, err := os.Pipe()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	app, err := syscall.UTF16PtrFromString(exe)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		return nil, nil, nil, err
-	}
-	_ = windows.SetHandleInformation(windows.Handle(stdoutW.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT)
-	_ = windows.SetHandleInformation(windows.Handle(stderrW.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT)
-	_ = windows.SetHandleInformation(windows.Handle(stdoutR.Fd()), windows.HANDLE_FLAG_INHERIT, 0)
-	_ = windows.SetHandleInformation(windows.Handle(stderrR.Fd()), windows.HANDLE_FLAG_INHERIT, 0)
-
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, quoteWinArg(exe))
 	for _, a := range args {
@@ -113,38 +110,64 @@ func startProcessOnDesktop(ctx context.Context, exe string, args []string, deskt
 	}
 	cmdLine, err := syscall.UTF16PtrFromString(strings.Join(parts, " "))
 	if err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
 		return nil, nil, nil, err
 	}
 	deskUTF16, err := syscall.UTF16PtrFromString(`winsta0\` + desktop)
 	if err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
+		return nil, nil, nil, err
+	}
+	attrs, err := windows.NewProcThreadAttributeList(1)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer attrs.Delete()
+
+	var stdoutRead, stderrRead windows.Handle
+	var handles [2]windows.Handle
+	// Start with private pipes and make only the write ends inheritable.
+	if err := windows.CreatePipe(&stdoutRead, &handles[0], nil, 0); err != nil {
+		return nil, nil, nil, err
+	}
+	defer windows.CloseHandle(handles[0])
+	stdoutR := os.NewFile(uintptr(stdoutRead), "desktop-child-stdout")
+	started := false
+	defer func() {
+		if !started {
+			_ = stdoutR.Close()
+		}
+	}()
+	if err := windows.CreatePipe(&stderrRead, &handles[1], nil, 0); err != nil {
+		return nil, nil, nil, err
+	}
+	defer windows.CloseHandle(handles[1])
+	stderrR := os.NewFile(uintptr(stderrRead), "desktop-child-stderr")
+	defer func() {
+		if !started {
+			_ = stderrR.Close()
+		}
+	}()
+	for _, handle := range handles {
+		if err := windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), unsafe.Sizeof(handles)); err != nil {
 		return nil, nil, nil, err
 	}
 
-	var si windows.StartupInfo
+	var si windows.StartupInfoEx
 	si.Cb = uint32(unsafe.Sizeof(si))
 	si.Desktop = deskUTF16
 	si.Flags = windows.STARTF_USESTDHANDLES
-	si.StdOutput = windows.Handle(stdoutW.Fd())
-	si.StdErr = windows.Handle(stderrW.Fd())
+	si.StdOutput, si.StdErr = handles[0], handles[1]
+	si.ProcThreadAttributeList = attrs.List()
 
 	var pi windows.ProcessInformation
 	const createNoWindow = 0x08000000
-	err = windows.CreateProcess(nil, cmdLine, nil, nil, true, createNoWindow, nil, nil, &si, &pi)
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	if err != nil {
-		_ = stdoutR.Close()
-		_ = stderrR.Close()
+	if err := windows.CreateProcess(app, cmdLine, nil, nil, true, createNoWindow|windows.EXTENDED_STARTUPINFO_PRESENT, nil, nil, &si.StartupInfo, &pi); err != nil {
 		return nil, nil, nil, err
 	}
+	started = true
 	_ = windows.CloseHandle(pi.Thread)
 
 	done := make(chan struct{})

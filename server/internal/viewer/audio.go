@@ -9,6 +9,11 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+const (
+	playbackChannels = 2
+	opusSamples20ms  = 960 // 48 kHz, per channel
+)
+
 // One decoder per viewer. A nil PCM callback argument flushes native playback.
 type audioPlayback struct {
 	mu                       sync.Mutex
@@ -22,7 +27,8 @@ type audioPlayback struct {
 	enabled                  bool
 	play                     func([]int16)
 	decoder                  *opus.Decoder
-	pcm                      [960 * 2]int16
+	lastSamples              int // per channel, from the latest decoded packet
+	pcm                      [3 * opusSamples20ms * playbackChannels]int16
 }
 
 func (a *audioPlayback) on() bool {
@@ -39,6 +45,7 @@ func (a *audioPlayback) reset() {
 
 func (a *audioPlayback) flush() {
 	a.decoder = nil
+	a.lastSamples = 0
 	a.started = false
 	a.waiting = nil
 	a.tolerance = 0
@@ -69,16 +76,36 @@ func (a *audioPlayback) decode(data []byte) {
 		return
 	}
 	if a.decoder == nil {
-		d, err := opus.NewDecoderWithOutput(48000, 2)
+		d, err := opus.NewDecoderWithOutput(48000, playbackChannels)
 		if err != nil {
 			return
 		}
 		a.decoder = &d
 	}
 	n, err := a.decoder.DecodeToInt16(data, a.pcm[:])
-	if err == nil && n > 0 {
-		a.play(a.pcm[:2*n])
+	if err == nil && n > 0 && n <= len(a.pcm)/playbackChannels {
+		a.lastSamples = n
+		a.play(a.pcm[:playbackChannels*n])
 	}
+}
+
+func (a *audioPlayback) concealLoss() {
+	if a.decoder == nil || a.lastSamples == 0 {
+		return
+	}
+	pcm := a.pcm[:playbackChannels*a.lastSamples]
+	if a.decoder.DecodePLC(pcm) != nil {
+		// Long CELT packets need shorter PLC calls. Modes that cannot
+		// conceal a short packet still need silence of the right duration.
+		for offset := 0; offset < len(pcm); offset += opusSamples20ms * playbackChannels {
+			end := min(offset+opusSamples20ms*playbackChannels, len(pcm))
+			part := pcm[offset:end]
+			if a.decoder.DecodePLC(part) != nil {
+				clear(part)
+			}
+		}
+	}
+	a.play(pcm)
 }
 
 func (s *Session) readOpus(track *webrtc.TrackRemote, active func() bool) {
@@ -124,6 +151,7 @@ func (a *audioPlayback) sequenced(seq uint16, data []byte) {
 		a.cancelTimer()
 		a.waiting = nil
 		a.decoder = nil
+		a.lastSamples = 0
 		a.next = seq
 	} else if diff > 0 {
 		if a.waiting == nil {
@@ -145,9 +173,7 @@ func (a *audioPlayback) sequenced(seq uint16, data []byte) {
 						delete(a.waiting, a.next)
 					} else {
 						a.missing.Add(1)
-						if a.decoder != nil && a.decoder.DecodePLC(a.pcm[:]) == nil {
-							a.play(a.pcm[:])
-						}
+						a.concealLoss()
 					}
 					a.next++
 				}

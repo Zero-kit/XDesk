@@ -39,20 +39,23 @@ jobs:
           python3 scripts/test-release-policy.py
           python3 scripts/test-build-update-manifests.py
           python3 scripts/test-package-macos-hid.py
+          python3 scripts/test-upload-release-assets.py
 
       - name: Check Windows update service lifecycle
         shell: pwsh
-        run: ./scripts/test-windows-update.ps1
+        run: |
+          ./scripts/test-windows-update.ps1
+          ./scripts/test-windows-autostart.ps1
 
       - name: Verify generated installer artwork
         run: |
           python3 -m venv "${RUNNER_TEMP}/xdesk-installer-assets"
-          "${RUNNER_TEMP}/xdesk-installer-assets/bin/pip" install 'Pillow>=10,<14'
+          "${RUNNER_TEMP}/xdesk-installer-assets/bin/pip" install 'Pillow==12.2.0'
           "${RUNNER_TEMP}/xdesk-installer-assets/bin/python" scripts/generate-installer-assets.py --check
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
       - name: Install Linux viewer CGO dependencies
@@ -66,13 +69,19 @@ jobs:
           go vet ./...
           go test -race -timeout=90s ./...
 
-      - name: Cross-compile checks (Linux / Windows / macOS server & non-cgo host)
+      - name: Cross-compile released servers, non-CGO sidecars and Windows GPU diagnostics
         working-directory: server
+        env:
+          CGO_ENABLED: "0"
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-viewer
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host
+          GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server
+          GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/xdesk-server
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/xdesk-server
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server
+          GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-viewer
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-gpu-check
 
   web:
     name: Web TypeCheck, Tests & Build
@@ -116,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash
@@ -146,7 +155,7 @@ jobs:
         working-directory: client/src-tauri
         run: cargo test --locked --tests
 
-      - name: Check Windows Rust build
-        if: runner.os == 'Windows'
+      - name: Check Windows and macOS Rust builds
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         working-directory: client/src-tauri
         run: cargo check --locked

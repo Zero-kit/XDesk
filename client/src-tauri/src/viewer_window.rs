@@ -1,6 +1,152 @@
 use crate::config::{self, load_host_config};
 use crate::host_manager::HostProcessManager;
-use crate::{local_ipc, system_ops::resolve_sidecar_binary, ViewerProcessMap};
+use crate::{local_ipc, system_ops::resolve_sidecar_binary};
+use std::{collections::HashMap, process::Child, sync::Mutex};
+use tokio::sync::watch;
+
+type LaunchResult = Result<bool, String>;
+type LaunchState = Option<LaunchResult>;
+
+enum ViewerEntry {
+    Starting(watch::Receiver<LaunchState>),
+    Running(Child),
+}
+
+enum ViewerLaunch {
+    Existing(u32),
+    Wait(watch::Receiver<LaunchState>),
+    Start(watch::Sender<LaunchState>),
+}
+
+#[derive(Default)]
+struct ViewerProcesses {
+    entries: HashMap<String, ViewerEntry>,
+    closing: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ViewerProcessMap(Mutex<ViewerProcesses>);
+
+impl ViewerProcessMap {
+    fn reserve(&self, key: &str) -> Result<ViewerLaunch, String> {
+        let mut state = self.0.lock().map_err(|err| err.to_string())?;
+        if state.closing {
+            return Err("viewer_shutting_down".into());
+        }
+        match state.entries.get_mut(key) {
+            Some(ViewerEntry::Starting(waiting)) if waiting.has_changed().is_ok() => {
+                return Ok(ViewerLaunch::Wait(waiting.clone()));
+            }
+            Some(ViewerEntry::Running(child)) => {
+                if child.try_wait().map_err(|err| err.to_string())?.is_none() {
+                    return Ok(ViewerLaunch::Existing(child.id()));
+                }
+            }
+            _ => {}
+        }
+        let (launch, waiting) = watch::channel(None);
+        state.entries.insert(key.to_owned(), ViewerEntry::Starting(waiting));
+        Ok(ViewerLaunch::Start(launch))
+    }
+
+    fn finish(&self, key: String, outcome: Result<Option<Child>, String>) -> LaunchResult {
+        let mut state = match self.0.lock() {
+            Ok(state) => state,
+            Err(_) => {
+                if let Ok(Some(child)) = outcome {
+                    stop_children(vec![child]);
+                }
+                return Err("viewer_shutting_down".into());
+            }
+        };
+        if state.closing {
+            drop(state);
+            if let Ok(Some(child)) = outcome {
+                stop_children(vec![child]);
+            }
+            return Err("viewer_shutting_down".into());
+        }
+        match outcome {
+            Ok(Some(child)) => {
+                state.entries.insert(key, ViewerEntry::Running(child));
+                Ok(true)
+            }
+            outcome => {
+                state.entries.remove(&key);
+                outcome.map(|_| false)
+            }
+        }
+    }
+
+    fn active_pid(&self, key: &str) -> Option<u32> {
+        let mut state = self.0.lock().ok()?;
+        let ViewerEntry::Running(child) = state.entries.get_mut(key)? else { return None };
+        child.try_wait().ok().filter(|status| status.is_none()).map(|_| child.id())
+    }
+}
+
+
+pub(crate) fn stop_viewers(viewers: &ViewerProcessMap) {
+    let Ok(mut state) = viewers.0.lock() else { return };
+    state.closing = true;
+    let children = state.entries.drain().filter_map(|(_, entry)| match entry {
+        ViewerEntry::Running(child) => Some(child),
+        ViewerEntry::Starting(_) => None,
+    }).collect();
+    drop(state);
+    stop_children(children);
+}
+
+fn stop_children(mut children: Vec<Child>) {
+    for child in &mut children {
+        drop(child.stdin.take());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !children.is_empty() {
+        children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+        if children.is_empty() || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    for mut child in children {
+        if child.kill().is_ok() || matches!(child.try_wait(), Ok(Some(_))) {
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn viewers_can_finish_when_the_parent_pipe_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("closed");
+    let child = std::process::Command::new("sh")
+        .args(["-c", "read -r line || printf closed > \"$1\"", "viewer"])
+        .arg(&marker)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let viewers = ViewerProcessMap::default();
+    viewers.0.lock().unwrap().entries.insert("test".into(), ViewerEntry::Running(child));
+    stop_viewers(&viewers);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "closed");
+    assert!(viewers.0.lock().unwrap().entries.is_empty());
+}
+
+#[test]
+fn viewer_launch_reserves_only_its_own_key() {
+    let viewers = ViewerProcessMap::default();
+    let ViewerLaunch::Start(owner) = viewers.reserve("one").unwrap() else { panic!("expected launch") };
+    let ViewerLaunch::Wait(waiting) = viewers.reserve("one").unwrap() else { panic!("expected to join launch") };
+    assert!(matches!(viewers.reserve("two"), Ok(ViewerLaunch::Start(_))));
+    let result = viewers.finish("one".into(), Ok(None));
+    owner.send_replace(Some(result));
+    assert_eq!(*waiting.borrow(), Some(Ok(false)));
+    assert!(matches!(viewers.reserve("one"), Ok(ViewerLaunch::Start(_))));
+    stop_viewers(&viewers);
+    assert!(viewers.reserve("one").is_err());
+}
 use tauri::{Manager, State};
 
 #[tauri::command]
@@ -13,18 +159,14 @@ pub(crate) fn can_prompt_important_update(window: tauri::WebviewWindow) -> bool 
     }
     let viewers = app.state::<crate::ViewerProcessMap>();
     let Ok(mut viewers) = viewers.0.lock() else { return false; };
-    viewers.values_mut().all(|viewer| matches!(viewer.try_wait(), Ok(Some(_))))
+    viewers.entries.values_mut().all(|entry| match entry {
+        ViewerEntry::Starting(_) => false,
+        ViewerEntry::Running(child) => matches!(child.try_wait(), Ok(Some(_))),
+    })
 }
 
 pub(crate) fn running_viewer_pid(app: &tauri::AppHandle, device: &str) -> Option<u32> {
-    let viewers = app.state::<crate::ViewerProcessMap>();
-    let mut viewers = viewers.0.lock().ok()?;
-    let viewer = viewers.get_mut(device)?;
-    viewer
-        .try_wait()
-        .ok()
-        .filter(|status| status.is_none())
-        .map(|_| viewer.id())
+    app.state::<ViewerProcessMap>().active_pid(device)
 }
 
 pub(crate) fn matches_viewer_pid(app: &tauri::AppHandle, device: &str, pid: u32) -> bool {
@@ -128,12 +270,42 @@ pub(crate) struct NativeViewerRequest {
 }
 
 #[tauri::command]
-pub(crate) async fn open_native_viewer(
-    app: tauri::AppHandle,
-    ipc: State<'_, local_ipc::LocalIpcState>,
-    viewers: State<'_, ViewerProcessMap>,
-    request: NativeViewerRequest,
-) -> Result<bool, String> {
+pub(crate) async fn open_native_viewer(app: tauri::AppHandle, request: NativeViewerRequest) -> LaunchResult {
+    let view_only = request.view_only.unwrap_or(false);
+    let device_id = &request.device_id;
+    let suffix = if view_only { "-view" } else { "" };
+    let main_stream = format!("{}{suffix}", primary_stream_label(device_id));
+    if let Some(window) = app.get_webview_window(&main_stream) {
+        activate(&window);
+        return Ok(true);
+    }
+    let key = if view_only { format!("view:{device_id}") } else { device_id.clone() };
+    let launch = app.state::<ViewerProcessMap>().reserve(&key)?;
+    match launch {
+        ViewerLaunch::Existing(pid) => {
+            let _ = app.run_on_main_thread(move || focus_native_viewer(pid));
+            Ok(true)
+        }
+        ViewerLaunch::Wait(mut completion) => {
+            let result = completion.wait_for(Option::is_some).await
+                .map_err(|err| err.to_string())?.as_ref().unwrap().clone();
+            if matches!(result, Ok(true)) {
+                if let Some(pid) = running_viewer_pid(&app, &key) {
+                    let _ = app.run_on_main_thread(move || focus_native_viewer(pid));
+                }
+            }
+            result
+        }
+        ViewerLaunch::Start(completion) => tauri::async_runtime::spawn_blocking(move || {
+            let outcome = spawn_native_viewer(&app, request);
+            let result = app.state::<ViewerProcessMap>().finish(key, outcome);
+            completion.send_replace(Some(result.clone()));
+            result
+        }).await.map_err(|err| err.to_string())?,
+    }
+}
+
+fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> Result<Option<Child>, String> {
     let NativeViewerRequest {
         device_id,
         account_scope,
@@ -159,32 +331,15 @@ pub(crate) async fn open_native_viewer(
         view_only,
     } = request;
     let view_only = view_only.unwrap_or(false);
-    let suffix = if view_only { "-view" } else { "" };
-    let main_stream = format!("{}{suffix}", primary_stream_label(&device_id));
-    let viewer_key = if view_only { format!("view:{device_id}") } else { device_id.clone() };
-    if let Some(window) = app.get_webview_window(&main_stream) {
-        activate(&window);
-        return Ok(true);
-    }
-    // Deduplicate: if a native viewer for this device is already running, do not spawn a second one.
-    let mut map = viewers.0.lock().map_err(|e| e.to_string())?;
-    if let Some(child) = map.get_mut(&viewer_key) {
-        if child.try_wait().ok().is_some_and(|status| status.is_none()) {
-            let pid = child.id();
-            drop(map);
-            let _ = app.run_on_main_thread(move || focus_native_viewer(pid));
-            return Ok(true);
-        }
-        map.remove(&viewer_key);
-    }
-    let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
-        return Ok(false);
+    let Some(bin) = resolve_sidecar_binary(app, "xdesk-viewer") else {
+        return Ok(None);
     };
     let log_dir = HostProcessManager::state_dir();
     let _ = std::fs::create_dir_all(&log_dir);
     let log_path = log_dir.join("viewer.log");
-    if let Ok(meta) = std::fs::metadata(&log_path) {
-        if meta.len() > 5 * 1024 * 1024 {
+    static ROTATE_LOG: Mutex<()> = Mutex::new(());
+    if let Ok(_rotate) = ROTATE_LOG.try_lock() {
+        if std::fs::metadata(&log_path).is_ok_and(|meta| meta.len() > 5 * 1024 * 1024) {
             let _ = std::fs::rename(&log_path, log_dir.join("viewer.log.old"));
         }
     }
@@ -252,11 +407,13 @@ pub(crate) async fn open_native_viewer(
     .env("XDESK_TRANSPORT", transport_mode.as_deref().unwrap_or("auto"))
     .env("XDESK_LANGUAGE", crate::i18n::locale())
     .env("XDESK_THEME", theme.as_deref().unwrap_or("system"))
-    .stdin(std::process::Stdio::null())
+    .env("XDESK_PARENT_PIPE", "1")
+    .stdin(std::process::Stdio::piped())
     .stdout(stdout_cfg)
     .stderr(stderr_cfg);
     let insecure_tls = config::effective_insecure_tls(&load_host_config(), &server_url);
     cmd.env("XDESK_INSECURE_TLS", if insecure_tls { "1" } else { "0" });
+    let ipc = app.state::<local_ipc::LocalIpcState>();
     if !ipc.addr.is_empty() {
         cmd.env("XDESK_TAURI_IPC", format!("http://{}", ipc.addr))
             .env("XDESK_TAURI_IPC_TOKEN", &ipc.token);
@@ -266,9 +423,7 @@ pub(crate) async fn open_native_viewer(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let child = cmd.spawn().map_err(|e| e.to_string())?;
-    map.insert(viewer_key, child);
-    Ok(true)
+    cmd.spawn().map(Some).map_err(|err| err.to_string())
 }
 
 // Hex preserves the distinction between IDs containing punctuation and
@@ -402,13 +557,12 @@ fn post_native_display(
     use windows::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetCursorPos, GetWindowThreadProcessId, PostMessageW, WindowFromPoint, GA_ROOT,
     };
-        let viewers = viewers.0.lock().map_err(|e| e.to_string())?;
         let hwnd = HWND(parent_hwnd as *mut _);
         unsafe {
             let mut pid = 0;
             if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 ||
                 ![device_id.to_owned(), format!("view:{device_id}")].iter()
-                    .any(|key| viewers.get(key).is_some_and(|viewer| viewer.id() == pid)) {
+                    .any(|key| viewers.active_pid(key) == Some(pid)) {
                 return Ok(false);
             }
             if require_drop {

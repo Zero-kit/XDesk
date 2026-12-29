@@ -37,6 +37,7 @@ export function useHeadlessSession({
   const sockRef = useRef<SignalingSocket | null>(null);
   const relayWsRef = useRef<WebSocket | null>(null);
   const sessionIdRef = useRef("");
+  const handshake = useRef<{ timer: ReturnType<typeof setTimeout>; controller: AbortController }>();
   const [sender] = useState(() => new RelaySender());
   const decoderRef = useRef(new TextDecoder());
 
@@ -45,6 +46,9 @@ export function useHeadlessSession({
   }, [sender]);
 
   const cleanup = useCallback(() => {
+    clearTimeout(handshake.current?.timer);
+    handshake.current?.controller.abort();
+    handshake.current = undefined;
     const sock = sockRef.current;
     const sid = sessionIdRef.current;
     if (sock && sid) {
@@ -71,13 +75,23 @@ export function useHeadlessSession({
 
     const sock = new SignalingSocket("controller");
     sockRef.current = sock;
+    const controller = new AbortController();
+    handshake.current = {
+      controller,
+      timer: setTimeout(() => {
+        if (sockRef.current !== sock) return;
+        cleanup();
+        setError(() => tr("hostTimeout"));
+        setStatus("error");
+      }, 20_000),
+    };
 
     let startedRelay = false;
     const startRelay = async () => {
       if (startedRelay || sockRef.current !== sock) return;
       startedRelay = true;
       try {
-        const res = await fetchWSTicket();
+        const res = await fetchWSTicket(controller.signal);
         if (sockRef.current !== sock) return;
         if (!res.ticket) {
           setStatus("error");
@@ -92,12 +106,17 @@ export function useHeadlessSession({
 
         ws.onopen = () => {
           if (relayWsRef.current !== ws) return;
-          sock.send({
+          const requested = sock.send({
             type: "relay.request",
             to: deviceId,
             session_id: sid,
             payload: { mode: initialMode },
           });
+          if (!requested) {
+            setStatus("error");
+            setError(() => tr("connectionInterrupted"));
+            cleanup();
+          }
         };
 
         ws.onmessage = (ev) => {
@@ -121,6 +140,8 @@ export function useHeadlessSession({
               return;
             }
             if (pkt.type === "session.ready" && pkt.mode === initialMode) {
+              clearTimeout(handshake.current?.timer);
+              handshake.current = undefined;
               if (initialMode === "files") sendCtrl(JSON.stringify({ type: "tool.active" }));
               setStatus("connected");
               setError("");
@@ -177,16 +198,6 @@ export function useHeadlessSession({
     connect();
     return cleanup;
   }, [connect, cleanup]);
-
-  useEffect(() => {
-    if (status !== "connecting") return;
-    const timeout = setTimeout(() => {
-      cleanup();
-      setError(() => tr("hostTimeout"));
-      setStatus("error");
-    }, 20000);
-    return () => clearTimeout(timeout);
-  }, [status, cleanup]);
 
   return {
     status,

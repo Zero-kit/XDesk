@@ -54,18 +54,23 @@ class HardwareVideoDecoder(
     @Volatile private var frameRate = 0
 
     private val worker = Thread({
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
-        while (running.get()) {
-            val frame = try {
-                queue.poll(output.queueWaitMs(SystemClock.elapsedRealtime()))
-            } catch (_: InterruptedException) {
-                break
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            while (running.get()) {
+                val frame = try {
+                    queue.poll(output.queueWaitMs(SystemClock.elapsedRealtime()))
+                } catch (_: InterruptedException) {
+                    break
+                }
+                // Delayed output still needs draining when a static desktop stops sending.
+                processFrame(frame)
+                if (running.get() && queue.needsKeyframe(SystemClock.elapsedRealtime())) onRequestKeyframe()
             }
-            // Delayed output still needs draining when a static desktop stops sending.
-            processFrame(frame)
-            if (running.get() && queue.needsKeyframe(SystemClock.elapsedRealtime())) onRequestKeyframe()
+        } finally {
+            running.set(false)
+            queue.clear()
+            releaseCodec()
         }
-        releaseCodec()
     }, "XDeskMediaCodec").apply { start() }
 
     // The Go callback reports AV1 random-access readiness and the actual
@@ -284,8 +289,6 @@ class HardwareVideoDecoder(
         if (!running.compareAndSet(true, false)) return
         queue.clear()
         worker.interrupt()
-        runCatching { worker.join(400L) }
-        releaseCodec()
     }
 
     private fun releaseCodec() {

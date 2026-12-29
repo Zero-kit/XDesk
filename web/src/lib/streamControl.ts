@@ -8,6 +8,20 @@ import { ControllerPreferences, SmartMouseMode } from "./prefs";
 import type { CursorImages, CursorSprite } from "./cursorImages";
 import { VideoWatch } from "./videoWatch";
 
+const viewOnlyControls = new Set([
+  "stream.prefs", "stream.visibility", "keyframe.req", "capture.restart", "relay.ping", "audio.prefs",
+  "file.cancel", "mic.stop", "abr.telemetry", "display.select", "display.list", "stream.promote",
+]);
+
+export function isViewOnlyControlMessage(message: string | Uint8Array): boolean {
+  if (typeof message !== "string") return false;
+  try {
+    return viewOnlyControls.has(JSON.parse(message)?.type);
+  } catch {
+    return false;
+  }
+}
+
 export interface ClipImageAssembly {
   id: string;
   hash: string;
@@ -102,7 +116,7 @@ interface StreamControlContext {
     } | null>
   >;
   setHostPipeline: Dispatch<SetStateAction<string>>;
-  setConnError: Dispatch<SetStateAction<string>>;
+  setConnError: (message: string) => void;
   setConnState: Dispatch<SetStateAction<"connecting" | "connected" | "error">>;
   onDisplayEvent: (event: DisplayEvent) => void;
   setRemoteCursorShape: Dispatch<SetStateAction<string>>;
@@ -250,7 +264,7 @@ export async function dispatchControlMessage(
       ctx.showToast(pkt.ok ? tr("remotePowerActionSent", powerLabel(pkt.action || "")) : tr("powerActionFailed", pkt.error || ""), 3500);
     } else if (pkt.type === "gp.rumble" && typeof pkt.i === "number") {
       ctx.onGamepadRumble(pkt.i, pkt.large ?? 0, pkt.small ?? 0);
-    } else if ((pkt.type === "gp.notice" || pkt.type === "shortcut.notice") && pkt.message) {
+    } else if ((pkt.type === "gp.notice" || pkt.type === "shortcut.notice" || pkt.type === "input.notice") && pkt.message) {
       ctx.showToast(pkt.message, 5000);
     } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
       if (ctx.remoteCursorLockedRef.current === pkt.locked) return;

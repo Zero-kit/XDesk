@@ -71,14 +71,14 @@
   - **标签触发统一发布**：发预览版时为选定的 `dev` 提交推送与 `config/release.json` 一致的标签，例如 `v0.6.2-dev.1`。正式标签打在压缩发布提交上，例如 `v0.6.2`。`release.yml` 先校验配置并创建唯一 GitHub Release 草稿，再并行构建服务端二进制、桌面安装包、Android 签名 APK 和多架构 Docker 镜像。各端安装包、二进制和校验文件上传到同一草稿。Docker 构建阶段推送固定版本与提交标签。
   - **预览版本推进**：正式版公开后，下一轮预览必须采用更高的 SemVer，例如 `v0.6.2` 之后从 `v0.6.3-dev.1` 起。草稿和历史预览仍可按原标签查阅。
   - **验收基线**：正式提交使用 Git trailer `Verified-From: vX.Y.Z-dev.N` 明确指定同版本、已公开并完成验收的预览标签。流水线对比文件树，允许升级版本号和 Android 构建号、设置重要更新标记和说明、同步由该预览源码生成的版本字段，以及更新 `config/release-history.json`。改了功能、部署配置或构建脚本就重新发预览并验收。没有预览的紧急修复必须显式声明 `Release-Hotfix: true`，并通过人工审批。
-  - **公开前门禁**：正式提交必须在 `main` 的第一父链上，且同一提交的 CI 已通过。草稿验齐各平台资产，并核对 GitHub 上的 APK SHA-256、摘要标记和预期 Android 构建号。用本轮镜像摘要在 AMD64 和 ARM64 启动带空数据卷的容器，检查 SQLite 建库及 `/api/health` 版本。与上一公开正式版相比，涉及安装器、签名、更新器、SQLite、协议或发布链路的改动必须在 `release-approval` 环境批准后才公开。仓库需要配置 Required Reviewers，缺少审核规则时高风险发布会失败。
+  - **公开前门禁**：正式提交必须在 `main` 的第一父链上，且同一提交的 CI 已通过。草稿通过分页验齐各平台资产，并核对 GitHub 上的 APK SHA-256、摘要标记和预期 Android 构建号。用本轮镜像摘要在 AMD64 和 ARM64 启动带空数据卷的容器，检查 SQLite 建库及 `/api/health` 版本。与上一公开正式版相比，涉及安装器、签名、更新器、SQLite、协议或发布链路的改动必须在 `release-approval` 环境批准后才公开。仓库需要配置 Required Reviewers，缺少审核规则时高风险发布会失败。
   - **自动公开与渠道推进**：全端构建与公开前门禁通过后，普通正式版和预览版自动公开。高风险正式版先用草稿包验证上一正式版到本版的升级，批准后其余步骤自动执行。公开成功后，发布流水线推进 `:dev` 或 `:latest`，并异步触发独立的 Pages 工作流，预览版使用 `dev`，正式版使用 `main`。Docker 推进按渠道串行并校验同渠道已公开版本的 SemVer 顺序。浮动标签与清单部署可独立重试，公网校验结果记在 Pages 工作流。
   - **审批拒绝**：覆盖安装失败时拒绝公开，在原草稿记录失败原因，弃用该版本号并保留标签、镜像和附件供追溯。修复进入 `dev`，用下一版本号重新走预览验收与正式发布。稳定渠道继续提供上一个公开版本。
-  - **构建号门禁**：预览、正式及紧急正式版的 Android 构建号都必须高于两条渠道中所有已公开且带有效 APK 摘要标记的构建号。准备阶段先查一次，实际公开前在共用公开队列中重查。正式标签准备阶段会立即拒绝已失败的同提交 `main` CI，公开前依然要求它成功完成。
+  - **构建号门禁**：预览、正式及紧急正式版的 Android 构建号都必须高于两条渠道中所有已公开且带有效 APK 摘要标记的构建号。准备阶段先查一次，实际公开前在共用公开队列中重查。正式标签准备阶段要求同一提交有 `main` push CI 运行记录，拒绝已结束但未成功的运行。CI 排队或运行期间可以构建草稿，公开前必须等 CI 成功。
   - **双渠道更新策略（`stable` / `preview`）**：桌面端与 Android 均支持切换稳定版 / 预览版更新渠道。GitHub Pages 同时发布两份更新清单。稳定清单仅含正式版，预览清单包含正式版与预览版，客户端按 SemVer 选取适用版本。部署必须核验两份公网文件。
   - **项目官网**：GitHub Pages 将 `site/index.html`、官网资源和两份更新清单一起部署，保持清单 URL 不变。官网从当次公开清单读取版本、安装包及校验值。纯官网改动可由 Pages 工作流单独发布。若需重跑旧版本的 Pages 部署，从含有当前官网的分支手动触发工作流，以保留首页和资源。
   - 渠道策略、静态更新清单及安装任务的目标设计见[设备更新管理](update-channel-policy.md)，实施状态以该专题为准。
-  - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。预览标签位于 `dev` 的第一父提交链。`sync-config.py` 为 Tauri MSI 生成 WiX 要求的数字版本。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，涉及 Windows 安装或更新的正式版在审批前验证两种安装包的覆盖安装。Windows Installer 比较产品版本时只使用前三段。
+  - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。预览标签位于 `dev` 的第一父提交链。`sync-config.py` 生成 MSI 的三段数字版本 `主版本.次版本.Android 构建号`，使同版本线的预览版与正式版按构建号升级。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，涉及 Windows 安装或更新的正式版在审批前验证两种安装包的覆盖安装。Windows Installer 比较产品版本时只使用前三段。MSI 使用的 Tauri WiX 模板随固定 CLI 版本维护，并校验成品动作表中停服、旧包移除、文件安装及恢复的顺序。
   - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
   - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。
   - **macOS 打包**：GitHub Actions 使用 `macos-26` ARM64 runner。客户端和两个 Go sidecar 共用 Tauri 配置中的最低系统版本（macOS 12.3）。打包后校验应用签名、二进制架构和 Mach-O 最低系统版本。
@@ -101,15 +101,20 @@ python3 scripts/sync-motion.py --check
 
 # 2. Go 服务端 / Agent / Viewer / MobileCore 静态检查、竞态测试与交叉编译
 (cd server && go vet ./... && go test -race -timeout=90s ./... && \
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server && \
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host && \
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-viewer && \
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host)
+  export CGO_ENABLED=0 && \
+  GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server && \
+  GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/xdesk-server && \
+  GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/xdesk-server && \
+  GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server && \
+  GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host && \
+  GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host && \
+  GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-viewer && \
+  GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-gpu-check)
 
 # 3. Web 前端类型检查、单测与生产构建（完成后确认 .gitkeep 未被污染）
 (cd web && npm run typecheck && npm test && npm run build) && \
 git status --short server/internal/webui/dist/.gitkeep
 
-# 4. Tauri Rust 静态检查与单元测试
-(cd client/src-tauri && cargo test --locked --tests)
+# 4. Tauri Rust 静态检查与单元测试（CI 在 Linux 运行测试，在 Windows 和 macOS 检查编译）
+(cd client/src-tauri && cargo check --locked && cargo test --locked --tests)
 ```

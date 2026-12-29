@@ -25,6 +25,8 @@
 
 Web controller v0.6.1 with demo data. [Watch the device search demo GIF](docs/media/device-search-v0.6.1.gif) · Check RTT, bitrate, and FPS live inside the stream performance overlay (`Ctrl/Cmd+Shift+I`), or see [stream performance methodology](docs/stream-performance.md).
 
+For WebRTC timing, queue recovery, and input behavior during route changes, see [stream recovery](docs/stream-recovery.md).
+
 ## Why XDesk?
 
 - **Single-Binary Self-Hosting** — Pure Go server embedding the Web UI, SQLite, built-in STUN/TURN, and a single-port WebSocket relay on `:8080`. Works even behind a single forwarded TCP port (e.g. `frp`).
@@ -51,6 +53,8 @@ Web controller v0.6.1 with demo data. [Watch the device search demo GIF](docs/me
 
 3. **On the device you will control from**, open the same server address in your browser or enter it in the XDesk client. Sign in with the same account, find the host in **My devices**, and select **Connect**.
 
+The Linux host syncs up to 128 KiB of clipboard text per copy. For image formats, Windows Viewer text limits, and Linux clipboard prerequisites, see the [user guide](docs/user-guide.md).
+
 ### Default Ports
 
 | Port | Protocol | Purpose |
@@ -60,6 +64,12 @@ Web controller v0.6.1 with demo data. [Watch the device search demo GIF](docs/me
 | `49152-49252` | UDP | TURN relay media port range |
 
 For custom ports, reverse proxies (Nginx/Caddy), `frp` single-TCP tunneling, single-binary builds, environment variables, upgrades, and SQLite backups, see the **[Deployment Guide](docs/deployment.md)**.
+
+The container runs as UID 10001. Keep the mounted data directory writable by that user. The bundled server executable is owned by root and has mode `0555`.
+
+Back up your database before upgrading from v0.6.3. On startup, the server upgrades SQLite schema 5 to 6 in a single transaction and keeps existing port-forwarding rules as TCP. See the [upgrade and restore steps](docs/deployment.md#升级与数据备份).
+
+On Windows, the desktop UI starts with your current privileges. Service installation, repair, and removal request administrator approval when needed. Windows host service credentials use machine-bound DPAPI protection. Use **Repair service** to migrate older credentials. See [Windows service credentials, device binding, and logs](docs/user-guide.md#windows-系统服务凭据).
 
 ## Platform & Codec Support
 
@@ -93,15 +103,15 @@ flowchart LR
 
 | Topic | Guide |
 | --- | --- |
-| Everyday usage, virtual displays, multi-monitor, launcher, gamepads, port forwarding, troubleshooting | [User Guide (中文)](docs/user-guide.md) |
+| Everyday usage, native viewer menus, virtual displays, multi-monitor, launcher, gamepads, shortcuts, port forwarding and troubleshooting | [User Guide (中文)](docs/user-guide.md) |
 | Docker Compose, TLS, Nginx/Caddy, `frp`, single binary, env vars, upgrades & backups | [Deployment Guide (中文)](docs/deployment.md) |
 | Cross-platform support matrix & verification checklist | [Feature Matrix](docs/feature-matrix.md) |
-| Local builds, macOS HID packaging, tests & CI/CD | [Development Guide (中文)](docs/development.md) |
+| Local builds, three-platform CI, Windows installer upgrades, and macOS signing | [Development Guide (中文)](docs/development.md) |
 | System architecture & repository layout | [DESIGN.md](DESIGN.md) |
-| Transport selection, NAT traversal & stream recovery | [P2P & Transport](docs/p2p-transport-architecture.md) · [Stream Recovery](docs/stream-recovery.md) |
-| Virtual displays & local TCP/UDP port forwarding | [Virtual Display](docs/virtual-display.md) · [Port Forward](docs/port-forward.md) |
+| Transport selection, capture state, WebRTC codec negotiation & stream recovery | [P2P & Transport](docs/p2p-transport-architecture.md) · [Stream Recovery](docs/stream-recovery.md) |
+| Virtual displays, mixed-DPI monitors & local TCP/UDP port forwarding | [Virtual Display](docs/virtual-display.md) · [Port Forward](docs/port-forward.md) |
 | Performance methodology & engineering standards | [Stream Performance](docs/stream-performance.md) · [Engineering Standards](docs/engineering-standards.md) |
-| Releases, history & changelog | [Releases](https://github.com/Zero-kit/XDesk/releases) · [Download Center](https://zero-kit.github.io/XDesk/#download) |
+| Releases, version history & changelog | [Releases](https://github.com/Zero-kit/XDesk/releases) · [Download Center](https://zero-kit.github.io/XDesk/#download) |
 
 ## License
 

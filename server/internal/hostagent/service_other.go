@@ -18,7 +18,7 @@ func canSendCtrlAltDel() bool { return false }
 
 func SendCtrlAltDel() bool { return false }
 
-func InstallWindowsService(_ string, _ []string) error {
+func InstallWindowsService(_ string, _ []string, _ string) error {
 	return errors.New(hostText("仅 Windows 支持系统服务模式", "Service mode requires Windows"))
 }
 
@@ -30,8 +30,16 @@ func UninstallWindowsService() error {
 	return errors.New(hostText("仅 Windows 支持系统服务模式", "Service mode requires Windows"))
 }
 
-func RunAsWindowsService(_ []string, _, _, _, _ string) error {
+func RunAsWindowsService(_ []string, _, _, _, _, _ string) error {
 	return errors.New(hostText("仅 Windows 支持系统服务模式", "Service mode requires Windows"))
 }
 
-func WatchServiceParent(stop func()) error { return nil }
+func ReadWindowsServiceCredential(_ string) (string, error) {
+	return "", errors.New("service credentials require Windows")
+}
+
+func WatchServiceParent(_ func(), _ string) error { return nil }
+
+func RunWindowsServiceElevationWorker(_ string) error {
+	return errors.New("service elevation requires Windows")
+}

@@ -7,6 +7,7 @@ package hostagent
 #include <CoreGraphics/CoreGraphics.h>
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/hidsystem/IOLLEvent.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <stdbool.h>
@@ -95,6 +96,8 @@ static int gHasAbsPos = 0;
 static double gLastAbsX = 0;
 static double gLastAbsY = 0;
 static CGEventFlags gModFlags = 0;
+static bool gCapsLockDown = false;
+static bool gCapsLockKnown = false;
 static double gLastClickSec = 0;
 static CGPoint gLastClickPos = {0, 0};
 static int gLastClickBtn = -1;
@@ -108,7 +111,9 @@ static void xdesk_mac_reset_input_state(void) {
     gHasAbsPos = 0;
     gLastAbsX = 0;
     gLastAbsY = 0;
-    gModFlags = 0;
+    gModFlags = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift;
+    gCapsLockDown = false;
+    gCapsLockKnown = true;
     gLastClickSec = 0;
     gLastClickBtn = -1;
     gClickCount = 0;
@@ -235,40 +240,63 @@ static void xdesk_mac_mouse_wheel(int dx, int dy) {
     }
 }
 
-static CGEventFlags xdesk_mac_modifier_flag(uint16_t keycode) {
-    switch (keycode) {
-    case 56: case 60: return kCGEventFlagMaskShift;
-    case 59: case 62: return kCGEventFlagMaskControl;
-    case 58: case 61: return kCGEventFlagMaskAlternate;
-    case 55: case 54: return kCGEventFlagMaskCommand;
-    case 57:          return kCGEventFlagMaskAlphaShift;
-    default:          return 0;
+static void xdesk_mac_post_key(uint16_t keycode, bool down, CGEventFlags flags, bool modifier) {
+    CGEventRef ev = CGEventCreateKeyboardEvent(xdesk_mac_event_source(), (CGKeyCode)keycode, down);
+    if (ev != NULL) {
+        if (modifier) CGEventSetType(ev, kCGEventFlagsChanged);
+        CGEventSetFlags(ev, flags);
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
     }
 }
 
 static void xdesk_mac_key(uint16_t keycode, int down) {
-    CGEventFlags modFlag = xdesk_mac_modifier_flag(keycode);
-    if (modFlag != 0) {
-        if (down != 0) {
-            gModFlags |= modFlag;
-        } else {
-            gModFlags &= ~modFlag;
-        }
-        CGEventRef ev = CGEventCreateKeyboardEvent(xdesk_mac_event_source(), (CGKeyCode)keycode, down != 0);
-        if (ev != NULL) {
-            CGEventSetType(ev, kCGEventFlagsChanged);
-            CGEventSetFlags(ev, gModFlags);
-            CGEventPost(kCGHIDEventTap, ev);
-            CFRelease(ev);
+    if (keycode == 57) {
+        // Caps Lock toggles once per press, even if the viewer repeats keydown.
+        if (gCapsLockDown == (down != 0)) return;
+        gCapsLockDown = down != 0;
+        if (gCapsLockDown) {
+            if (!gCapsLockKnown) {
+                gModFlags |= CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift;
+                gCapsLockKnown = true;
+            }
+            gModFlags ^= kCGEventFlagMaskAlphaShift;
+            xdesk_mac_post_key(keycode, true, gModFlags, true);
         }
         return;
     }
-    CGEventRef ev = CGEventCreateKeyboardEvent(xdesk_mac_event_source(), (CGKeyCode)keycode, down != 0);
-    if (ev != NULL) {
-        CGEventSetFlags(ev, gModFlags);
-        CGEventPost(kCGHIDEventTap, ev);
-        CFRelease(ev);
+
+    CGEventFlags side, pair, modifier;
+    switch (keycode) {
+    case 56: case 60:
+        pair = NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK;
+        side = keycode == 56 ? NX_DEVICELSHIFTKEYMASK : NX_DEVICERSHIFTKEYMASK;
+        modifier = kCGEventFlagMaskShift;
+        break;
+    case 59: case 62:
+        pair = NX_DEVICELCTLKEYMASK | NX_DEVICERCTLKEYMASK;
+        side = keycode == 59 ? NX_DEVICELCTLKEYMASK : NX_DEVICERCTLKEYMASK;
+        modifier = kCGEventFlagMaskControl;
+        break;
+    case 58: case 61:
+        pair = NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK;
+        side = keycode == 58 ? NX_DEVICELALTKEYMASK : NX_DEVICERALTKEYMASK;
+        modifier = kCGEventFlagMaskAlternate;
+        break;
+    case 55: case 54:
+        pair = NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK;
+        side = keycode == 55 ? NX_DEVICELCMDKEYMASK : NX_DEVICERCMDKEYMASK;
+        modifier = kCGEventFlagMaskCommand;
+        break;
+    default:
+        xdesk_mac_post_key(keycode, down != 0, gModFlags, false);
+        return;
     }
+    if (down) gModFlags |= side;
+    else gModFlags &= ~side;
+    if (gModFlags & pair) gModFlags |= modifier;
+    else gModFlags &= ~modifier;
+    xdesk_mac_post_key(keycode, down != 0, gModFlags, true);
 }
 
 static void xdesk_mac_type_unicode(const uint16_t *chars, int count) {
@@ -276,12 +304,14 @@ static void xdesk_mac_type_unicode(const uint16_t *chars, int count) {
     CGEventSourceRef src = xdesk_mac_event_source();
     CGEventRef down = CGEventCreateKeyboardEvent(src, 0, true);
     if (down != NULL) {
+        CGEventSetFlags(down, 0);
         CGEventKeyboardSetUnicodeString(down, (UniCharCount)count, (const UniChar *)chars);
         CGEventPost(kCGHIDEventTap, down);
         CFRelease(down);
     }
     CGEventRef up = CGEventCreateKeyboardEvent(src, 0, false);
     if (up != NULL) {
+        CGEventSetFlags(up, 0);
         CGEventKeyboardSetUnicodeString(up, (UniCharCount)count, (const UniChar *)chars);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
@@ -427,22 +457,25 @@ var macTypeTextMu sync.Mutex
 func InjectText(text string) {
 	macTypeTextMu.Lock()
 	defer macTypeTextMu.Unlock()
+	warnIfMacInputUntrusted()
 	for _, r := range text {
+		if r == '\r' {
+			continue
+		}
+		macInputMu.Lock()
 		switch r {
-		case '\n':
-			InjectKey(0x0D, true)
-			InjectKey(0x0D, false)
-		case '\t':
-			InjectKey(0x09, true)
-			InjectKey(0x09, false)
+		case '\n', '\t':
+			keycode := C.uint16_t(36)
+			if r == '\t' {
+				keycode = 48
+			}
+			C.xdesk_mac_post_key(keycode, true, 0, false)
+			C.xdesk_mac_post_key(keycode, false, 0, false)
 		default:
 			units := utf16.Encode([]rune{r})
-			if len(units) > 0 {
-				macInputMu.Lock()
-				C.xdesk_mac_type_unicode((*C.uint16_t)(unsafe.Pointer(&units[0])), C.int(len(units)))
-				macInputMu.Unlock()
-			}
+			C.xdesk_mac_type_unicode((*C.uint16_t)(unsafe.Pointer(&units[0])), C.int(len(units)))
 		}
+		macInputMu.Unlock()
 		time.Sleep(4 * time.Millisecond)
 	}
 }
@@ -463,19 +496,17 @@ var (
 )
 
 func CaptureCursorImage() (CursorImage, bool) {
-	seed := int32(C.xdesk_mac_cursor_seed())
 	macCursorMu.Lock()
+	defer macCursorMu.Unlock()
+	seed := int32(C.xdesk_mac_cursor_seed())
 	if seed >= 0 && macHasCursorSeed && seed == macLastCursorSeed {
 		img := macLastCursorImg
-		macCursorMu.Unlock()
 		return img, img.Hash != "" || img.Empty
 	}
 	if seed < 0 && !macLastCursorAt.IsZero() && time.Since(macLastCursorAt) < 150*time.Millisecond {
 		img := macLastCursorImg
-		macCursorMu.Unlock()
 		return img, img.Hash != "" || img.Empty
 	}
-	macCursorMu.Unlock()
 
 	var w, h, hx, hy C.int
 	ptr := C.xdesk_mac_capture_cursor_rgba(&w, &h, &hx, &hy)
@@ -483,12 +514,8 @@ func CaptureCursorImage() (CursorImage, bool) {
 		if ptr != nil {
 			C.free(unsafe.Pointer(ptr))
 		}
-		if seed >= 0 {
-			macCursorMu.Lock()
-			macLastCursorSeed = seed
-			macHasCursorSeed = true
-			macCursorMu.Unlock()
-		}
+		macHasCursorSeed = false
+		macLastCursorAt = time.Time{}
 		return CursorImage{}, false
 	}
 	byteLen := int(w) * int(h) * 4
@@ -505,18 +532,11 @@ func CaptureCursorImage() (CursorImage, bool) {
 
 	hash := cursorImageHash(raw, int(hx), int(hy), int(w), int(h))
 
-	macCursorMu.Lock()
-	macLastCursorAt = time.Now()
-	if seed >= 0 {
-		macLastCursorSeed = seed
-		macHasCursorSeed = true
-	}
 	if hash == macLastCursorHash {
-		img := macLastCursorImg
-		macCursorMu.Unlock()
-		return img, img.Hash != "" || img.Empty
+		macLastCursorAt = time.Now()
+		macLastCursorSeed, macHasCursorSeed = seed, seed >= 0
+		return macLastCursorImg, true
 	}
-	macCursorMu.Unlock()
 
 	out := CursorImage{
 		HotX:  int(hx),
@@ -539,10 +559,10 @@ func CaptureCursorImage() (CursorImage, bool) {
 		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
 	}
 
-	macCursorMu.Lock()
+	macLastCursorAt = time.Now()
+	macLastCursorSeed, macHasCursorSeed = seed, seed >= 0
 	macLastCursorHash = hash
 	macLastCursorImg = out
-	macCursorMu.Unlock()
 	return out, true
 }
 
@@ -568,112 +588,113 @@ func PrimaryScreenInfo() (int, int) {
 	return int(w), int(h)
 }
 
+var macKeyCodes = map[uint16]uint16{
+	0x08: 51,  // Backspace
+	0x09: 48,  // Tab
+	0x0D: 36,  // Enter
+	0x10: 56,  // Shift
+	0x11: 59,  // Ctrl
+	0x12: 58,  // Alt/Option
+	0x14: 57,  // CapsLock
+	0x1B: 53,  // Escape
+	0x20: 49,  // Space
+	0x21: 116, // PageUp
+	0x22: 121, // PageDown
+	0x23: 119, // End
+	0x24: 115, // Home
+	0x25: 123, // Left
+	0x26: 126, // Up
+	0x27: 124, // Right
+	0x28: 125, // Down
+	0x2E: 117, // Delete (Forward)
+	0x5B: 55,  // Cmd
+	0x5C: 54,  // Right Cmd
+	0x70: 122, // F1
+	0x71: 120, // F2
+	0x72: 99,  // F3
+	0x73: 118, // F4
+	0x74: 96,  // F5
+	0x75: 97,  // F6
+	0x76: 98,  // F7
+	0x77: 100, // F8
+	0x78: 101, // F9
+	0x79: 109, // F10
+	0x7A: 103, // F11
+	0x7B: 111, // F12
+	0xBA: 41,  // ;
+	0xBB: 24,  // =
+	0xBC: 43,  // ,
+	0xBD: 27,  // -
+	0xBE: 47,  // .
+	0xBF: 44,  // /
+	0xC0: 50,  // `
+	0xDB: 33,  // [
+	0xDC: 42,  // \
+	0xDD: 30,  // ]
+	0xDE: 39,  // '
+	0x41: 0,   // A
+	0x42: 11,  // B
+	0x43: 8,   // C
+	0x44: 2,   // D
+	0x45: 14,  // E
+	0x46: 3,   // F
+	0x47: 5,   // G
+	0x48: 4,   // H
+	0x49: 34,  // I
+	0x4A: 38,  // J
+	0x4B: 40,  // K
+	0x4C: 37,  // L
+	0x4D: 46,  // M
+	0x4E: 45,  // N
+	0x4F: 31,  // O
+	0x50: 35,  // P
+	0x51: 12,  // Q
+	0x52: 15,  // R
+	0x53: 1,   // S
+	0x54: 17,  // T
+	0x55: 32,  // U
+	0x56: 9,   // V
+	0x57: 13,  // W
+	0x58: 7,   // X
+	0x59: 16,  // Y
+	0x5A: 6,   // Z
+	0x30: 29,  // 0
+	0x31: 18,  // 1
+	0x32: 19,  // 2
+	0x33: 20,  // 3
+	0x34: 21,  // 4
+	0x35: 23,  // 5
+	0x36: 22,  // 6
+	0x37: 26,  // 7
+	0x38: 28,  // 8
+	0x39: 25,  // 9
+	// Numpad keys
+	0x60: 82, // Numpad 0
+	0x61: 83, // Numpad 1
+	0x62: 84, // Numpad 2
+	0x63: 85, // Numpad 3
+	0x64: 86, // Numpad 4
+	0x65: 87, // Numpad 5
+	0x66: 88, // Numpad 6
+	0x67: 89, // Numpad 7
+	0x68: 91, // Numpad 8
+	0x69: 92, // Numpad 9
+	0x6A: 67, // Numpad *
+	0x6B: 69, // Numpad +
+	0x6D: 78, // Numpad -
+	0x6E: 65, // Numpad .
+	0x6F: 75, // Numpad /
+	0x90: 71, // NumLock / Clear
+	// Left/Right modifier variants
+	0xA0: 56, // LShift
+	0xA1: 60, // RShift
+	0xA2: 59, // LCtrl
+	0xA3: 62, // RCtrl
+	0xA4: 58, // LAlt/Option
+	0xA5: 61, // RAlt/Option
+}
+
 func vkToMacKeyCode(vk uint16) (uint16, bool) {
-	m := map[uint16]uint16{
-		0x08: 51,  // Backspace
-		0x09: 48,  // Tab
-		0x0D: 36,  // Enter
-		0x10: 56,  // Shift
-		0x11: 59,  // Ctrl
-		0x12: 58,  // Alt/Option
-		0x14: 57,  // CapsLock
-		0x1B: 53,  // Escape
-		0x20: 49,  // Space
-		0x21: 116, // PageUp
-		0x22: 121, // PageDown
-		0x23: 119, // End
-		0x24: 115, // Home
-		0x25: 123, // Left
-		0x26: 126, // Up
-		0x27: 124, // Right
-		0x28: 125, // Down
-		0x2E: 117, // Delete (Forward)
-		0x5B: 55,  // Cmd
-		0x5C: 54,  // Right Cmd
-		0x70: 122, // F1
-		0x71: 120, // F2
-		0x72: 99,  // F3
-		0x73: 118, // F4
-		0x74: 96,  // F5
-		0x75: 97,  // F6
-		0x76: 98,  // F7
-		0x77: 100, // F8
-		0x78: 101, // F9
-		0x79: 109, // F10
-		0x7A: 103, // F11
-		0x7B: 111, // F12
-		0xBA: 41,  // ;
-		0xBB: 24,  // =
-		0xBC: 43,  // ,
-		0xBD: 27,  // -
-		0xBE: 47,  // .
-		0xBF: 44,  // /
-		0xC0: 50,  // `
-		0xDB: 33,  // [
-		0xDC: 42,  // \
-		0xDD: 30,  // ]
-		0xDE: 39,  // '
-		0x41: 0,   // A
-		0x42: 11,  // B
-		0x43: 8,   // C
-		0x44: 2,   // D
-		0x45: 14,  // E
-		0x46: 3,   // F
-		0x47: 5,   // G
-		0x48: 4,   // H
-		0x49: 34,  // I
-		0x4A: 38,  // J
-		0x4B: 40,  // K
-		0x4C: 37,  // L
-		0x4D: 46,  // M
-		0x4E: 45,  // N
-		0x4F: 31,  // O
-		0x50: 35,  // P
-		0x51: 12,  // Q
-		0x52: 15,  // R
-		0x53: 1,   // S
-		0x54: 17,  // T
-		0x55: 32,  // U
-		0x56: 9,   // V
-		0x57: 13,  // W
-		0x58: 7,   // X
-		0x59: 16,  // Y
-		0x5A: 6,   // Z
-		0x30: 29,  // 0
-		0x31: 18,  // 1
-		0x32: 19,  // 2
-		0x33: 20,  // 3
-		0x34: 21,  // 4
-		0x35: 23,  // 5
-		0x36: 22,  // 6
-		0x37: 26,  // 7
-		0x38: 28,  // 8
-		0x39: 25,  // 9
-		// Numpad keys
-		0x60: 82, // Numpad 0
-		0x61: 83, // Numpad 1
-		0x62: 84, // Numpad 2
-		0x63: 85, // Numpad 3
-		0x64: 86, // Numpad 4
-		0x65: 87, // Numpad 5
-		0x66: 88, // Numpad 6
-		0x67: 89, // Numpad 7
-		0x68: 91, // Numpad 8
-		0x69: 92, // Numpad 9
-		0x6A: 67, // Numpad *
-		0x6B: 69, // Numpad +
-		0x6D: 78, // Numpad -
-		0x6E: 65, // Numpad .
-		0x6F: 75, // Numpad /
-		0x90: 71, // NumLock / Clear
-		// Left/Right modifier variants
-		0xA0: 56, // LShift
-		0xA1: 60, // RShift
-		0xA2: 59, // LCtrl
-		0xA3: 62, // RCtrl
-		0xA4: 58, // LAlt/Option
-		0xA5: 61, // RAlt/Option
-	}
-	kc, ok := m[vk]
+	kc, ok := macKeyCodes[vk]
 	return kc, ok
 }

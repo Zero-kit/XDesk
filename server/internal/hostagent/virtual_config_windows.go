@@ -1,11 +1,53 @@
 package hostagent
 
 import (
+	"fmt"
 	"log"
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+func queryDisplayPaths(flags uintptr) ([]ccdPath, []ccdMode, error) {
+	return readDisplayPaths(
+		func(paths, modes *uint32) syscall.Errno {
+			status, _, _ := configBufferSizes.Call(flags, uintptr(unsafe.Pointer(paths)), uintptr(unsafe.Pointer(modes)))
+			return syscall.Errno(uint32(status))
+		},
+		func(paths []ccdPath, modes []ccdMode, count, n *uint32) syscall.Errno {
+			status, _, _ := queryConfig.Call(flags, uintptr(unsafe.Pointer(count)), uintptr(unsafe.Pointer(&paths[0])), uintptr(unsafe.Pointer(n)), uintptr(unsafe.Pointer(&modes[0])), 0)
+			return syscall.Errno(uint32(status))
+		},
+	)
+}
+
+func readDisplayPaths(
+	sizes func(count, n *uint32) syscall.Errno,
+	query func(paths []ccdPath, modes []ccdMode, count, n *uint32) syscall.Errno,
+) ([]ccdPath, []ccdMode, error) {
+	const attempts = 3
+	for range attempts {
+		var count, n uint32
+		if status := sizes(&count, &n); status != 0 {
+			return nil, nil, fmt.Errorf("GetDisplayConfigBufferSizes: %w", status)
+		}
+		if count == 0 || n == 0 {
+			return nil, nil, nil
+		}
+		paths, modes := make([]ccdPath, count), make([]ccdMode, n)
+		status := query(paths, modes, &count, &n)
+		if status == windows.ERROR_INSUFFICIENT_BUFFER {
+			continue // PnP may have changed the topology after the size query.
+		}
+		if status != 0 {
+			return nil, nil, fmt.Errorf("QueryDisplayConfig: %w", status)
+		}
+		return paths[:count], modes[:n], nil
+	}
+	return nil, nil, fmt.Errorf("QueryDisplayConfig after %d attempts: %w", attempts, windows.ERROR_INSUFFICIENT_BUFFER)
+}
 
 var (
 	configBufferSizes = user32.NewProc("GetDisplayConfigBufferSizes")
@@ -39,22 +81,18 @@ func matchesVDDSource(source ccdEndpoint, name, instance string) bool {
 // must not try to attach a detached name for a target routed elsewhere.
 func enableVDDPath(name, instance string, triedExtend *bool) (applied, handled bool) {
 	const allPaths = 1 // QDC_ALL_PATHS
-	var count, n uint32
-	status, _, _ := configBufferSizes.Call(allPaths, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&n)))
-	if status != 0 || count == 0 || n == 0 {
-		log.Printf("[display] GetDisplayConfigBufferSizes status=%d paths=%d modes=%d", status, count, n)
+	paths, modes, err := queryDisplayPaths(allPaths)
+	if err != nil {
+		log.Printf("[display] %v", err)
 		return false, false
 	}
-	paths, modes := make([]ccdPath, count), make([]ccdMode, n)
-	status, _, _ = queryConfig.Call(allPaths, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&paths[0])), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&modes[0])), 0)
-	if status != 0 {
-		log.Printf("[display] QueryDisplayConfig status=%d", status)
+	if len(paths) == 0 || len(modes) == 0 {
 		return false, false
 	}
 	monitors, detail := vddMonitors(instance)
 	sources, targets := map[ccdEndpoint]bool{}, map[ccdEndpoint]bool{}
 	named := 0
-	for _, p := range paths[:count] {
+	for _, p := range paths {
 		if p.Available == 0 {
 			continue
 		}
@@ -69,7 +107,7 @@ func enableVDDPath(name, instance string, triedExtend *bool) (applied, handled b
 			targets[p.Target] = monitors[path]
 		}
 	}
-	plan := extensionPaths(paths[:count], sources, targets, len(monitors) > 0)
+	plan := extensionPaths(paths, sources, targets, len(monitors) > 0)
 	if len(plan.candidates) == 0 {
 		if !*triedExtend && canExtendClone(plan, len(targets), len(monitors)) {
 			*triedExtend = true
@@ -80,7 +118,7 @@ func enableVDDPath(name, instance string, triedExtend *bool) (applied, handled b
 			log.Printf("[display] Windows extend topology %s status=%d", name, code)
 			return code == 0, true
 		}
-		log.Printf("[display] %s: %s (%s monitors=%d paths=%d active=%d availableTargets=%d named=%d unused=%d matchedTargets=%d matchedSources=%d)", name, plan.reason, detail, len(monitors), count, len(plan.active), len(targets), named, plan.freeTargets, plan.matchedTargets, plan.matchedSources)
+		log.Printf("[display] %s: %s (%s monitors=%d paths=%d active=%d availableTargets=%d named=%d unused=%d matchedTargets=%d matchedSources=%d)", name, plan.reason, detail, len(monitors), len(paths), len(plan.active), len(targets), named, plan.freeTargets, plan.matchedTargets, plan.matchedSources)
 		return false, plan.activeVDD
 	}
 	// SDC_USE_SUPPLIED_DISPLAY_CONFIG, no SAVE_TO_DATABASE or ALLOW_CHANGES.
@@ -89,7 +127,7 @@ func enableVDDPath(name, instance string, triedExtend *bool) (applied, handled b
 	for _, candidate := range plan.candidates {
 		selected := append(plan.active, candidate)
 		set := func(flags uintptr) uint32 {
-			r, _, _ := applyConfig.Call(uintptr(len(selected)), uintptr(unsafe.Pointer(&selected[0])), uintptr(n), uintptr(unsafe.Pointer(&modes[0])), 0x20|flags)
+			r, _, _ := applyConfig.Call(uintptr(len(selected)), uintptr(unsafe.Pointer(&selected[0])), uintptr(len(modes)), uintptr(unsafe.Pointer(&modes[0])), 0x20|flags)
 			return uint32(r)
 		}
 		if last = set(0x40); last != 0 {
@@ -110,35 +148,24 @@ func enableVDDPath(name, instance string, triedExtend *bool) (applied, handled b
 // several models, so leave its name to the desktop-level fallback.
 func windowsMonitorNames() map[string]string {
 	const activePaths = 2
-	for attempt := 0; attempt < 2; attempt++ {
-		var count, n uint32
-		if status, _, _ := configBufferSizes.Call(activePaths, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&n))); status != 0 || count == 0 || n == 0 {
-			return nil
-		}
-		paths, modes := make([]ccdPath, count), make([]ccdMode, n)
-		status, _, _ := queryConfig.Call(activePaths, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&paths[0])), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&modes[0])), 0)
-		if status == 122 {
+	paths, _, err := queryDisplayPaths(activePaths)
+	if err != nil || len(paths) == 0 {
+		return nil
+	}
+	names := make(map[string]string)
+	for _, path := range paths {
+		key := strings.ToUpper(displaySourceName(path.Source))
+		if key == "" {
 			continue
 		}
-		if status != 0 {
-			return nil
-		}
-		names := make(map[string]string)
-		for _, path := range paths[:count] {
-			key := strings.ToUpper(displaySourceName(path.Source))
-			if key == "" {
-				continue
-			}
-			if _, duplicate := names[key]; duplicate {
-				names[key] = ""
-				continue
-			}
+		if _, duplicate := names[key]; duplicate {
 			names[key] = ""
-			if target, ok := queryTargetDeviceName(path.Target); ok && target.Flags&1 != 0 {
-				names[key] = strings.TrimSpace(syscall.UTF16ToString(target.Friendly[:]))
-			}
+			continue
 		}
-		return names
+		names[key] = ""
+		if target, ok := queryTargetDeviceName(path.Target); ok && target.Flags&1 != 0 {
+			names[key] = strings.TrimSpace(syscall.UTF16ToString(target.Friendly[:]))
+		}
 	}
-	return nil
+	return names
 }

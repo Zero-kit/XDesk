@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
 #include <stdlib.h>
 #include <string.h>
 #include "clipboard_darwin.h"
@@ -41,6 +42,22 @@ int xdesk_mac_clipboard_write_text(const char *utf8) {
     }
 }
 
+static CGImageRef copyBoundedTIFFImage(NSData *data, int maxBytes) {
+    if (data.length == 0 || (maxBytes > 0 && data.length > (NSUInteger)maxBytes * 4)) return NULL;
+    NSDictionary *options = @{(__bridge NSString *)kCGImageSourceShouldCache: @NO};
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, (__bridge CFDictionaryRef)options);
+    if (!source) return NULL;
+    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    NSUInteger width = [properties[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
+    NSUInteger height = [properties[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
+    CGImageRef image = NULL;
+    if (width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= (16u << 20)) {
+        image = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    }
+    CFRelease(source);
+    return image;
+}
+
 uint8_t *xdesk_mac_clipboard_read_png(int max_bytes, int *out_len) {
     if (out_len) *out_len = 0;
     @autoreleasepool {
@@ -50,8 +67,10 @@ uint8_t *xdesk_mac_clipboard_read_png(int max_bytes, int *out_len) {
         NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
         if (!pngData || [pngData length] == 0) {
             NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];
-            if (tiffData && [tiffData length] > 0) {
-                NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiffData];
+            CGImageRef image = copyBoundedTIFFImage(tiffData, max_bytes);
+            if (image) {
+                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+                CGImageRelease(image);
                 if (rep) {
                     pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
                 }

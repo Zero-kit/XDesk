@@ -19,7 +19,8 @@ export function useHostSettings() {
     const request = ++sequence.current;
     const token = getStoredToken();
     const server = getServerBaseUrl();
-    const current = () => request === committed.current && server === getServerBaseUrl() && token === getStoredToken();
+    const sameSession = () => server === getServerBaseUrl() && token === getStoredToken();
+    const current = () => request === committed.current && sameSession();
     setError(null);
     setConfig(old => keepForwardSettings(old, next));
     const write = writes.current.then(async () => {
@@ -31,7 +32,7 @@ export function useHostSettings() {
         const saved = await invokeTauri<LocalHostConfig>("get_host_config") ?? RESTRICTED_HOST_CONFIG;
         if (request === sequence.current) {
           setConfig(old => keepForwardSettings(old, saved));
-          setError(String(error).startsWith("auto_start:") ? "autoStartFailed" : "hostSaveFailed");
+          if (sameSession()) setError(String(error).startsWith("auto_start:") ? "autoStartFailed" : "hostSaveFailed");
         }
         return false;
       }
@@ -48,5 +49,5 @@ export function useHostSettings() {
     });
   }
 
-  return { config, setConfig, error, save };
+  return { config, setConfig, error, save, clearError: () => setError(null) };
 }

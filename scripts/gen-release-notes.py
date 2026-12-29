@@ -46,12 +46,20 @@ def clean_release_subject(subject: str) -> str:
     return subject.strip()
 
 
+def public_commit_body(body: str) -> str:
+    # Also handle a folded value on following indented lines.
+    return re.sub(
+        r"^(?:Verified-From|Release-Hotfix)[ \t]*:[^\n]*(?:\n[ \t]+[^\n]*)*\n?",
+        "", body, flags=re.IGNORECASE | re.MULTILINE,
+    ).strip()
+
+
 def build_notes(tag: str, repo: str) -> str:
     owner = repo.split("/")[0].lower() if "/" in repo else DEFAULT_REPO.split("/")[0].lower()
     prev_tag = find_prev_tag(tag)
 
     tag_subject = git("log", "-1", "--format=%s", tag)
-    tag_body = git("log", "-1", "--format=%b", tag).strip()
+    tag_body = public_commit_body(git("log", "-1", "--format=%b", tag))
     tag_sha = git("rev-parse", "--short", f"{tag}^{{commit}}")
 
     rev_range = f"{prev_tag}..{tag}" if prev_tag else tag

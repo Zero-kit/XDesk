@@ -50,7 +50,9 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	a.attachSignaling(conn)
 	defer func() {
 		a.wsMu.Lock()
-		a.ws = nil
+		if a.ws == conn {
+			a.ws = nil
+		}
 		a.wsMu.Unlock()
 		_ = conn.Close()
 	}()
@@ -140,19 +142,16 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 				}(env)
 			}
 		case "device.command":
+			if strings.TrimSpace(env.SessionID) == "" || (env.DeviceID != "" && env.DeviceID != a.cfg.DeviceID) {
+				continue
+			}
 			var cmd struct {
 				Action string `json:"action"`
 			}
 			if err := json.Unmarshal(env.Payload, &cmd); err == nil {
 				act := strings.ToLower(strings.TrimSpace(cmd.Action))
 				if act == "restart" || act == "shutdown" {
-					go func(action, id string) {
-						err := executePowerAction(action)
-						if err != nil {
-							log.Printf("[command] power action=%s failed: %v", action, err)
-						}
-						a.sendWS(signalingEnvelope{Type: "device.command.ack", SessionID: id, Error: errString(err)})
-					}(act, env.SessionID)
+					go a.handleDevicePower(conn, act, env.SessionID)
 				}
 			}
 		}
@@ -188,21 +187,26 @@ func (a *Agent) sendDevicePrivacyLocked(initial bool) {
 	if a.ws == nil || (!initial && active == a.wsPrivacy) {
 		return
 	}
-	a.wsPrivacy = active
-	a.sendWSLocked(signalingEnvelope{Type: "device.privacy", PrivacyActive: &active})
+	if a.sendWSLocked(signalingEnvelope{Type: "device.privacy", PrivacyActive: &active}) {
+		a.wsPrivacy = active
+	}
 }
 
-func (a *Agent) sendWS(env signalingEnvelope) {
+func (a *Agent) sendWS(env signalingEnvelope) bool {
 	a.wsMu.Lock()
 	defer a.wsMu.Unlock()
-	a.sendWSLocked(env)
+	return a.sendWSLocked(env)
 }
 
-func (a *Agent) sendWSLocked(env signalingEnvelope) {
-	if a.ws != nil {
-		_ = a.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if err := a.ws.WriteJSON(env); err != nil {
-			_ = a.ws.Close()
-		}
+func (a *Agent) sendWSLocked(env signalingEnvelope) bool {
+	if a.ws == nil {
+		return false
 	}
+	_ = a.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := a.ws.WriteJSON(env); err != nil {
+		_ = a.ws.Close()
+		a.ws = nil
+		return false
+	}
+	return true
 }

@@ -84,11 +84,25 @@ func sendGStreamerCommand(conn *net.UnixConn, command uint32) error {
 // Go drives only sparse property changes and keyframe requests. Raw frames
 // stay in the same native pipewiresrc -> x264enc graph for its lifetime.
 func (w *liveWaylandVideo) control(conn *net.UnixConn) (used bool, err error) {
+	readyBy := time.Now().Add(captureFirstFrameTimeout)
+	if deadline, ok := w.ctx.Deadline(); ok && deadline.Before(readyBy) {
+		readyBy = deadline
+	}
+	if err := conn.SetDeadline(readyBy); err != nil {
+		return false, err
+	}
 	var ready [1]byte
-	if n, err := conn.Read(ready[:]); err != nil || n != 1 || ready[0] != 'R' {
+	n, err := conn.Read(ready[:])
+	if err != nil {
+		return false, fmt.Errorf("GStreamer live control handshake: %w", err)
+	}
+	if n != len(ready) || ready[0] != 'R' {
 		return false, errors.New("GStreamer live control unavailable")
 	}
 	if _, err := conn.Write(ready[:]); err != nil {
+		return false, err
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return false, err
 	}
 	ctrl := controls(w.ctx)

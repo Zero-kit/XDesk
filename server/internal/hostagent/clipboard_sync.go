@@ -58,21 +58,62 @@ func (a *Agent) runClipboardSyncLoop(ctx context.Context, ps *peerSession) {
 			}
 		}
 		p := clipboardPoll{ps: ps, mode: mode, changed: changed}
-		p.sample(ctx, reader, true)
-		tick := time.NewTicker(400 * time.Millisecond)
-	poll:
-		for {
-			select {
-			case <-ctx.Done():
-				tick.Stop()
+		p.run(ctx, reader, clipboardEvents)
+	}
+}
+
+func (p *clipboardPoll) run(ctx context.Context, reader clipboardReader, watch func(context.Context, string) <-chan struct{}) {
+	watchCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	events := watch(watchCtx, p.mode)
+	p.sample(ctx, reader, true)
+	if events == nil {
+		p.poll(ctx, reader, 400*time.Millisecond)
+		return
+	}
+	revision := uint64(1)
+	p.revision = revision
+	eventReader := reader
+	eventReader.revision = func() uint64 { return revision }
+	retry := time.NewTimer(time.Hour)
+	retry.Stop()
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.changed:
+			return
+		case _, ok := <-events:
+			if !ok {
+				p.revision = 0
+				p.poll(ctx, reader, 2*time.Second)
 				return
-			case <-changed:
-				break poll
-			case <-tick.C:
-				p.sample(ctx, reader, false)
 			}
+			revision++
+		case <-retry.C:
 		}
-		tick.Stop()
+		p.sample(ctx, eventReader, false)
+		if p.textRetries > 0 || p.imageRetries > 0 {
+			retry.Reset(400 * time.Millisecond)
+		} else {
+			retry.Stop()
+		}
+	}
+}
+
+func (p *clipboardPoll) poll(ctx context.Context, reader clipboardReader, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.changed:
+			return
+		case <-tick.C:
+			p.sample(ctx, reader, false)
+		}
 	}
 }
 

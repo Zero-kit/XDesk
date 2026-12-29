@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Download, FileText, FolderOpen, HardDrive, House, Monitor } from "lucide-react";
 import { tr } from "../../i18n";
 import type { useRemoteFileBrowser } from "../../hooks/useRemoteFileBrowser";
-import { canChooseFolder, chooseFolder, browseFolder, type LocalFolder, type LocalItem } from "../../lib/localFiles";
+import { canChooseFolder, chooseFolder, browseFolder, joinLocalPath, type LocalFolder, type LocalItem } from "../../lib/localFiles";
 import { isTauriRuntime } from "../../lib/platform";
 import type { FileEntry } from "../../lib/fileProtocol";
 import { Button } from "../ui";
@@ -227,6 +227,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
       ? tr(local ? "switchFolder" : "selectLocalFolder")
       : tr("selectLocalFiles");
   const path = local?.path || tr("browserDownloads");
+  const entryPath = (item: LocalItem) => local?.drives ? item.name : joinLocalPath(path, item.name);
   return (
     <div
       className="grid min-w-0 min-h-0 overflow-x-hidden overflow-y-auto flex-1 grid-cols-1 grid-rows-2 sm:grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-2 gap-px sm:gap-y-0 bg-border"
@@ -295,13 +296,13 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
             currentPath={path}
             parentPath={folders.at(-2)?.path ?? (!locked ? local?.parent : "") ?? ""}
             onEditPath={isTauriRuntime() && !locked ? jump : undefined}
-            entries={items.map((item, i) => ({ ...item, path: local ? path + "/" + item.name : String(i) }))}
+            entries={items.map(item => ({ ...item, path: entryPath(item) }))}
             onNavigate={(target) => {
               if (target === path) setRevision((v) => v + 1);
               else if (target === local?.parent) jump(target);
               else if (target === folders.at(-2)?.path) setFolders(folders.slice(0, -1));
               else {
-                const item = items.find((item) => path + "/" + item.name === target);
+                const item = items.find(item => entryPath(item) === target);
                 if (item) void openLocal(item);
               }
             }}

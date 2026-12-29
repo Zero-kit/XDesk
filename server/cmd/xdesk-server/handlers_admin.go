@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,13 @@ import (
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/store"
 )
+
+func (s *Server) adminAudit(r *http.Request, claims auth.Claims, action, detail string) store.AuditLog {
+	return store.AuditLog{
+		UserID: claims.UserID, SourceDevice: s.sessionDeviceName(claims.SessionID),
+		RemoteIP: clientIP(r), Action: action, Detail: detail,
+	}
+}
 
 func (s *Server) handleGetAdminSettings(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
@@ -108,7 +116,13 @@ func (s *Server) handlePatchAdminSettings(w http.ResponseWriter, r *http.Request
 		}
 		changes[pair.key] = normalizeSettingValue(*pair.val, pair.envDefault)
 	}
-	if err := s.store.SetSettings(changes); err != nil {
+	keys := make([]string, 0, len(changes))
+	for key := range changes {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	audit := s.adminAudit(r, claims, "admin.settings", strings.Join(keys, ", "))
+	if err := s.store.AdminSetSettings(changes, audit); err != nil {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
@@ -152,6 +166,9 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
 		return
 	}
+	if !validNewPassword(w, req.Password) {
+		return
+	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "hash_error")
@@ -164,7 +181,8 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		IsAdmin:      req.IsAdmin,
 		CreatedAt:    time.Now().Unix(),
 	}
-	if err := s.store.CreateUser(user); err != nil {
+	audit := s.adminAudit(r, claims, "admin.user_create", fmt.Sprintf("%s · %s · admin=%t", user.Username, user.ID, user.IsAdmin))
+	if err := s.store.AdminCreateUser(user, audit); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "username_already_exists")
 			return
@@ -189,8 +207,7 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
-	if len(req.NewPassword) < 6 {
-		writeErr(w, http.StatusBadRequest, "password_min_6")
+	if !validNewPassword(w, req.NewPassword) {
 		return
 	}
 	hash, err := auth.HashPassword(req.NewPassword)
@@ -198,7 +215,8 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusInternalServerError, "hash_error")
 		return
 	}
-	if err := s.store.UpdateUserPassword(targetID, hash); err != nil {
+	audit := s.adminAudit(r, claims, "admin.user_password_reset", targetID)
+	if err := s.store.AdminResetPassword(targetID, hash, audit); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "user_not_found")
 			return
@@ -206,7 +224,6 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
-	_ = s.store.DeleteUserSessions(targetID, "")
 	s.hub.DisconnectUser(targetID, "")
 	s.wsRelay.DisconnectUser(targetID, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -223,7 +240,8 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "cannot_delete_self")
 		return
 	}
-	if err := s.store.DeleteUser(targetID); err != nil {
+	audit := s.adminAudit(r, claims, "admin.user_delete", targetID)
+	if err := s.store.AdminDeleteUser(targetID, audit); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "user_not_found")
 			return

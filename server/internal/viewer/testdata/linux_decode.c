@@ -1,5 +1,4 @@
-// Headless fixture. Link only the frame handoff and decoder recovery logic,
-// with no SDL initialization, graphics devices or Go callbacks.
+// Headless fixture for frame handoff, decoder recovery and SDL wake events.
 #include "ui_linux.c"
 #include "ui_linux_decode.c"
 #include "ui_linux_input.c"
@@ -27,7 +26,41 @@ static int check_queue(int format, uint64_t owner) {
     return 0;
 }
 
+static void *publish_ui_update(void *unused) {
+    (void)unused;
+    SDL_Delay(25);
+    xdesk_linux_set_status("ready", NULL);
+    xdesk_linux_set_status(NULL, "active");
+    return NULL;
+}
+
+static int check_ui_wake_and_clipboard(void) {
+    char text[65539];
+    memset(text, 'a', 65534);
+    memcpy(text + 65534, "\xe4\xb8\xad", 4);
+    xdesk_linux_set_clipboard(text);
+    if (!g_state.has_pending_clip || strlen(g_state.pending_clip) != 65534) return 26;
+
+    if (SDL_Init(SDL_INIT_EVENTS) != 0) return 27;
+    wake_event = SDL_RegisterEvents(1);
+    if (wake_event == (Uint32)-1) return 28;
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, publish_ui_update, NULL)) return 29;
+    SDL_Event event;
+    int woke = SDL_WaitEventTimeout(&event, 1000);
+    pthread_join(worker, NULL);
+    if (!woke || event.type != wake_event || strcmp(g_state.status_text, "ready") ||
+        strcmp(g_state.stats_text, "active")) return 30;
+    if (SDL_PollEvent(&event)) return 31;
+    wake_event = 0;
+    wake_pending = 0;
+    SDL_Quit();
+    return 0;
+}
+
 int main(void) {
+    int ui = check_ui_wake_and_clipboard();
+    if (ui) return ui;
     atomic_init(&g_state.q_owner, 1);
     AVFrame f = {.width=2, .height=2, .format=AV_PIX_FMT_YUV420P10LE};
     if (publish_avframe(&f, 1) != AVERROR(ENOSYS)) return 1;
@@ -45,15 +78,12 @@ int main(void) {
     f.format = AV_PIX_FMT_YUV420P;
     f.data[0] = y; f.data[1] = u; f.data[2] = v;
     f.linesize[0] = 2; f.linesize[1] = f.linesize[2] = 1;
-    pthread_mutex_init(&g_state.mu,NULL);
     int rc = publish_avframe(&f, 1);
     if (rc != 0 || !g_state.frame_ready || memcmp(g_state.plane_y,y,sizeof(y)) != 0) return 10;
     if (g_state.frame_owner != 1) return 11;
 
     // Switching between two AVC transports must discard pending relay
     // frames, retain the new IDR and reject late output from the worker.
-    pthread_mutex_init(&g_state.q_mu, NULL);
-    pthread_cond_init(&g_state.q_cond, NULL);
     for (int i=0; i<LINUX_FRAME_Q_CAP; i++) {
         xdesk_linux_enqueue_frame(y, sizeof(y), XD_CODEC_H264, 0, 1);
     }
@@ -66,6 +96,29 @@ int main(void) {
     if ((rc = check_queue(XD_CODEC_H264, 3))) return rc;
     if ((rc = check_queue(XD_CODEC_HEVC, 4))) return rc;
     if ((rc = check_queue(XD_CODEC_AV1, 5))) return rc;
+    // Negative FFmpeg steps start at the top row stored at the end of the plane.
+    // An odd NV12 width still requires a complete last interleaved UV pair.
+    uint8_t inverted_y[] = {7,8,9,0, 4,5,6,0, 1,2,3,0};
+    uint8_t inverted_uv[] = {50,60,70,80, 10,20,30,40};
+    f = (AVFrame){
+        .format = AV_PIX_FMT_NV12, .width = 3, .height = 3,
+        .data = {inverted_y + 8, inverted_uv + 4}, .linesize = {-4, -4}
+    };
+    if (publish_avframe(&f, 5) || g_state.stride_y != 3 || g_state.stride_u != 4 ||
+        memcmp(g_state.plane_y, (uint8_t[]){1,2,3,4,5,6,7,8,9}, 9) ||
+        memcmp(g_state.plane_u, (uint8_t[]){10,20,30,40,50,60,70,80}, 8)) return 23;
+    f.linesize[1] = -3;
+    if (publish_avframe(&f, 5) != AVERROR_INVALIDDATA) return 24;
+
+    uint8_t gray[] = {235,16};
+    uint8_t neutral[] = {128,128};
+    f = (AVFrame){
+        .format = AV_PIX_FMT_YUV444P, .width = 1, .height = 2,
+        .data = {gray + 1, neutral + 1, neutral + 1}, .linesize = {-1, -1, -1}
+    };
+    if (publish_avframe(&f, 5) ||
+        memcmp(g_state.plane_y, (uint8_t[]){0,0,0,255,255,255,255,255}, 8)) return 25;
+
     for (int i = 0; i < LINUX_FRAME_Q_CAP; ++i) free(g_state.q[i].data);
     pthread_cond_destroy(&g_state.q_cond);
     pthread_mutex_destroy(&g_state.q_mu);

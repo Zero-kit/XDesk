@@ -46,10 +46,9 @@ func (q *rtcVideoQueue) enqueueTracked(data []byte, hevc bool, first *atomic.Boo
 	if key {
 		q.keys.Add(1)
 	}
-	f := rtcFrame{first: first, at: time.Now(), key: key, headersOnly: headersOnly, data: data}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.push(f)
+	q.push(rtcFrame{first: first, at: time.Now(), key: key, headersOnly: headersOnly, data: data})
 	select {
 	case q.wake <- struct{}{}:
 	default:
@@ -59,24 +58,37 @@ func (q *rtcVideoQueue) enqueueTracked(data []byte, hevc bool, first *atomic.Boo
 func (q *rtcVideoQueue) push(f rtcFrame) {
 	if f.key {
 		// Supersede all older pictures, retaining any adjacent parameter sets.
-		i := len(q.frames)
-		for i > 0 && q.frames[i-1].headersOnly {
-			i--
-		}
-		clear(q.frames[:i])
-		q.frames = q.frames[i:]
+		q.discardBeforeHeaders(len(q.frames))
 		q.waitKey = false
 	} else if q.waitKey && !f.headersOnly {
 		return
 	} else if len(q.frames) >= rtcQueueLimit {
-		q.frames = nil
-		q.waitKey = true
-		return
+		q.requireKey()
+		if !f.headersOnly {
+			return
+		}
+		if len(q.frames) >= rtcQueueLimit {
+			q.frames[0] = rtcFrame{}
+			q.frames = q.frames[1:]
+		}
 	}
 	// A skipped picture needs no private copy. Only queued frames can
 	// outlive the encoder's reusable buffer.
 	f.data = bytes.Clone(f.data)
 	q.frames = append(q.frames, f)
+}
+
+func (q *rtcVideoQueue) discardBeforeHeaders(i int) {
+	for i > 0 && q.frames[i-1].headersOnly {
+		i--
+	}
+	clear(q.frames[:i])
+	q.frames = q.frames[i:]
+}
+
+func (q *rtcVideoQueue) requireKey() {
+	q.discardBeforeHeaders(len(q.frames))
+	q.waitKey = true
 }
 
 func (q *rtcVideoQueue) next(now time.Time) (rtcFrame, bool) {
@@ -85,12 +97,18 @@ func (q *rtcVideoQueue) next(now time.Time) (rtcFrame, bool) {
 	if q.waitKey || len(q.frames) == 0 {
 		return rtcFrame{}, q.waitKey
 	}
-	f := q.frames[0]
-	if now.Sub(f.at) > rtcQueueAge && len(q.frames) > 1 {
-		q.frames = nil
-		q.waitKey = true
-		return rtcFrame{}, true
+	if len(q.frames) > 1 && now.Sub(q.frames[0].at) > rtcQueueAge {
+		key := len(q.frames) - 1
+		for key >= 0 && (!q.frames[key].key || now.Sub(q.frames[key].at) > rtcQueueAge) {
+			key--
+		}
+		if key < 0 {
+			q.requireKey()
+			return rtcFrame{}, true
+		}
+		q.discardBeforeHeaders(key)
 	}
+	f := q.frames[0]
 	q.frames[0] = rtcFrame{}
 	if len(q.frames) == 1 {
 		q.frames = q.frames[:0]
@@ -109,8 +127,7 @@ func (q *rtcVideoQueue) writeFailed() {
 		}
 	}
 
-	q.frames = nil
-	q.waitKey = true
+	q.requireKey()
 }
 
 // Allow short bursts at twice the encoder target, capped per frame so an

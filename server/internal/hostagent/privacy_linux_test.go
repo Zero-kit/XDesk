@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -76,13 +77,39 @@ func TestMutterPartialRestoreKeepsFailedCRTC(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if active, covered := blackoutMutter(); !active || !covered {
-		t.Fatal("missed active displays")
+	if err := blackoutMutter(recordPrivacyUndo); err != nil {
+		t.Fatal(err)
 	}
 	if restoreLinuxPrivacyLocked() || len(waylandMutterCrtcs) != 1 || waylandMutterCrtcs["63"].Value != "[[3,4],[4,5],[6,7]]" {
 		t.Fatalf("pending LUTs %v", waylandMutterCrtcs)
 	}
 	if !restoreLinuxPrivacyLocked() || len(waylandMutterCrtcs) != 0 {
 		t.Fatal("failed restore retry")
+	}
+}
+
+func TestMutterBlackoutRollsBackWhenRegistrationFails(t *testing.T) {
+	privacyMu.Lock()
+	defer privacyMu.Unlock()
+	old := runMutterGamma
+	defer func() { runMutterGamma = old; waylandMutterCrtcs = nil }()
+	var calls []string
+	runMutterGamma = func(mode string, undo privacyUndo) ([]byte, error) {
+		if mode == "snapshot" {
+			return []byte(`{"1":[[1],[2],[3]],"2":[[4],[5],[6]],"3":[[7],[8],[9]]}`), nil
+		}
+		calls = append(calls, mode+undo.Target)
+		return nil, nil
+	}
+	failed := errors.New("recovery unavailable")
+	err := blackoutMutter(func(undo privacyUndo) error {
+		if undo.Target == "3" {
+			return failed
+		}
+		return nil
+	})
+	want := []string{"blackout1", "blackout2", "restore2", "restore1"}
+	if !errors.Is(err, failed) || !slices.Equal(calls, want) || len(waylandMutterCrtcs) != 0 {
+		t.Fatalf("rollback: err=%v, calls=%v, pending=%v", err, calls, waylandMutterCrtcs)
 	}
 }

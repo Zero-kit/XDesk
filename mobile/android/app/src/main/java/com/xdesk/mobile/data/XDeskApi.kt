@@ -9,10 +9,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionSpec
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlin.coroutines.resume
@@ -49,6 +52,13 @@ internal fun normalizeServerUrl(raw: String): String? {
     return url.toString().trimEnd('/')
 }
 
+internal fun cleartextMatchesServer(server: String, url: HttpUrl): Boolean {
+    val saved = server.toHttpUrlOrNull() ?: return false
+    if (saved.isHttps || url.isHttps || saved.host != url.host || saved.port != url.port) return false
+    val basePath = saved.encodedPath.trimEnd('/')
+    return url.encodedPath == basePath || url.encodedPath.startsWith("$basePath/")
+}
+
 // Classify only literal LAN addresses and mDNS names. Never do DNS on the
 // main thread or gate a public server on optional peer-to-peer permission.
 internal fun isLanServer(server: String): Boolean {
@@ -78,14 +88,17 @@ internal fun verifiedHealth(
 }
 
 class XDeskApi(
+    private val cleartextServer: () -> String = { "" },
     private val insecureTlsServer: () -> String = { "" },
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val previewSlots = Semaphore(3)
+    private val mobileRegistration = Mutex()
     private val baseClient = OkHttpClient.Builder()
         // The API and its WebSockets use only the configured origin. Never
         // forward credentials or a signaling ticket to a redirect target.
         .followRedirects(false)
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .addInterceptor { chain ->
             chain.proceed(chain.request().newBuilder()
                 .header("Accept-Language", com.xdesk.mobile.messageLocale().toLanguageTag())
@@ -95,11 +108,26 @@ class XDeskApi(
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    // The platform policy permits dynamic self-hosted addresses. Only these
+    // clients can use cleartext, with a saved server or a one-shot health test.
+    private val cleartextClient = baseClient.newBuilder()
+        .connectionSpecs(listOf(ConnectionSpec.CLEARTEXT))
+        .addInterceptor { chain ->
+            if (!cleartextMatchesServer(cleartextServer(), chain.request().url)) {
+                throw IOException(msgText(R.string.server_http_confirmation_required))
+            }
+            chain.proceed(chain.request())
+        }.build()
+    private val healthDraftClient = baseClient.newBuilder()
+        .connectionSpecs(listOf(ConnectionSpec.CLEARTEXT))
+        .build()
+
     private val tlsLock = Any()
     private var cachedInsecureUrl: String = ""
     private var cachedInsecureClient: OkHttpClient? = null
 
     private fun clientFor(url: HttpUrl, overrideInsecureUrl: String? = null): OkHttpClient {
+        if (!url.isHttps) return cleartextClient
         if (overrideInsecureUrl != null) {
             return if (overrideInsecureUrl.isNotEmpty() && insecureTlsMatchesUrl(overrideInsecureUrl, url)) {
                 buildInsecureOkHttpClient(baseClient, overrideInsecureUrl)
@@ -176,7 +204,8 @@ class XDeskApi(
             true -> request.url.takeIf { it.isHttps }?.let { normalizeServerUrl(serverUrl).orEmpty() }.orEmpty()
             false -> ""
         }
-        val activeClient = clientFor(request.url, overrideInsecure)
+        val activeClient = if (!request.url.isHttps && allowInsecureDraft != null) healthDraftClient
+            else clientFor(request.url, overrideInsecure)
         val oneShotInsecure = !overrideInsecure.isNullOrEmpty() && activeClient !== baseClient
         val start = android.os.SystemClock.elapsedRealtime()
         return try {
@@ -224,6 +253,7 @@ class XDeskApi(
     ): Result<AuthSession> =
         withContext(Dispatchers.IO) {
             runCatching {
+                require(password.encodeToByteArray().size <= 72) { msgText(R.string.password_max_bytes) }
                 val base = normalizeUrl(serverUrl)
                 val body = buildJsonObject {
                     put("username", username.trim())
@@ -249,6 +279,7 @@ class XDeskApi(
                                 "registration_closed" -> msgText(R.string.registration_closed)
                                 "username_already_exists" -> msgText(R.string.username_already_taken)
                                 "invalid_username_or_password_min_6" -> msgText(R.string.invalid_credentials_length)
+                                "password_max_72_bytes" -> msgText(R.string.password_max_bytes)
                                 "too_many_requests" -> msgText(R.string.rate_limited)
                                 else -> msgText(R.string.request_http, resp.code)
                             }
@@ -387,7 +418,7 @@ class XDeskApi(
                 put("build_code", BuildConfig.VERSION_CODE)
             })
 
-    suspend fun registerMobileDevice(session: AuthSession, deviceId: String, allowRemote: Boolean = false): Result<Unit> {
+    suspend fun registerMobileDevice(session: AuthSession, deviceId: String, allowRemote: Boolean = false): Result<Unit> = mobileRegistration.withLock {
         val body = buildJsonObject {
             put("id", deviceId)
             put("name", "Android (${Build.MODEL})")
@@ -395,7 +426,7 @@ class XDeskApi(
             put("allow_remote_control", allowRemote)
             put("version", BuildConfig.VERSION_NAME)
         }
-        return authorizedResult(session, "/api/devices/register", "POST", body) { resp ->
+        authenticatedResult(session, "/api/devices/register", "POST", body) { resp ->
             if (resp.code == 403) {
                 val body = resp.body?.string().orEmpty()
                 if (runCatching { parseApiObject(body).string("error") }.getOrNull() == "device_owned_by_another_account") {
@@ -508,7 +539,7 @@ class XDeskApi(
         }
 
     suspend fun wakeDevice(session: AuthSession, deviceId: String): Result<Unit> =
-        authorizedResult(session, "/api/devices/${android.net.Uri.encode(deviceId)}/wake", "POST", buildJsonObject {}) { resp ->
+        authenticatedResult(session, "/api/devices/${android.net.Uri.encode(deviceId)}/wake", "POST", buildJsonObject {}) { resp ->
             if (!resp.isSuccessful) {
                 val text = resp.body?.string().orEmpty()
                 val err = runCatching { parseApiObject(text).string("error") }.getOrDefault("")
@@ -579,9 +610,17 @@ class XDeskApi(
         }
 
     suspend fun revokeSession(session: AuthSession, sessionId: String): Result<Unit> =
-        authenticatedResult(session, "/api/auth/sessions/$sessionId", "DELETE") { resp ->
+        authenticatedResult(session, "/api/auth/sessions/${android.net.Uri.encode(sessionId)}", "DELETE") { resp ->
             if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.session_revoke_http, resp.code))
         }
+
+    suspend fun revokeCurrentSession(session: AuthSession): Result<Unit> {
+        val id = listSessions(session).getOrElse {
+            return if (it is SecurityException) Result.success(Unit) else Result.failure(it)
+        }.second
+        if (id.isBlank()) return Result.failure(IllegalStateException(msgText(R.string.operation_failed)))
+        return revokeSession(session, id).recoverCatching { if (it !is SecurityException) throw it }
+    }
 
     suspend fun changePassword(session: AuthSession, currentPassword: String, newPassword: String): Result<Unit> {
         val body = buildJsonObject {
@@ -637,14 +676,18 @@ class XDeskApi(
         onAccountSync: (Long?, Boolean) -> Unit = { _, _ -> },
         onDeviceStatusChanged: (privateDeviceId: String?) -> Unit,
     ): Boolean {
-        val ticket = fetchWSTicket(session).getOrNull()?.takeIf { it.isNotBlank() } ?: return true
+        val ticket = fetchWSTicket(session).getOrElse {
+            if (it is SecurityException) throw it
+            return true
+        }.takeIf { it.isNotBlank() } ?: return true
         val wsBase = session.serverUrl
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
         val url = "$wsBase$CONTROLLER_PATH&ticket=$ticket&mobile_device_id=${android.net.Uri.encode(deviceId)}"
         val req = Request.Builder().url(url).build()
         val closed = CompletableDeferred<Boolean>()
-        val socket = clientFor(req.url).newWebSocket(
+        val greetingFinished = CompletableDeferred<Unit>()
+        val socket = clientFor(req.url).newBuilder().pingInterval(25, TimeUnit.SECONDS).build().newWebSocket(
             req,
             object : WebSocketListener() {
                 private var ready = false
@@ -655,10 +698,12 @@ class XDeskApi(
                     val type = event?.string("type")
                     if (!ready) {
                         if (!isSignalingGreeting(event?.text("type"), event?.text("to"))) {
+                            greetingFinished.complete(Unit)
                             closed.complete(false)
                             return
                         }
                         ready = true
+                        greetingFinished.complete(Unit)
                         onAccountSync(null, false)
                         onDeviceStatusChanged(null)
                         return
@@ -674,21 +719,29 @@ class XDeskApi(
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                    if (!ready) closed.complete(false)
+                    if (!ready) {
+                        greetingFinished.complete(Unit)
+                        closed.complete(false)
+                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(code, null)
+                    greetingFinished.complete(Unit)
                     closed.complete(true)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    // An expired single-use ticket also fails the upgrade.
+                    // The next ticket request determines whether login expired.
                     closed.complete(true)
+                    greetingFinished.complete(Unit)
                 }
             },
         )
         return try {
-            closed.await()
+            if (withTimeoutOrNull(15_000L) { greetingFinished.await() } == null) true
+            else closed.await()
         } finally {
             socket.cancel()
         }

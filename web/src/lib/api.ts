@@ -1,7 +1,7 @@
 import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
-import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
+import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict, isTauriRuntime } from "./platform";
 import type { AccountSnapshot, PreferenceFields } from "./accountSync.ts";
 
 export interface User {
@@ -108,6 +108,17 @@ interface AuthResponse {
 }
 
 const TOKEN_KEY = "xdesk_auth_token";
+const cookieMarker = "session:";
+function sessionHeaders(token: string): Record<string, string> {
+  return token.startsWith(cookieMarker)
+    ? { "X-XDesk-Session": token.slice(cookieMarker.length) }
+    : { Authorization: `Bearer ${token}` };
+}
+
+export function revokeBrowserSession() {
+  const token = getStoredToken();
+  if (token.startsWith(cookieMarker)) void deleteSession(token.slice(cookieMarker.length)).catch(() => {});
+}
 
 export function getStoredToken(): string {
   return readBrowserStorage(TOKEN_KEY) ?? "";
@@ -155,9 +166,10 @@ async function request<T>(path: string, init: RequestInit = {}, session?: Reques
     "Accept-Language": locale(),
     ...(init.headers as Record<string, string> | undefined),
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  if (token) Object.assign(headers, sessionHeaders(token));
+  const browserLogin = (path === "/api/auth/login" || path === "/api/auth/register") &&
+    !isTauriRuntime() && window.location.protocol === "https:" && server === window.location.origin;
+  if (browserLogin) headers["X-XDesk-Session"] = "start";
   const transport = session?.direct ? server : getServerTransportBaseUrl(server);
   const resp = await fetch(transport + path, {
     ...init,
@@ -169,6 +181,9 @@ async function request<T>(path: string, init: RequestInit = {}, session?: Reques
   if (!resp.ok) {
     if (resp.status === 401) handleUnauthorized(token, server);
     throw new ApiError(data.error || `HTTP ${resp.status}`, resp.status);
+  }
+  if (browserLogin && data.cookie === true && data.session_id) {
+    data.token = cookieMarker + data.session_id;
   }
   return data as T;
 }
@@ -269,7 +284,7 @@ export async function fetchDevicePreview(id: string, refresh = false, signal?: A
   try {
     const resp = await fetch(
       `${getServerTransportBaseUrl(server)}/api/devices/${encodeURIComponent(id)}/preview${q}`,
-      { signal, headers: { Authorization: `Bearer ${token}` } },
+      { signal, headers: sessionHeaders(token), redirect: "error" },
     );
     if (signal?.aborted) return null;
     if (resp.status === 401) handleUnauthorized(token, server);

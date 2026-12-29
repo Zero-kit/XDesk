@@ -26,6 +26,10 @@ func clientIP(r *http.Request) string {
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if !auth.ValidSessionStart(r) {
+		writeErr(w, http.StatusForbidden, "invalid_request")
+		return
+	}
 	if !s.authLimiter.allow("reg:"+clientIP(r), 10) {
 		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
@@ -72,10 +76,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if user.IsAdmin {
 		s.autoDetectNetworkOnFirstAdmin(r)
 	}
-	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo, store.SecondFactor{}, store.SecondFactor{})
+	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo, store.SecondFactor{}, store.SecondFactor{}, false)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !auth.ValidSessionStart(r) {
+		writeErr(w, http.StatusForbidden, "invalid_request")
+		return
+	}
 	if !s.authLimiter.allow("login:"+clientIP(r), 20) {
 		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
@@ -130,17 +138,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_ = s.store.AddAuditLog(store.AuditLog{
-		UserID:       user.ID,
-		SourceDevice: devLabel,
-		Action:       "auth.login",
-		RemoteIP:     clientIP(r),
-		Detail:       "账号登录成功",
-	})
-	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo, factor, next)
+	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo, factor, next, true)
 }
 
-func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, user store.User, deviceName, clientInfo string, factor, next store.SecondFactor) {
+func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, user store.User, deviceName, clientInfo string, factor, next store.SecondFactor, login bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	sessID := auth.RandomID("ses")
 	token, err := s.auth.SignToken(auth.Claims{
@@ -179,6 +180,19 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 
+	if login {
+		_ = s.store.AddAuditLog(store.AuditLog{
+			UserID:       user.ID,
+			SourceDevice: deviceName,
+			Action:       "auth.login",
+			RemoteIP:     clientIP(r),
+			Detail:       "账号登录成功",
+		})
+	}
+	if auth.StartBrowserSession(w, r, token) {
+		writeJSON(w, http.StatusOK, map[string]any{"session_id": sessID, "user": user, "cookie": true})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      token,
 		"session_id": sessID,

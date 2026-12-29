@@ -25,6 +25,7 @@ import {
   type LocalDeviceIdentity,
   registerDevice,
   setStoredToken,
+  revokeBrowserSession,
   SignalingSocket,
   updateDevice,
 } from "./lib/api";
@@ -438,6 +439,7 @@ export function App() {
     setServiceSyncFailed(false);
     setWinSvc(null);
     void invokeTauri("stop_host_agent");
+    revokeBrowserSession();
     setStoredToken("");
     setUser(null);
     setInitialGuide(false);

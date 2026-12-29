@@ -252,12 +252,16 @@ const sessionTouchIntervalSec int64 = 60
 func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := ExtractBearer(r)
+		var expected string
+		if token == "" {
+			token, expected = browserCredential(r)
+		}
 		if token == "" {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
 		claims, sess, err := m.verifyTokenWithSession(token)
-		if err != nil {
+		if err != nil || (expected != "" && expected != claims.SessionID) {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}

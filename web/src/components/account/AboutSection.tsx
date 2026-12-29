@@ -1,4 +1,7 @@
 import { lazy, useState } from "react";
+import { buildInfo, diagnosticReport } from "../../lib/diagnostics";
+import { copyText } from "../../lib/copyText";
+import type { HealthInfo } from "../../lib/api";
 import { ExternalLink } from "lucide-react";
 import { tr } from "../../i18n";
 import { APP_VERSION, GITHUB_REPO } from "../../lib/product";
@@ -14,7 +17,9 @@ export const ABOUT_HEADING_ID = "about-xdesk";
 const rowClass = "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted ";
 const mutedClass = "text-muted-foreground ";
 
-export function AboutSection() {
+export function AboutSection({ health }: { health?: HealthInfo | null }) {
+  const build = buildInfo(health);
+  const [copyResult, setCopyResult] = useState<"diagnosticsCopied" | "copyPermissionError">();
   const sourceUrl = `https://github.com/${GITHUB_REPO}`;
   const previewBuild = APP_VERSION.includes("-");
   const [historyVisited, setHistoryVisited] = useState(false);
@@ -34,6 +39,15 @@ export function AboutSection() {
           {previewBuild && <span>{tr("previewChannel")}</span>}
         </Badge>
       </header>
+      <div className="space-y-1 break-all rounded-md bg-muted p-3 font-mono text-xs select-text">
+        <p>{tr("clientBuild")} · {build.client}</p>
+        <p>{tr("serverBuild")} · {build.server} · {build.revision} · SQLite {build.schema ?? "—"}</p>
+        <p>SHA-256 · {build.sha256}</p>
+      </div>
+      <button type="button" className={rowClass + "text-sm"} onClick={() => {
+        void copyText(diagnosticReport(health)).then(() => setCopyResult("diagnosticsCopied"), () => setCopyResult("copyPermissionError"));
+      }}>{tr("copyDiagnostics")}</button>
+      {copyResult && <span role="status" className="secondary-text">{tr(copyResult)}</span>}
       <button type="button" onClick={() => void openExternalUrl(sourceUrl)} className={`${rowClass} text-sm`}>
         <span>{tr("projectSource")}</span>
         <ExternalLink aria-hidden="true" className={`ml-auto size-3 shrink-0 ${mutedClass}`} />

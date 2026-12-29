@@ -33,13 +33,13 @@ test("desktop update waits for the matching platform checksum manifest", async (
   };
   let assets = [installer];
   t.mock.method(globalThis, "fetch", async (url) => {
-    assert.match(url, /\.github\.io\/.+\/manifest-stable\.json$/);
+    assert.equal(url, "https://desk.test/api/releases/stable");
     return Response.json({
       schema: 1,
       releases: [{ tag_name: "v999.0.0-dev.1", assets }, { tag_name, assets }],
     });
   });
-  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.window = { setTimeout, clearTimeout, location: { origin: "https://desk.test", search: "" } };
   t.after(() => { delete globalThis.window; });
 
   for (const releaseAssets of [
@@ -79,19 +79,19 @@ test("update checks ignore drafts in stable and preview manifests", async (t) =>
       ],
     });
   });
-  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.window = { setTimeout, clearTimeout, location: { origin: "https://desk.test", search: "" } };
   t.after(() => { delete globalThis.window; });
 
   assert.equal((await checkForUpdates(undefined, "stable")).latestVersion, "2.0.0");
   assert.equal((await checkForUpdates(undefined, "preview")).latestVersion, "3.0.0-rc.1");
   assert.equal((await checkForUpdates(APP_VERSION, "preview")).latestVersion, "2.0.0");
-  assert.match(requests[1], /manifest-preview\.json$/);
+  assert.equal(requests[1], "https://desk.test/api/releases/preview");
 });
 
 test("Windows ignores ordinary executables and component installers in the current manifest", async t => {
   const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: {userAgent: "Windows", platform: "Win32"} });
-  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.window = { setTimeout, clearTimeout, location: { origin: "https://desk.test", search: "" } };
   t.after(() => {
     if (nav) Object.defineProperty(globalThis, "navigator", nav);
     else delete globalThis.navigator;

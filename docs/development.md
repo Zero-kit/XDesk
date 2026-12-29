@@ -49,6 +49,8 @@ bash scripts/build-macos-app.sh
 
 脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。未指定签名身份时使用临时签名。客户端不会创建或信任本地签名证书。
 
+macOS 构建会在 Cargo 编译前后[核对 Web 构建目录](../scripts/check-desktop-assets.py)，并检查客户端程序是否包含每个资源的路径，包括延迟加载的页面。不要在同一工作树并行启动 Vite 生产构建。若打包因目录变化失败，等待 Web 构建结束后重新运行脚本。旧应用会保留到新应用完成验证。
+
 本地打包会先清理暂存应用的扩展属性，再依次签名 Host、Viewer、客户端主程序和外层应用。重新签名时保留各可执行文件已有的 entitlements，签名验证通过后替换 `bin/XDesk.app`。受限虚拟 HID 权限通过下方专用流程签发。参见 [Apple 签名指南](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)和[扩展属性清理说明](https://developer.apple.com/library/archive/qa/qa1940/_index.html)。
 
 **可选的 Mac 虚拟手柄发行构建**
@@ -119,7 +121,9 @@ python3 scripts/check-i18n.py
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
 
-「账号 → 关于 XDesk」提供当前版本、项目源码和内置更新记录。正式构建仅展示正式版记录，预览构建同时展示预览版记录。准备新版本时，在 [config/release-history.json](../config/release-history.json) 补上对应的中文更新内容与英文摘要。
+「账号 → 关于 XDesk」提供当前版本、构建标识、项目源码和内置更新记录。更新比较仍使用共享版本和渠道规则。Web 与桌面构建显示源码修订、构建时间和可用的 CI 构建号。Android 展示安装的 APK 的 SHA-256 与构建号。Go 服务端通过 `--version`、启动日志和健康接口提供二进制 SHA-256、源码修订与数据库目标结构。无 Git 元数据时修订为 `unknown`。发布镜像由流水线传入提交号，本地干净检出可运行 `XDESK_REVISION=$(git rev-parse HEAD) docker compose build xdesk-server`。独立构建以实际产物摘要为准。
+
+正式构建仅展示正式版记录，预览构建同时展示预览版记录。准备新版本时，在 [config/release-history.json](../config/release-history.json) 补上对应的中文更新内容与英文摘要。
 
 - **服务端**（[.github/workflows/release-server.yml](../.github/workflows/release-server.yml)）构建多架构 Docker 镜像，以及 Linux（amd64、arm64）、macOS（arm64）和 Windows（amd64）服务端程序。
 - **Android**（[.github/workflows/build-android.yml](../.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。`dev` 和版本标签需要正式签名，手动构建可在签名密钥缺失时生成调试 APK。需要覆盖安装时请保持签名一致。
@@ -134,4 +138,16 @@ python3 scripts/check-i18n.py
 
 ### 本机 HTTPS 账号回归
 
-在安装 Go、Web 依赖和 Playwright Chromium 后，从 `web` 运行 `npm run build && node tests/https-account.mjs`。脚本在临时目录构建本机服务端，使用独立 SQLite 数据库、回环地址和自签名证书，关闭 TURN。浏览器检查 CSP、音频模块、首次注册、刷新后会话恢复、TOTP 绑定、恢复码登录和停用。测试退出后清理临时服务与数据。
+在安装 Go、Web 依赖和 Playwright Chromium 后，从 `web` 运行 `npm run build && node tests/https-account.mjs`。脚本在临时目录构建本机服务端，使用独立 SQLite 数据库、回环地址和自签名证书，关闭 TURN。浏览器检查 CSP、音频模块、首次注册、刷新后会话恢复、TOTP 绑定、恢复码登录和停用。升级检查沿用 Go 实际返回的 CSP 和登录会话，测试拦截同源版本请求并返回固定数据。另从 `server` 运行 `go test ./cmd/xdesk-server -run TestBrowserReleaseCatalog` 复验接口鉴权和版本筛选。两项测试均不依赖线上发布清单。测试退出后清理临时服务与数据。
+
+## 安装包下载复测
+
+安装 Go、Web 依赖和 Playwright Chromium 后，从仓库根目录运行下列命令。请替换示例文件路径，保留与本次版本对应的原文件名。先完成桌面端打包，再运行测试。
+
+```bash
+cd web
+npm run build
+XDESK_TEST_DMG=/path/to/XDesk_0.6.4-dev.3_aarch64.dmg node tests/https-installers.mjs
+```
+
+[脚本](../web/tests/https-installers.mjs)把文件复制到临时目录，创建对应版本的 SHA-256 清单并构建本机 HTTPS 服务。先从管理员窗口检查分享入口，再用独立的未登录窗口下载，核对文件名和摘要。移除临时副本后核对页面和旧链接。原始文件不变。未设置 `XDESK_TEST_DMG` 时使用测试字节，适用于 CI。两种方式均不运行安装程序。正式放行前另需在目标系统验证签名、安装、启动、授权和重启恢复。

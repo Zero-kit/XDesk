@@ -1,3 +1,4 @@
+import { fetchUpdateCatalog } from "./api.ts";
 import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { desktopArch } from "./deviceOs.ts";
 import { tr } from "../i18n/index.ts";
@@ -43,8 +44,6 @@ interface GitHubReleaseResponse {
   manifest?: string;
   tag_name?: string;
   draft?: boolean;
-  html_url?: string;
-  release_url?: string;
   published_at?: string;
   notes?: string;
   important?: boolean;
@@ -140,29 +139,14 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
       rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update", { preview: channel === "preview" });
       if (rel.manifest) cacheUpdateManifest(channel, rel.manifest);
     } else {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 8000);
-      try {
-        const [owner, repo] = GITHUB_REPO.split("/");
-        const res = await fetch(`https://${owner.toLowerCase()}.github.io/${repo}/manifest-${channel}.json`, {
-          headers: { Accept: "application/json" },
-          signal: controller.signal,
-          cache: "no-store",
-        });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const manifest = await res.json() as UpdateManifest;
-        const latest = manifest.schema === 1 && Array.isArray(manifest.releases)
-          ? manifest.releases.filter(release => !release.draft && isVersion(release.tag_name) && (channel === "preview" || !release.tag_name.includes("-")))
-            .sort((a, b) => compareSemver(b.tag_name!, a.tag_name!))[0]
-          : undefined;
-        if (!latest) throw new Error(tr("checkFailed"));
-        cacheUpdateManifest(channel, manifest);
-        rel = latest;
-      } finally {
-        window.clearTimeout(timer);
-      }
+      const manifest = await fetchUpdateCatalog(channel) as UpdateManifest;
+      const latest = manifest?.schema === 1 && Array.isArray(manifest.releases)
+        ? manifest.releases.filter(release => !release.draft && isVersion(release.tag_name) && (channel === "preview" || !release.tag_name.includes("-")))
+          .sort((a, b) => compareSemver(b.tag_name!, a.tag_name!))[0]
+        : undefined;
+      if (!latest) throw new Error(tr("checkFailed"));
+      cacheUpdateManifest(channel, manifest);
+      rel = latest;
     }
   } catch (err) {
     const cached = cachedUpdateManifest(channel);
@@ -176,7 +160,7 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
   if (!isVersion(rel.tag_name) || !isVersion(currentVersionOverride || APP_VERSION)) throw new Error(tr("checkFailed"));
   const latestVersion = normalizeVersion(rel.tag_name);
   const releaseUrl =
-    rel.release_url || rel.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`;
+    `https://github.com/${GITHUB_REPO}/releases/tag/v${latestVersion}`;
   const assets = Array.isArray(rel.assets)
     ? rel.assets.filter((asset) => asset.state === undefined || asset.state === "uploaded")
     : [];

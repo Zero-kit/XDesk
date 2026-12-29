@@ -16,7 +16,7 @@
     "original": { "direct": 35000, "relay": 12000 }
   },
   "desktopHost": {
-    "allow_remote_control": true,
+    "allow_remote_control": false,
     "auto_start": false,
     "allow_terminal": false,
     "disable_files": true,

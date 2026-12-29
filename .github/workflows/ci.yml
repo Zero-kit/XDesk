@@ -46,21 +46,37 @@ jobs:
           bash scripts/sync-icons.sh --check
           python3 scripts/test-sync-config.py
           python3 scripts/test-desktop-permissions.py
+          python3 scripts/test-desktop-assets.py
           python3 scripts/test-promote-release-image.py
           python3 scripts/test-release-policy.py
           python3 scripts/test-windows-ffmpeg.py
           python3 scripts/test-stream-report.py
+          python3 scripts/test-xdesk-maintenance.py
           python3 scripts/test-build-update-manifests.py
           python3 scripts/test-package-macos-hid.py
           python3 scripts/test-upload-release-assets.py
 
-      - name: Check Compose TURN defaults and LAN override
+      - name: Check minimal and standard Compose networking
         run: |
+          docker compose config --format json | jq -e '
+            .services["xdesk-server"] |
+            .environment.XDESK_DISABLE_TURN == "true" and
+            (.ports | length) == 1 and .ports[0].protocol == "tcp"'
+          XDESK_PORT=18080 docker compose -f docker-compose.yml -f docker-compose.standard.yml config --format json | jq -e '
+            .services["xdesk-server"] |
+            .environment.XDESK_DISABLE_TURN == "false" and .environment.XDESK_TURN_PUBLIC_PORT == "18080" and
+            any(.ports[]; .protocol == "udp" and .target == 8080 and .published == "18080") and
+            any(.ports[]; .protocol == "udp" and .target == 49152)'
+
           for value in "" true false; do
             actual=$(XDESK_TURN_DENY_PRIVATE="$value" docker compose config --format json |
               jq -er '.services["xdesk-server"].environment.XDESK_TURN_DENY_PRIVATE')
             test "$actual" = "${value:-true}"
           done
+
+      - name: Exercise isolated Compose installation, upgrade and recovery
+        timeout-minutes: 20
+        run: sudo python3 scripts/test-compose-lifecycle.py --run-isolated
 
       - name: Check Windows update service lifecycle
         shell: pwsh
@@ -78,6 +94,19 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+
+      - name: Fetch historical server sources for upgrade tests
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            refs/tags/v0.6.3:refs/tags/v0.6.3 refs/tags/v0.6.4-dev.2:refs/tags/v0.6.4-dev.2 \
+            86f19ac814e962e6d5e6844f7173684d271be06fea3a997dc1ef9ffbe0bf4c79
+
+      - name: Check upgrade, restart, downgrade rejection and recovery
+        if: github.event_name == 'push'
+        run: python3 scripts/test-server-upgrade.py
 
       - name: Install Linux viewer and encoder dependencies
         id: media-deps
@@ -139,6 +168,7 @@ jobs:
         run: |
           go vet ./...
           go test -race -timeout=180s ./...
+          CGO_ENABLED=0 go test -timeout=60s ./cmd/xdesk-server -run '^TestMobileAccountPairing$'
 
       - name: Cross-compile released servers, non-CGO sidecars and Windows GPU diagnostics
         working-directory: server
@@ -202,6 +232,7 @@ jobs:
           npx playwright install --with-deps chromium --only-shell
           npm run test:ui
           node tests/https-account.mjs
+          node tests/https-installers.mjs
 
   client-rust:
     name: Tauri Rust (${{ matrix.os }})

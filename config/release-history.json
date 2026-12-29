@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.4-dev.3",
+    "changes": [
+      "同账号连接改为在本机确认一次用途。请同步升级服务端和两端客户端，旧主机完成本机确认前保持离线。升级前请备份数据和配置，本版使用 SQLite 结构 8。",
+      "区分串流画面和控制通道就绪状态，分列接收、解码与呈现帧率。在串流设置里提供办公、游戏和弱网预设。",
+      "首次连接可扫码或复制安装链接。单台电脑已注册时显示所缺权限，推迟指引不会标记为已完成。",
+      "Web 更新检查使用服务端同源接口。升级前列出可能失联的主机，升级命令和下载入口按版本匹配。Compose 默认只开放 TCP，启用标准模式可增加 UDP 中继。Android 构建号为 48。"
+    ],
+    "summaryEn": "Same-account control requires local approval on each host. Upgrade both clients and the server together. Back up data and configuration before migration to schema 8. This build separates video and input readiness, distinguishes decoded and presented frame rates, improves permission guidance and fixes Web update checks under the default content security policy. Check hosts before upgrading, use version-pinned maintenance commands and enable the standard Compose overlay if you need UDP relay."
+  },
+  {
     "version": "0.6.4-dev.2",
     "changes": [
       "改善 Web 与桌面端的深浅色、窄屏布局和键盘交互。更新器失败后可以重试，文件传输取消后会清理临时数据。",

@@ -3,6 +3,7 @@ set -euo pipefail
 
 image=${1:?Expected image digest reference}
 version=${2:?Expected server version}
+revision=${3:-${GITHUB_SHA:-}}
 [[ "$image" =~ @sha256:[a-f0-9]{64}$ ]]
 
 for platform in linux/amd64 linux/arm64; do
@@ -14,7 +15,7 @@ for platform in linux/amd64 linux/arm64; do
     ready=false
     while (( SECONDS < deadline )); do
         if health=$(docker exec "$container" wget -qO- -T 1 http://127.0.0.1:8080/api/health) &&
-            jq -e --arg version "$version" '.status == "ok" and .version == $version and (has("initialized") | not) and .registration_open == false' <<< "$health" >/dev/null &&
+            jq -e --arg version "$version" --arg revision "$revision" '($revision == "" or .revision == $revision) and (.build_sha256 | test("^[a-f0-9]{64}$")) and (.schema_version > 0) and .status == "ok" and .version == $version and (has("initialized") | not) and .registration_open == false' <<< "$health" >/dev/null &&
             docker exec "$container" test -s /app/data/xdesk.db &&
             docker exec "$container" /app/xdesk-server -healthcheck; then
             ready=true

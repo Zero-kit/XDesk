@@ -8,6 +8,7 @@ bash "$ROOT_DIR/scripts/sync-icons.sh" --check
 
 export MACOSX_DEPLOYMENT_TARGET="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["bundle"]["macOS"]["minimumSystemVersion"])' "$ROOT_DIR/client/src-tauri/tauri.conf.json")"
 node "$ROOT_DIR/scripts/build-desktop.mjs"
+WEB_SNAPSHOT="$(python3 "$ROOT_DIR/scripts/check-desktop-assets.py")"
 SIDECARS="$ROOT_DIR/client/src-tauri/target/xdesk-sidecars"
 
 ICON_ICNS="$ROOT_DIR/client/src-tauri/icons/icon.icns"
@@ -32,6 +33,8 @@ if len(binaries) != 1 or not next(iter(binaries)).is_file():
 print(binaries.pop())
 '
 )"
+
+python3 "$ROOT_DIR/scripts/check-desktop-assets.py" --expected "$WEB_SNAPSHOT" --client "$CLIENT_BIN"
 
 OUTPUT="$ROOT_DIR/bin/XDesk.app"
 mkdir -p "$ROOT_DIR/bin"

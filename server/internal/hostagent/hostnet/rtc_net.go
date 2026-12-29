@@ -1,4 +1,4 @@
-package hostagent
+package hostnet
 
 import (
 	"context"
@@ -42,4 +42,9 @@ func (n sessionNet) DialUDP(network string, local, remote *net.UDPAddr) (transpo
 		n.interruptOnCancel(c)
 	}
 	return c, err
+}
+
+// SessionNet gives each peer its own cancellation boundary for ICE writes.
+func SessionNet(ctx context.Context, network transport.Net) transport.Net {
+	return sessionNet{Net: network, ctx: ctx}
 }

@@ -1,4 +1,4 @@
-package hostagent
+package hostnet
 
 import (
 	"context"
@@ -8,10 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"sync"
+
 	"github.com/pion/transport/v3"
 	"github.com/pion/transport/v3/stdnet"
 	"github.com/pion/webrtc/v4"
-	"sync"
 )
 
 func TestCancelInterruptsBlockedICEWrite(t *testing.T) {

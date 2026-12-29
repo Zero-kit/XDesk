@@ -1,4 +1,5 @@
-package hostagent
+// Package hostnet owns host network discovery, ICE configuration and UDP lifetimes.
+package hostnet
 
 import (
 	"context"
@@ -20,7 +21,7 @@ const (
 	iceProbeTimeout      = 250 * time.Millisecond
 )
 
-type iceCache struct {
+type ICECache struct {
 	mu         sync.RWMutex
 	servers    []webrtc.ICEServer
 	fetched    time.Time
@@ -42,7 +43,7 @@ func turnCredentialExpired(server webrtc.ICEServer, now time.Time) bool {
 	return err == nil && now.Unix() >= expires
 }
 
-func (c *iceCache) snapshot() []webrtc.ICEServer {
+func (c *ICECache) Snapshot() []webrtc.ICEServer {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	now := time.Now()
@@ -63,8 +64,8 @@ func (c *iceCache) snapshot() []webrtc.ICEServer {
 	return out
 }
 
-func (c *iceCache) startBackgroundRefresh(ctx context.Context, serverURL, token string) {
-	c.refreshIfDue(ctx, serverURL, token, false)
+func (c *ICECache) StartBackgroundRefresh(ctx context.Context, serverURL, token string) {
+	c.RefreshIfDue(ctx, serverURL, token, false)
 	go func() {
 		ticker := time.NewTicker(iceCacheRefreshAfter)
 		defer ticker.Stop()
@@ -73,7 +74,7 @@ func (c *iceCache) startBackgroundRefresh(ctx context.Context, serverURL, token 
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				c.refreshIfDue(ctx, serverURL, token, true)
+				c.RefreshIfDue(ctx, serverURL, token, true)
 			}
 		}
 	}()
@@ -81,7 +82,7 @@ func (c *iceCache) startBackgroundRefresh(ctx context.Context, serverURL, token 
 
 // Share one request between signaling, QUIC and WebRTC. Cold WebRTC offers
 // and expired WebRTC offers may wait briefly for STUN/TURN.
-func (c *iceCache) refreshIfDue(parent context.Context, serverURL, token string, force bool) <-chan struct{} {
+func (c *ICECache) RefreshIfDue(parent context.Context, serverURL, token string, force bool) <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
@@ -109,17 +110,17 @@ func (c *iceCache) refreshIfDue(parent context.Context, serverURL, token string,
 	return nil
 }
 
-func (c *iceCache) prefetch(serverURL, token string) <-chan struct{} {
+func (c *ICECache) Prefetch(serverURL, token string) <-chan struct{} {
 	// A shared lookup can outlive a transport attempt. Fetch sets its own deadline.
-	return c.refreshIfDue(context.Background(), serverURL, token, false)
+	return c.RefreshIfDue(context.Background(), serverURL, token, false)
 }
 
-func (c *iceCache) ensureFresh(ctx context.Context, serverURL, token string, probe bool) {
+func (c *ICECache) EnsureFresh(ctx context.Context, serverURL, token string, probe bool) {
 	if ctx.Err() != nil {
 		return
 	}
-	if ready := c.prefetch(serverURL, token); ready != nil {
-		if probe && len(iceconfig.DirectOnly(c.snapshot())) > 0 {
+	if ready := c.Prefetch(serverURL, token); ready != nil {
+		if probe && len(iceconfig.DirectOnly(c.Snapshot())) > 0 {
 			// This direct-only probe can use cached STUN while TURN renews.
 			return
 		}
@@ -139,7 +140,7 @@ func (c *iceCache) ensureFresh(ctx context.Context, serverURL, token string, pro
 	}
 }
 
-func (c *iceCache) refresh(ctx context.Context, serverURL, token string) {
+func (c *ICECache) refresh(ctx context.Context, serverURL, token string) {
 	fresh, err := iceconfig.Fetch(ctx, serverURL, token)
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"xdesk/server/internal/hostagent/hostnet"
+	"xdesk/server/internal/hostagent/sysmetrics"
+
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/stream"
 
@@ -39,7 +42,7 @@ type signalingEnvelope struct {
 }
 
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
-	a.ice.refreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
+	a.ice.RefreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
 	wsURL := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
 	if supportsAssistance() {
 		wsURL += "&assistance=1"
@@ -61,7 +64,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	}()
 
 	log.Printf("[host] signaling ready, waiting for controller connections")
-	go func() { _, _ = CollectSystemMetrics() }()
+	go func() { _, _ = sysmetrics.Collect() }()
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()
 	var forward *portforward.HostSignaling
@@ -69,7 +72,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		forward = portforward.NewHostSignaling(a.cfg.PortForward, a.cfg.ServerURL, a.token, func(msg portforward.Signal) {
 			a.sendWS(signalingEnvelope{Type: msg.Type, Purpose: msg.Purpose, To: msg.To, SessionID: msg.SessionID,
 				Payload: msg.Payload, Error: msg.Error})
-		}, a.ice.snapshot)
+		}, a.ice.Snapshot)
 	}
 	go func() {
 		t := time.NewTicker(20 * time.Second)
@@ -79,17 +82,17 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			case <-hbCtx.Done():
 				return
 			case <-t.C:
-				cpuPct, memPct := CollectSystemMetrics()
+				cpuPct, memPct := sysmetrics.Collect()
 				codecs := a.confirmedCodecs()
 				a.sendWS(signalingEnvelope{
 					Type:        "device.heartbeat",
 					Codecs:      &codecs,
 					Resolution:  screenResolution(),
 					RefreshRate: PrimaryRefreshRate(),
-					LANIP:       localLANIP(),
+					LANIP:       hostnet.LocalLANIP(),
 					Version:     Version,
-					CPUPercent:  sampledPercent(cpuPct),
-					MemPercent:  sampledPercent(memPct),
+					CPUPercent:  sysmetrics.Percent(cpuPct),
+					MemPercent:  sysmetrics.Percent(memPct),
 				})
 			}
 		}
@@ -162,7 +165,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		case "device.wake":
 			if env.SessionID != "" && env.DeviceID != "" {
 				go func(request signalingEnvelope) {
-					err := sendWakeOnLAN(request.MACAddress)
+					err := hostnet.SendWakeOnLAN(request.MACAddress)
 					if err != nil {
 						log.Printf("[wol] failed to wake %s: %v", request.DeviceID, err)
 					}

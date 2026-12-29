@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package sysmetrics
 
 import (
 	"sync"
@@ -39,7 +39,7 @@ type memoryStatusEx struct {
 	AvailExtendedVirtual uint64
 }
 
-func CollectSystemMetrics() (cpuPercent, memPercent int) {
+func Collect() (cpuPercent, memPercent int) {
 	memPercent = -1
 	var ms memoryStatusEx
 	ms.Length = uint32(unsafe.Sizeof(ms))

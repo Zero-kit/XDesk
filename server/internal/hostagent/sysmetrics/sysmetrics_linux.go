@@ -1,13 +1,16 @@
 //go:build linux
 
-package hostagent
+package sysmetrics
 
 import (
+	"context"
 	"math/bits"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -94,7 +97,7 @@ func linuxCPUUsage(previous, current linuxCPUTime) int {
 	return int(percent)
 }
 
-func CollectSystemMetrics() (cpuPercent, memPercent int) {
+func Collect() (cpuPercent, memPercent int) {
 	memPercent, _ = linuxMemoryUsage()
 	linuxCPUMu.Lock()
 	defer linuxCPUMu.Unlock()
@@ -109,4 +112,38 @@ func CollectSystemMetrics() (cpuPercent, memPercent int) {
 	linuxPrevCPU = current
 	linuxHasPrev = true
 	return cpuPercent, memPercent
+}
+
+// Sample only on an actual bitrate change. A busy machine should spend its
+// remaining CPU on the live capture and input rather than a second x264.
+func SoftwareHeadroom(ctx context.Context) bool {
+	if runtime.GOMAXPROCS(0) < 2 || runtime.NumCPU() < 2 {
+		return false
+	}
+	_, available := linuxMemoryUsage()
+	if available < 512*1024 {
+		return false
+	}
+	first, ok := readLinuxCPUTime()
+	if !ok {
+		return false
+	}
+	timer := time.NewTimer(75 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+	}
+	last, ok := readLinuxCPUTime()
+	return ok && cpuCanOverlap(first, last)
+}
+
+func cpuCanOverlap(first, last linuxCPUTime) bool {
+	if last.total <= first.total || last.idle < first.idle {
+		return false
+	}
+	total, idle := last.total-first.total, last.idle-first.idle
+	// Exclude iowait. Reserve at least half the CPU for the extra encoder.
+	return idle <= total && idle*2 >= total
 }

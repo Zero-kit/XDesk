@@ -32,21 +32,6 @@ func TestLinuxCLIWarmPolicy(t *testing.T) {
 	if linuxWarmPolicy("kmsgrab+h264_vaapi", 60) != nil || linuxWarmPolicy("x11grab+libx264", 60).admit == nil {
 		t.Fatal("missing concurrency guard")
 	}
-	first := linuxCPUTime{total: 100, idle: 20}
-	for _, tc := range []struct {
-		last linuxCPUTime
-		ok   bool
-	}{
-		{linuxCPUTime{total: 200, idle: 70}, true},
-		{linuxCPUTime{total: 200, idle: 40, iowait: 70}, false},
-		{first, false},
-		{linuxCPUTime{total: 99, idle: 25}, false},
-		{linuxCPUTime{total: 200, idle: 150}, false},
-	} {
-		if cpuCanOverlap(first, tc.last) != tc.ok {
-			t.Fatal(tc)
-		}
-	}
 }
 
 func TestLinuxCLIChromaAndRate(t *testing.T) {

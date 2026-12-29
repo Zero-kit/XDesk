@@ -9,11 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"xdesk/server/internal/hostagent/sysmetrics"
 
 	"golang.org/x/sys/unix"
 
@@ -181,45 +182,11 @@ func linuxWarmPolicy(name string, fps int) *cliWarmPolicy {
 	encoder := strings.TrimSuffix(name, "_444")
 	switch {
 	case strings.HasSuffix(encoder, "+libx264"):
-		return &cliWarmPolicy{admit: softwareHeadroom}
+		return &cliWarmPolicy{admit: sysmetrics.SoftwareHeadroom}
 	case strings.HasSuffix(encoder, "_nvenc"), strings.HasSuffix(encoder, "_vaapi"):
 		return &cliWarmPolicy{}
 	}
 	return nil
-}
-
-// Sample only on an actual bitrate change. A busy machine should spend its
-// remaining CPU on the live capture and input rather than a second x264.
-func softwareHeadroom(ctx context.Context) bool {
-	if runtime.GOMAXPROCS(0) < 2 || runtime.NumCPU() < 2 {
-		return false
-	}
-	_, available := linuxMemoryUsage()
-	if available < 512*1024 {
-		return false
-	}
-	first, ok := readLinuxCPUTime()
-	if !ok {
-		return false
-	}
-	timer := time.NewTimer(75 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-	}
-	last, ok := readLinuxCPUTime()
-	return ok && cpuCanOverlap(first, last)
-}
-
-func cpuCanOverlap(first, last linuxCPUTime) bool {
-	if last.total <= first.total || last.idle < first.idle {
-		return false
-	}
-	total, idle := last.total-first.total, last.idle-first.idle
-	// Exclude iowait. Reserve at least half the CPU for the extra encoder.
-	return idle <= total && idle*2 >= total
 }
 
 func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {

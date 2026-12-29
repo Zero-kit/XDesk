@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package hostagent
+package sysmetrics
 
 import "testing"
 

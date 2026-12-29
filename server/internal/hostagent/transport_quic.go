@@ -35,7 +35,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 
 	// Signaling preloads ICE. Retry a failed lookup in parallel with setup:
 	// waiting for /api/ice here can exhaust the viewer's QUIC answer budget.
-	a.ice.prefetch(a.cfg.ServerURL, a.token)
+	a.ice.Prefetch(a.cfg.ServerURL, a.token)
 	cert, certHash, err := qstream.GeneratePinnedCert()
 	if err != nil {
 		log.Printf("[quic] cert gen failed: %v", err)
@@ -48,7 +48,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	stunServers := iceconfig.STUNAddresses(a.ice.snapshot())
+	stunServers := iceconfig.STUNAddresses(a.ice.Snapshot())
 	endpoints := qstream.DiscoverEndpoints(udpConn, stunServers)
 
 	tr := &quic.Transport{Conn: udpConn}

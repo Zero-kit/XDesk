@@ -1,4 +1,4 @@
-package hostagent
+package sysmetrics
 
 import (
 	"math"
@@ -22,5 +22,23 @@ func TestLinuxCPUUsageCounterReset(t *testing.T) {
 	}
 	if got := linuxCPUUsage(linuxCPUTime{}, linuxCPUTime{total: math.MaxUint64}); got != 100 {
 		t.Errorf("CPU with large delta = %d%%, want 100%%", got)
+	}
+}
+
+func TestLinuxCPUCanOverlap(t *testing.T) {
+	first := linuxCPUTime{total: 100, idle: 20}
+	for _, tc := range []struct {
+		last linuxCPUTime
+		ok   bool
+	}{
+		{linuxCPUTime{total: 200, idle: 70}, true},
+		{linuxCPUTime{total: 200, idle: 40, iowait: 70}, false},
+		{first, false},
+		{linuxCPUTime{total: 99, idle: 25}, false},
+		{linuxCPUTime{total: 200, idle: 150}, false},
+	} {
+		if cpuCanOverlap(first, tc.last) != tc.ok {
+			t.Fatal(tc)
+		}
 	}
 }

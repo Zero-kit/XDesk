@@ -1,12 +1,14 @@
-package hostagent
+package hostnet
 
 import (
 	"fmt"
 	"net"
 	"strings"
+
+	"xdesk/server/internal/stream"
 )
 
-func localMACAddress(lanIP string) string {
+func LocalMACAddress(lanIP string) string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
@@ -35,8 +37,8 @@ func localMACAddress(lanIP string) string {
 	return fallback
 }
 
-// sendWakeOnLAN broadcasts a standard 102-byte Magic Packet to UDP ports 9 and 7.
-func sendWakeOnLAN(macStr string) error {
+// SendWakeOnLAN broadcasts a standard 102-byte Magic Packet to UDP ports 9 and 7.
+func SendWakeOnLAN(macStr string) error {
 	hw, err := net.ParseMAC(strings.TrimSpace(macStr))
 	if err != nil || len(hw) != 6 {
 		return fmt.Errorf("invalid MAC address: %q", macStr)
@@ -108,4 +110,11 @@ func broadcastRoute(network *net.IPNet) (wolRoute, bool) {
 		broadcast[i] = ip[i] | ^network.Mask[i]
 	}
 	return wolRoute{source: ip, broadcast: broadcast}, true
+}
+
+func LocalLANIP() string {
+	if ip := stream.OutboundIPv4(); ip != nil {
+		return ip.String()
+	}
+	return ""
 }

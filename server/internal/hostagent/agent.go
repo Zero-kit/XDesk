@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/consent"
+	"xdesk/server/internal/hostagent/hostnet"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
@@ -65,7 +66,7 @@ type Agent struct {
 	gamepads      padRouter
 	cfg           Config
 	token         string
-	ice           iceCache
+	ice           hostnet.ICECache
 	wsMu          sync.Mutex
 	ws            *websocket.Conn
 	wsPrivacy     bool // last value sent on ws, protected by wsMu
@@ -161,7 +162,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			return fmt.Errorf("enroll host: %w", err)
 		}
 	}
-	a.ice.startBackgroundRefresh(ctx, a.cfg.ServerURL, a.token)
+	a.ice.StartBackgroundRefresh(ctx, a.cfg.ServerURL, a.token)
 	log.Printf("[host] registered device id=%s name=%s (%s)", a.cfg.DeviceID, a.cfg.DeviceName, runtime.GOOS)
 
 	for {
@@ -210,27 +211,12 @@ func (a *Agent) login(ctx context.Context) error {
 	return nil
 }
 
-// CollectSystemMetrics returns -1 when a sample is unavailable. Zero is a valid reading.
-func sampledPercent(n int) *int {
-	if n < 0 || n > 100 {
-		return nil
-	}
-	return &n
-}
-
 func screenResolution() string {
 	w, h := PrimaryScreenInfo()
 	if w <= 0 || h <= 0 {
 		return ""
 	}
 	return fmt.Sprintf("%dx%d", w, h)
-}
-
-func localLANIP() string {
-	if ip := stream.OutboundIPv4(); ip != nil {
-		return ip.String()
-	}
-	return ""
 }
 
 // Record actual encoder startup once per capture generation. Listing
@@ -260,7 +246,7 @@ func (a *Agent) confirmedCodecs() string {
 
 func (a *Agent) registerDevice(ctx context.Context) error {
 	hz := PrimaryRefreshRate()
-	lanIP := localLANIP()
+	lanIP := hostnet.LocalLANIP()
 	body, _ := json.Marshal(map[string]any{
 		"id":           a.cfg.DeviceID,
 		"name":         a.cfg.DeviceName,
@@ -270,7 +256,7 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 		"resolution":   screenResolution(),
 		"refresh_rate": hz,
 		"lan_ip":       lanIP,
-		"mac_address":  localMACAddress(lanIP),
+		"mac_address":  hostnet.LocalMACAddress(lanIP),
 		"version":      Version,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.ServerURL+"/api/devices/register", bytes.NewReader(body))

@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package hostagent
+package sysmetrics
 
 /*
 #include <mach/mach.h>
@@ -65,7 +65,7 @@ func macCPUUsage(previous, current macCPUTicks) int {
 	return int((total - idle) * 100 / total)
 }
 
-func CollectSystemMetrics() (cpuPercent, memPercent int) {
+func Collect() (cpuPercent, memPercent int) {
 	memPercent = int(C.xdesk_mac_mem_percent())
 	macCPUMu.Lock()
 	defer macCPUMu.Unlock()

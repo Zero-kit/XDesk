@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/display"
 )
 
@@ -1047,9 +1048,9 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 			{Label: Localized("远端重启", "Remote restart"), Cmd: cmdPowerRestart, Danger: true},
 			{Label: Localized("远端关机", "Remote shutdown"), Cmd: cmdPowerShutdown, Danger: true},
 		}...)
-		choice := pickWinMenu(hwnd, hit.rect, availableWinActions(menuItems, winActionAccess{viewOnly: viewOnly, clipboard: s != nil && s.routed().effectiveClipboard() != clipOff, fixedShare: s != nil && s.fixedScreenShare(), keyboardHook: hook, rawMouse: raw}))
+		choice := pickWinMenu(hwnd, hit.rect, availableWinActions(menuItems, winActionAccess{viewOnly: viewOnly, clipboard: s != nil && s.routed().effectiveClipboard() != clipboard.Off, fixedShare: s != nil && s.fixedScreenShare(), keyboardHook: hook, rawMouse: raw}))
 		if choice == cmdClipboardMode && s != nil && !s.ViewOnly() {
-			mode := s.routed().clipboardMode.Load()
+			mode := s.routed().clipboard.Mode()
 			options := []winMenuItem{{Header: true, Label: Localized("剪贴板同步 · 本次会话", "Clipboard sync · This session")}}
 			for i, label := range s.nativeClipboardLabels() {
 				options = append(options, winMenuItem{Label: label, Checked: int(mode) == i, Cmd: uintptr(i + 1)})

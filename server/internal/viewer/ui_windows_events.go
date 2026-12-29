@@ -6,6 +6,7 @@ import (
 	"time"
 	"unsafe"
 
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/inputqueue"
 	"xdesk/server/internal/viewer/viewport"
 )
@@ -27,7 +28,7 @@ func syncWinClipboardText(s *Session, text string) {
 
 func syncWinClipboard(s *Session) {
 	sent := false
-	if s.routed().effectiveClipboard() == clipOff {
+	if s.routed().effectiveClipboard() == clipboard.Off {
 		return
 	}
 	if txt := readWinClipboardText(); txt != "" {
@@ -74,7 +75,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		s.SetAudio(next)
 		refreshWinTitleAndBar()
 	case cmdSyncClip:
-		if s.routed().effectiveClipboard() == clipOff {
+		if s.routed().effectiveClipboard() == clipboard.Off {
 			return
 		}
 		go syncWinClipboard(s)
@@ -422,7 +423,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	s := winUI.sess
 	keys := winUI.keyQueue
 	locked := winUI.cursorLocked
-	clipOn := s != nil && s.routed().effectiveClipboard() != clipOff
+	clipOn := s != nil && s.routed().effectiveClipboard() != clipboard.Off
 	fullScreen := winUI.fullscreen
 	bar := winUI.fsBarHwnd
 	renderer := winUI.renderer

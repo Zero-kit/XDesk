@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"xdesk/server/internal/viewer/audio"
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/desktop"
 	"xdesk/server/internal/viewer/display"
 	"xdesk/server/internal/viewer/inputqueue"
@@ -375,7 +376,7 @@ func SetNativeMaxFPS(hz int) {
 
 func SetNativeClipboard(text string) {
 	winUI.mu.Lock()
-	enabled := winUI.sess != nil && winUI.sess.routed().effectiveClipboard() != clipOff
+	enabled := winUI.sess != nil && winUI.sess.routed().effectiveClipboard() != clipboard.Off
 	if enabled {
 		winUI.lastClipText = text
 		winUI.lastClipAttempt = winUI.sess.routed().attempt.Load()

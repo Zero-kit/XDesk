@@ -197,10 +197,7 @@ func (s *Session) nativeHandoverBlock() string {
 	if s.upload.Load() != nil {
 		return "file-transfer"
 	}
-	s.fileClipboardMu.Lock()
-	filesBusy := s.fileClipboard != nil && s.fileClipboard.Busy()
-	s.fileClipboardMu.Unlock()
-	if filesBusy {
+	if s.clipboard.FilesBusy() {
 		return "clipboard-transfer"
 	}
 	s.inputPolicyMu.Lock()
@@ -447,7 +444,6 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 		}
 		return
 	}
-	s.stopFileClipboard()
 	// Publish the new route only after applying user changes made while
 	// dialing. In particular no input may escape during a view-only switch.
 	child.copyNativePreferences(s)
@@ -455,6 +451,7 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 	s.stopRumble()
 	original.videoEpoch.Add(1)
 	m.active.Store(child)
+	s.clipboard.Reset()
 	m.retired = false
 	if m.media != nil {
 		m.media.Stop()
@@ -771,7 +768,7 @@ func (s *Session) copyNativePreferences(source *Session) {
 		// H.264 constraint of a secondary probe does not.
 		s.preferH264.Store(true)
 	}
-	s.clipboardMode.Store(source.clipboardMode.Load())
+	s.clipboard.Set(source.clipboard.Mode())
 	s.cmdCtrlSwap.Store(source.cmdCtrlSwap.Load())
 	s.chroma444.Store(source.chroma444.Load())
 	s.remoteCursor.Store(source.remoteCursor.Load())

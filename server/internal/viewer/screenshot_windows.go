@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/screenshot"
 	"xdesk/server/internal/winclipboard"
 )
@@ -115,7 +116,7 @@ func readWinClipboardPNG() []byte {
 		defer procGlobalUnlock.Call(hMem)
 		raw = append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(ptr)), sz)...)
 	}()
-	return winclipboard.PNGFromDIB(raw, viewerClipImgMaxBytes)
+	return winclipboard.PNGFromDIB(raw, stream.MaxClipboardImage)
 }
 
 type winScreenshot struct {

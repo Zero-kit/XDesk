@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/desktop"
 )
 
@@ -117,7 +118,7 @@ func linuxSessionMenu(s *Session, pick linuxPicker) (screenshot bool) {
 		options := []string{cursorLabel}
 		var modeLabel string
 		if len(names) > 0 {
-			mode := min(s.routed().clipboardMode.Load(), uint32(len(names)-1))
+			mode := min(s.routed().clipboard.Mode(), uint32(len(names)-1))
 			modeLabel = names[mode]
 			info += " · " + modeLabel
 			options = append(options, clip)
@@ -191,7 +192,7 @@ func xdeskLinuxSessionMenu() C.int {
 	screenshot := linuxSessionMenu(s, pickLinuxDisplayMenu)
 	active := s.routed()
 	flags := C.int(0)
-	if active.clipboardMode.Load() != clipOff {
+	if active.clipboard.Mode() != clipboard.Off {
 		flags |= C.XD_MENU_CLIPBOARD
 	}
 	if active.remoteCursor.Load() {

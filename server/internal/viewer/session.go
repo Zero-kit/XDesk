@@ -19,6 +19,7 @@ import (
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/audio"
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/desktop"
 	"xdesk/server/internal/viewer/display"
 	"xdesk/server/internal/viewer/inputqueue"
@@ -115,7 +116,7 @@ type Session struct {
 	activeDisplayKnown atomic.Bool
 	canSendCAD         atomic.Bool
 	fixedShare         atomic.Bool
-	clipboardMode      atomic.Uint32
+	clipboard          clipboard.State
 	privacyMode        atomic.Bool
 	privacyPending     atomic.Pointer[privacyRequest]
 	status             statusPublisher
@@ -194,9 +195,6 @@ type Session struct {
 	heldButtons     map[int]bool
 	chroma444       atomic.Bool
 	cmdCtrlSwap     atomic.Bool
-	clipImgAsm      stream.ClipboardImageAssembler
-	fileClipboard   *stream.ClipboardLink
-	fileClipboardMu sync.Mutex
 
 	nextDisplay     atomic.Uint32
 	videoSSRC       atomic.Uint32
@@ -274,7 +272,7 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 	s.remoteOS = strings.ToLower(strings.TrimSpace(cfg.DeviceOS))
 	s.fixedShare.Store(IsMobileShare(s.remoteOS))
 	s.viewOnly.Store(cfg.ViewOnly || s.fixedShare.Load())
-	s.clipboardMode.Store(parseClipboardMode(cfg.ClipboardMode))
+	s.clipboard.Set(clipboard.Parse(cfg.ClipboardMode))
 	s.cmdCtrlSwap.Store(cfg.CmdCtrlSwap)
 	s.chroma444.Store(cfg.Chroma444 && !s.fixedShare.Load())
 	s.preferH264.Store(!s.fixedShare.Load() && strings.EqualFold(strings.TrimSpace(cfg.Codec), "h264"))
@@ -396,7 +394,7 @@ func (s *Session) resetAttempt() {
 	s.connected.Store(false)
 	s.stopRumble()
 	s.stopUpload()
-	s.stopFileClipboard()
+	s.clipboard.Reset()
 	s.clearPrivacyRequest()
 	s.privacyMode.Store(false)
 	s.canSendCAD.Store(false)
@@ -596,14 +594,14 @@ func (s *Session) Close() {
 	s.audio.Set(false)
 	s.clearQUICTimer()
 	s.clearP2PTimer()
-	s.stopFileClipboard()
+	s.clipboard.Reset()
 	upload := s.stopUpload()
 	s.displayOps.Cancel()
 	var activeUpload *fileUpload
 	if active != s {
 		active.clearPrivacyRequest()
 		active.status.stop()
-		active.stopFileClipboard()
+		active.clipboard.Reset()
 		activeUpload = active.stopUpload()
 		active.displayOps.Cancel()
 	}

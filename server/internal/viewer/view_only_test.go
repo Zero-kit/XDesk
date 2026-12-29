@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/relayqueue"
 )
 
@@ -75,12 +76,12 @@ func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
 	}
 	s.handleControlText([]byte(`{"type":"stream.state","os":"windows"}`))
 	s.SendNativeShortcut(cad.Combo) // Stale menu item after capability loss.
-	s.changeNativeClipboardMode(int(clipOff))
+	s.changeNativeClipboardMode(int(clipboard.Off))
 	expectClipboard("off")
 	if s.SendClipboard("secret") {
 		t.Fatal("disabled clipboard sent data")
 	}
-	s.changeNativeClipboardMode(int(clipText))
+	s.changeNativeClipboardMode(int(clipboard.Text))
 	expectClipboard("text_only")
 	if s.SendClipboardImage([]byte("secret")) {
 		t.Fatal("text-only clipboard sent image")

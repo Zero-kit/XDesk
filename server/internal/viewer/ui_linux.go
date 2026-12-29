@@ -28,6 +28,7 @@ import (
 	"unsafe"
 	"xdesk/server/internal/linuxclipboard"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/viewer/desktop"
 	"xdesk/server/internal/viewer/display"
@@ -566,7 +567,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	}
 
 	clip := C.int(0)
-	if s.clipboardMode.Load() != clipOff {
+	if s.clipboard.Mode() != clipboard.Off {
 		clip = 1
 	}
 	audio := C.int(0)

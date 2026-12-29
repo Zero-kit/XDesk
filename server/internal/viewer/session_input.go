@@ -9,13 +9,6 @@ import (
 	"xdesk/server/internal/stream"
 )
 
-func (s *Session) SendClipboard(text string) bool {
-	if active := s.routed(); active != s {
-		return active.SendClipboard(text)
-	}
-	return s.effectiveClipboard() != clipOff && text != "" && s.sendControlPacket(map[string]string{"type": "clipboard.text", "text": text})
-}
-
 func (s *Session) SetHidden(hidden bool) {
 	// Window resize events can report the same visibility hundreds of times.
 	// Only an actual transition should reset the video watchdog.
@@ -395,7 +388,7 @@ func (s *Session) SetViewOnly(on bool) {
 		return
 	}
 	if on {
-		s.stopFileClipboard()
+		s.clipboard.Reset()
 		s.releaseInputLocked()
 	}
 	s.sendCursorPreference()

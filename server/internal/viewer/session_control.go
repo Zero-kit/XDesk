@@ -11,6 +11,7 @@ import (
 
 	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/messages"
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/display"
 )
 
@@ -68,20 +69,17 @@ func (s *Session) handleControlText(raw []byte) {
 		Restored bool            `json:"restored"`
 		ID       string          `json:"id"`
 		Hash     string          `json:"hash"`
-		Size     int             `json:"size"`
-		Chunks   int             `json:"chunks"`
-		Index    int             `json:"index"`
-		Data     string          `json:"data"`
-		Offset   int64           `json:"offset"`
-		I        *int            `json:"i"`
-		Large    uint8           `json:"large"`
-		Small    uint8           `json:"small"`
-		Message  string          `json:"message"`
+		clipboard.ImageFields
+		Offset  int64  `json:"offset"`
+		I       *int   `json:"i"`
+		Large   uint8  `json:"large"`
+		Small   uint8  `json:"small"`
+		Message string `json:"message"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
 	}
-	if s.handleFileClipboard(pkt.Type, raw) {
+	if s.clipboard.HandleFile(pkt.Type, raw, s.fileClipboardAllowed, s.startFileClipboard) {
 		return
 	}
 	if pkt.ErrorCode != "" {
@@ -290,23 +288,12 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "clipboard.text" {
-		if s.effectiveClipboard() != clipOff && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
+		if s.effectiveClipboard() != clipboard.Off && s.cb.OnClipboard != nil && clipboard.ValidText(pkt.Text) {
 			s.cb.OnClipboard(pkt.Text)
 		}
 		return
 	}
-	if pkt.Type == "clipboard.image.start" {
-		if s.clipboardImages() {
-			s.clipImgAsm.Start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
-		}
-		return
-	}
-	if pkt.Type == "clipboard.image.chunk" {
-		if s.clipboardImages() {
-			if pngBytes, _, done := s.clipImgAsm.Add(pkt.ID, pkt.Index, pkt.Data); done && s.cb.OnClipboardImage != nil {
-				s.cb.OnClipboardImage(pngBytes)
-			}
-		}
+	if s.clipboard.HandleImage(pkt.Type, pkt.ID, pkt.Hash, pkt.ImageFields, s.clipboardImages, s.cb.OnClipboardImage) {
 		return
 	}
 	if pkt.Type == "cursor.shape" && pkt.Shape != "" {

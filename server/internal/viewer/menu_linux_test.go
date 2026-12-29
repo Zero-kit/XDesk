@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"xdesk/server/internal/viewer/clipboard"
 	"xdesk/server/internal/viewer/display"
 )
 
@@ -65,7 +66,10 @@ func TestLinuxSessionCmdCtrlSwap(t *testing.T) {
 
 func TestLinuxClipboardMenuBoundsSavedMode(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{})
-	s.clipboardMode.Store(^uint32(0))
+	images := nativeClipboardImages
+	defer func() { nativeClipboardImages = images }()
+	nativeClipboardImages = false
+	s.clipboard.Set(clipboard.Rich)
 	names := s.nativeClipboardLabels()
 	calls := 0
 	linuxSessionMenu(s, func(_ *Session, _, info string, _ []string) int {

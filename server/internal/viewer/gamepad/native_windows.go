@@ -1,6 +1,6 @@
 //go:build windows
 
-package viewer
+package gamepad
 
 import (
 	"sync"
@@ -73,11 +73,11 @@ func initXInput() bool {
 	return xinputReady
 }
 
-func (s *Session) gamepadLoop() {
+func NativeReader() Reader {
 	if !initXInput() {
-		return
+		return nil
 	}
-	s.pollGamepads(func(i int) (stream.GamepadState, bool) {
+	return func(i int) (stream.GamepadState, bool) {
 		var st xinputState
 		ret, _, _ := syscall.SyscallN(xinputGetStateAddr, uintptr(i), uintptr(unsafe.Pointer(&st)))
 		gp := st.Gamepad
@@ -85,10 +85,10 @@ func (s *Session) gamepadLoop() {
 			Index: i, Buttons: gp.Buttons, LT: gp.LeftTrigger, RT: gp.RightTrigger,
 			LX: gp.ThumbLX, LY: gp.ThumbLY, RX: gp.ThumbRX, RY: gp.ThumbRY,
 		}, ret == 0
-	})
+	}
 }
 
-func SetNativeGamepadRumble(index int, large, small uint8) {
+func Rumble(index int, large, small uint8) {
 	if index < 0 || index > 3 || !initXInput() || xinputSetState == nil {
 		return
 	}

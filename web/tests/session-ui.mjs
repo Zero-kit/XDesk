@@ -1,6 +1,7 @@
 // Optional browser regression against the production build with local fixtures only.
 import { APP_VERSION, GITHUB_REPO } from "../src/lib/product.ts";
 import assert from "node:assert/strict";
+import { sealAccountKey } from "./account-fixture.mjs";
 import { launchBrowser } from "./ui-fixture.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -54,6 +55,9 @@ try {
       ] } });
     }
     if (pathname === "/api/devices") deviceReads++;
+    if (pathname === "/api/devices/phone/account-pairing") {
+      return route.fulfill({ json: sealAccountKey(route.request().postDataJSON().public_key, "phone") });
+    }
     if (pathname === "/api/devices/work/preview") {
       return new URL(route.request().url()).searchParams.has("refresh")
         ? route.fulfill({ path: "public/favicon.png" })
@@ -315,6 +319,7 @@ try {
   await page.locator("h1").click();
   assert.equal(await menu.count(), 0);
   await page.locator("nav").getByText("Streaming & input", { exact: true }).click();
+  await page.locator("summary").filter({hasText: "Advanced video settings"}).click();
   const limit = page.getByRole("combobox", { name: "Video bitrate limit" });
   await limit.click();
   await page.getByRole("option", { name: "1.5 Mbps", exact: true }).click();
@@ -457,19 +462,8 @@ try {
     assert.equal(await page.getByRole("dialog").getByText("Files", { exact: true }).count(), 0);
     if (method === "keyboard") await query.press("Enter");
     else await phoneRow.click();
-    if (method === "keyboard") {
-      const pairing = page.getByRole("dialog", { name:/Pair device/ });
-      await pairing.waitFor();
-      assert.equal(await page.locator("body").getAttribute("data-stream"),null);
-      const input = pairing.getByLabel("Enter the host pairing key");
-      await input.fill("xdh1.not-a-pairing.fixture");
-      await pairing.getByText("Save pairing").click();
-      await pairing.getByRole("alert").waitFor();
-      await input.fill("xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
-      await pairing.getByText("Save pairing").click();
-      await pairing.waitFor({state:"hidden"});
-    }
     await page.waitForFunction(() => !!document.body.dataset.stream);
+    assert.equal(await page.getByRole("dialog").count(), 0);
     const url = new URL(await page.locator("body").getAttribute("data-stream"));
     assert.ok(!url.href.includes("xdp1_"));
     assert.equal(await page.evaluate(() => JSON.stringify([localStorage,sessionStorage]).includes("xdp1_")),false);

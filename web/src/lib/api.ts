@@ -1,7 +1,7 @@
 import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
-import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict, isTauriRuntime } from "./platform";
+import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict, isTauriRuntime } from "./platform.ts";
 import type { AccountSnapshot, PreferenceFields } from "./accountSync.ts";
 
 export interface User {
@@ -39,6 +39,8 @@ export interface Device {
   online: boolean;
   controller_online?: boolean;
   privacy_active?: boolean;
+  files_available?: boolean;
+  terminal_available?: boolean;
   cpu_percent?: number;
   mem_percent?: number;
 }
@@ -60,6 +62,9 @@ export interface AuditLog {
 }
 
 export interface HealthInfo {
+  revision?: string;
+  build_sha256?: string;
+  schema_version?: number;
   status: string;
   version: string;
   initialized?: boolean;
@@ -140,11 +145,12 @@ export function getOrCreateLocalDeviceId(accountScope: string): string {
 }
 
 export class ApiError extends Error {
-  constructor(
-    public readonly code: string,
-    public status: number,
-  ) {
+  readonly code: string;
+  readonly status: number;
+  constructor(code: string, status: number) {
     super(serverMessage(code));
+    this.code = code;
+    this.status = status;
     this.name = "ApiError";
   }
 }
@@ -365,6 +371,39 @@ export function listAuditLogs(last?: AuditLog, signal?: AbortSignal): Promise<{ 
   return request("/api/audit-logs" + (last ? `?before=${last.created_at}&id=${last.id}` : ""), { signal });
 }
 
+// Browser manifests come from the embedded server even when a client-mode
+// override is set. Use the same HTTPS cookie / bearer handling as other APIs.
+export function fetchUpdateCatalog(channel: "stable" | "preview") {
+  return timedRequest<unknown>(`/api/releases/${channel}`, { cache: "no-store" },
+    { server: window.location.origin, token: getStoredToken(), direct: true });
+}
+
+export interface UpgradeHost {
+  id: string;
+  name: string;
+  owner: string;
+  os: string;
+  version: string;
+  online: boolean;
+  has_grant: boolean;
+  status: "legacy" | "unknown_version" | "approval_required" | "offline" | "outside_window" | "account_access_seen";
+  action: "local_required" | "review" | "candidate" | "current";
+}
+
+export interface UpgradeReport {
+  target: string;
+  minimum_host: string;
+  maximum_target: string;
+  target_in_window: boolean;
+  hosts: UpgradeHost[];
+  disabled: number;
+  at_risk: number;
+}
+
+export function checkUpgradeHosts(tag: string): Promise<UpgradeReport> {
+  return timedRequest("/api/admin/upgrade-check?target=" + encodeURIComponent(tag), { cache: "no-store" });
+}
+
 export function fetchAdminSettings(signal?: AbortSignal): Promise<AdminSettings> {
   return timedRequest("/api/admin/settings", { signal });
 }
@@ -444,10 +483,12 @@ export class SignalingSocket {
   private timer: number | null = null;
   private reconnectAttempt = 0;
 
-  constructor(
-    private role: "controller" | "host",
-    private deviceId = "",
-  ) {}
+  private readonly role: "controller" | "host";
+  private readonly deviceId: string;
+  constructor(role: "controller" | "host", deviceId = "") {
+    this.role = role;
+    this.deviceId = deviceId;
+  }
 
   connect(): void {
     if (this.attempt || !getStoredToken()) return;
@@ -670,5 +711,13 @@ export function cancelDeviceUpdateTask(deviceId: string, id: string, endWaiting 
 export function reportDeviceUpdateTask(id: string, status: DeviceUpdateTask["status"], version = "", error = ""): Promise<void> {
   return timedRequest(`/api/update-device/task/${encodeURIComponent(id)}`, {
     method: "POST", body: JSON.stringify({ status, version, error }),
+  });
+}
+
+export function requestAccountPairing(deviceId: string, publicKey: string) {
+  return timedRequest<{sealed: string}>(`/api/devices/${encodeURIComponent(deviceId)}/account-pairing`, {
+    method: "POST",
+    body: JSON.stringify({ public_key: publicKey }),
+    cache: "no-store",
   });
 }

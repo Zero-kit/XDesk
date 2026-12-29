@@ -12,7 +12,7 @@ const fixture = await buildFixture(`
     import { decodeFileChunk, encodeFileChunk, FILE_DOWNLOAD } from "./src/lib/fileProtocol";
     import { sha256 } from "@noble/hashes/sha2";
     import { bytesToHex } from "@noble/hashes/utils";
-    import { useEffect } from "react";
+    import { useEffect, useState } from "react";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
     import { folderArchive } from "./src/lib/folderArchive";
@@ -64,6 +64,8 @@ const fixture = await buildFixture(`
       fs.receive(decodeFileChunk(encodeFileChunk(FILE_DOWNLOAD, id, 0, bytes)));
     };
     function Demo() {
+      const [policy, setPolicy] = useState({});
+      window.setPolicy = setPolicy;
       const notice = useToolToast();
       const fs = useRemoteFileBrowser({
         sendCtrl: msg => !window.rejectSend && !!sent.push(typeof msg === "string" ? JSON.parse(msg) : decodeFileChunk(msg)),
@@ -74,7 +76,7 @@ const fixture = await buildFixture(`
         {name:"remote.txt",path:"D:/work/remote.txt",size:6,is_dir:false},
         {name:"Archive",path:"D:/work/Archive",size:0,is_dir:true},
       ] }), []);
-      return <ToolFrame {...notice} status="connected" mode="desktop" initialTool="files" device={{name:"Demo",os:"windows"}}>
+      return <ToolFrame {...notice} status="connected" mode="desktop" initialTool="files" device={{name:"Demo",os:"windows",...policy}}>
         <FileManager connected fs={fs} deviceOs="windows" error={fs.fsError} notify={notice.notify} />
       </ToolFrame>;
     }
@@ -114,6 +116,13 @@ async function openManager(hasTouch = false) {
 
 try {
   const touch = await openManager(true);
+  const terminal = touch.getByRole("button", { name: "Open terminal" });
+  await terminal.waitFor();
+  await touch.evaluate(() => window.setPolicy({ terminal_available: false }));
+  await terminal.waitFor({ state: "detached" });
+  assert.ok(await touch.getByRole("button", { name: "Open desktop" }).isVisible());
+  await touch.evaluate(() => window.setPolicy({ terminal_available: true }));
+  await terminal.waitFor();
   // Exercise actual OPFS writes, random-access reads and cleanup on abort and release.
   const spool = await touch.evaluate(async () => {
     const root = await navigator.storage.getDirectory();

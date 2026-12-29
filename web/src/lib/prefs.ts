@@ -57,7 +57,11 @@ export interface ForwardSettings {
   ports: string;
 }
 
+export type DesktopRole = "controller" | "host" | "both";
+
 export interface LocalHostConfig {
+  account_access_scope?: string | null;
+  desktop_role?: "pending" | DesktopRole | null;
   allow_remote_control: boolean;
   show_host_sessions: boolean;
   auto_start: boolean;
@@ -74,6 +78,14 @@ export interface LocalHostConfig {
   privacy_screen: boolean;
   encoder: "auto" | "native" | "nvenc" | "amf" | "qsv" | "videotoolbox";
   input_injection: "sendinput" | "virtual_hid" | "hardware_hid";
+}
+
+// Only the choices made with account-based access are valid host approvals.
+// Missing fields and old manually paired hosts require one local decision.
+export function needsDesktopRole(config: LocalHostConfig, scope: string): boolean {
+  if (config.desktop_role === "controller") return config.allow_remote_control || !!config.account_access_scope;
+  return (config.desktop_role !== "host" && config.desktop_role !== "both") ||
+    !scope || config.account_access_scope !== scope;
 }
 
 export const LOCAL_CONTROLLER_KEY = "xdesk_controller_local";
@@ -99,6 +111,8 @@ export const DEFAULT_PREFS: ControllerPreferences = {
 
 export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
   ...DESKTOP_HOST,
+  desktop_role: "pending",
+  account_access_scope: null,
   show_host_sessions: true,
   launchers: [],
   port_forward_revision: 0,

@@ -54,7 +54,7 @@ interface LoginPageProps {
   checkingHealth: boolean;
   onRetry: () => void;
   onServerUrlChange: (health: HealthInfo) => void;
-  onSuccess: (user: User, sessionId: string) => void;
+  onSuccess: (user: User, sessionId: string, address?: string) => void;
 }
 
 export function LoginPage({
@@ -75,6 +75,7 @@ export function LoginPage({
   const isFirstSetup = legacySetup || (setupRequested && health?.registration_open === false);
   const [isRegister, setIsRegister] = useState(false);
   const [setupStep, setSetupStep] = useState<1 | 2>(1);
+  const setupAddress = useRef<string>();
   const [pendingAuth, setPendingAuth] = useState<{ user: User; sessionId: string } | null>(null);
   const [setupAdminCfg, setSetupAdminCfg] = useState<AdminSettings | null>(null);
   const [publicHostDraft, setPublicHostDraft] = useState("");
@@ -231,12 +232,12 @@ export function LoginPage({
     setError("");
     setSavingSetup(true);
     try {
-      await patchAdminSettings({
-        public_host: publicHostDraft,
-        turn_public_port: turnPortDraft,
-        registration_open: !closeRegAfterSetup,
-      });
-      onSuccess(pendingAuth.user, pendingAuth.sessionId);
+      const patch: Parameters<typeof patchAdminSettings>[0] = {};
+      if (publicHostDraft !== (setupAdminCfg?.public_host || "")) patch.public_host = publicHostDraft;
+      if (turnPortDraft !== (setupAdminCfg?.turn_public_port || "")) patch.turn_public_port = turnPortDraft;
+      if (Boolean(setupAdminCfg?.registration_open) !== !closeRegAfterSetup) patch.registration_open = !closeRegAfterSetup;
+      if (Object.keys(patch).length) await patchAdminSettings(patch);
+      onSuccess(pendingAuth.user, pendingAuth.sessionId, setupAddress.current);
     } catch (err) {
       setError(err instanceof Error ? err.message : tr("saveFailed"));
     } finally {
@@ -427,6 +428,7 @@ export function LoginPage({
         ) : (
           <SetupNetworkStep
             serverUrl={getServerBaseUrl()}
+            onAddress={address => { setupAddress.current = address; }}
             adminCfg={setupAdminCfg}
             publicHost={publicHostDraft}
             turnPublicPort={turnPortDraft}
@@ -436,7 +438,7 @@ export function LoginPage({
             onPublicHostChange={setPublicHostDraft}
             onTurnPortChange={setTurnPortDraft}
             onCloseRegChange={setCloseRegAfterSetup}
-            onSkip={() => pendingAuth && onSuccess(pendingAuth.user, pendingAuth.sessionId)}
+            onSkip={() => pendingAuth && onSuccess(pendingAuth.user, pendingAuth.sessionId, setupAddress.current)}
             onSubmit={handleCompleteSetup}
           />
         )}

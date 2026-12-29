@@ -1,4 +1,5 @@
 import { SecondFactor } from "../components/account/SecondFactor";
+import { SignOutButton, type SignOutHost } from "../components/account/SignOutButton";
 import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { AccountFeedback, type AccountMessage } from "../components/account/AccountFeedback";
 import { tr, locale } from "../i18n/index.ts";
@@ -14,18 +15,20 @@ import { UpdateChannelSettings } from "../components/account/UpdateChannelSettin
 import { ABOUT_HEADING_ID, AboutSection } from "../components/account/AboutSection";
 import { AdminServerSection } from "../components/account/AdminServerSection";
 import { Button, Card, Input, DisclosureRow } from "../components/ui";
-import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
+import { changePassword, deleteSession, fetchSessions, type HealthInfo, SessionInfo, User } from "../lib/api";
 import { getClientMode, getServerBaseUrl, getDesktopInfo } from "../lib/platform";
 
 interface AccountPageProps {
   aboutRequest?: number;
   user: User;
-  serverVersion?: string;
+  health?: HealthInfo | null;
   onIceConfigUpdated?: () => void;
   onLogout: () => void;
+  signOutHost?: SignOutHost;
 }
 
-export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
+export function AccountPage({ aboutRequest, user, health, onIceConfigUpdated, onLogout, signOutHost }: AccountPageProps) {
+  const serverVersion = health?.version;
   const [tab, setTab] = useState("account");
   useIsomorphicLayoutEffect(() => {
     if (!aboutRequest) return;
@@ -148,15 +151,15 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
           </div>
         </div>
 
-        <Button variant="secondary" size="md" onClick={onLogout} className="hover:bg-error-surface hover:text-error-text dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger">
+        <SignOutButton variant="secondary" size="md" host={signOutHost} onSignOut={onLogout} className="hover:bg-error-surface hover:text-error-text dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger">
           <LogOut className="w-4 h-4" />
           {tr("signOut")}
-        </Button>
+        </SignOutButton>
       </Card>
 
       <UpdateChannelSettings />
 
-      <AboutSection />
+      <AboutSection health={health} />
       </SettingsPanel>
 
       <SettingsPanel value="sessions">
@@ -225,7 +228,13 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
                     {!!s.last_seen_at && <p>{tr("lastSeen")} {new Date(s.last_seen_at * 1000).toLocaleString(locale())}</p>}
                   </details>
                 </div>
-                {s.id === currentSid && confirmKickSessionId === s.id ? (
+                {s.id === currentSid && mode === "desktop" ? (
+                  <SignOutButton variant="danger-secondary" disabled={sessionSubmit.pending} host={signOutHost}
+                    onSignOut={() => void handleKick(s.id)}>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {tr("signOutLabel")}
+                  </SignOutButton>
+                ) : s.id === currentSid && confirmKickSessionId === s.id ? (
                   <div className="shrink-0 flex items-center gap-1.5">
                     <Button
                       variant="danger"

@@ -6,14 +6,16 @@ import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/Setting
 import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
+import { MacPermissionsCard } from "../components/host/MacPermissionsCard";
 import { ConfirmDialog, Button, Card, InlineFeedback, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
-import type { WinServiceStatus, HostStatus } from "../lib/hostStatus";
+import type { HealthInfo } from "../lib/api";
+import { hostLabels, type MacPermissions, type WinServiceStatus, type HostStatus } from "../lib/hostStatus";
 type Feedback = { text: string; tone: "info" | "success" | "error" };
 
 interface LocalHostPageProps {
+  health?: HealthInfo | null;
   hostState: HostStatus;
   winSvc: WinServiceStatus | null;
   setWinSvc: (next: WinServiceStatus) => void;
@@ -34,12 +36,8 @@ interface LinuxOutputs {
   probed: boolean;
 }
 
-const hostLabels = {
-  online: "hostRunning", offline: "hostOffline", unknown: "hostStatusUnknown", stopped: "hostStopped", paused: "incomingConnectionsPaused",
-} as const;
-
 export function LocalHostPage({
-  config, onChange, onForwardApplied, hostState = "unknown", draft, setDraft, svcBusy, setSvcBusy,
+  health, config, onChange, onForwardApplied, hostState = "unknown", draft, setDraft, svcBusy, setSvcBusy,
   winSvc, setWinSvc, onInstallService, serviceSyncFailed,
 }: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
@@ -420,7 +418,7 @@ export function LocalHostPage({
         </Card>
       )}
 
-      <DiagnosticsCard config={config} />
+      <DiagnosticsCard config={saved} health={health} />
       </SettingsPanel>
       <SettingsPanel value="forwarding">
         <Card><PortForwardSettings settings={saved.port_forward} onApplied={onForwardApplied} /></Card>

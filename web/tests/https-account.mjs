@@ -36,6 +36,7 @@ async function exercise(page, url) {
   });
   const response = await page.goto(url);
   assert.match(response.headers()["content-security-policy"], /script-src 'self';/);
+  assert.match(response.headers()["content-security-policy"], /connect-src 'self';/);
   const username = page.locator("input[autocomplete=username]");
   const password = page.locator("input[autocomplete=new-password], input[autocomplete=current-password]");
   const value = "😀".repeat(15);
@@ -43,7 +44,7 @@ async function exercise(page, url) {
   const click = name => page.getByRole("button", { name }).first().click();
   const tab = name => page.getByRole("tab", { name }).click();
   async function manage() {
-    await page.locator("nav").getByText(/Account & security|账号与安全/).click();
+    await page.locator("nav").getByRole("button", { name: /Account & security|账号与安全/ }).click();
     await tab(/会话与安全|Sessions and security/);
     await click(/管理双因素认证|Manage two-factor/);
     await page.locator("input[autocomplete=current-password]").fill(value);
@@ -62,6 +63,23 @@ async function exercise(page, url) {
   await page.waitForFunction(() => localStorage.getItem("xdesk_auth_token")?.startsWith("session:"));
   // Resume the authenticated session without modifying the setup wizard’s network settings.
   await page.reload();
+  // Real HTTPS origin, cookie session, Go CSP and SPA. Stub only the
+  // upstream catalog result and keep this check independent of the Internet.
+  let catalogSeen = false;
+  await page.route(url + "/api/releases/stable", route => {
+    const headers = route.request().headers();
+    assert.ok(headers["x-xdesk-session"] && !headers.authorization);
+    catalogSeen = true;
+    return route.fulfill({ json: { schema: 1, releases: [{ tag_name: "v99.0.0", notes: "Fixture server update" }] } });
+  });
+  await page.locator("nav").getByRole("button", { name: "Account & security", exact: true }).click();
+  await tab("Server configuration");
+  const upgrade = page.locator("details").filter({hasText:"Server upgrade"});
+  await upgrade.locator("summary").click();
+  await upgrade.getByRole("button", { name: "Check for server updates" }).click();
+  await upgrade.getByText("Fixture server update").waitFor();
+  await upgrade.getByText(/Checked 0 hosts/).waitFor();
+  assert.ok(catalogSeen);
   await manage();
   await click(/获取设置密钥|Get setup key/);
   const secret = await page.locator("form code").innerText();

@@ -103,6 +103,9 @@ try {
         if (component === "MacPermissionsCard") widths.unshift(320, 360);
         for (const width of widths) {
           const showCodecSettings = component === "StreamInputPage" && mode === "desktop" && width === 1024;
+          if (component === "StreamInputPage") {
+            await page.locator(".settings-page details").first().evaluate((el, show) => { el.open = show; }, showCodecSettings || width === 360);
+          }
           await page.setViewportSize({ width, height: showCodecSettings ? 984 : width < 640 ? 740 : 620 });
           if (component === "LoginPage" && width === 320) {
             const fields = page.locator("form input[autocomplete]");

@@ -1,23 +1,27 @@
 import { accountSyncOwner } from "./accountSync";
-import { importEndpoint } from "./endpointKey.ts";
-import { invokeTauriStrict, isTauriRuntime } from "./platform";
+import { getStoredToken, requestAccountPairing } from "./api";
+import { importEndpoint, receiveAccountKey } from "./endpointKey.ts";
+import { getServerBaseUrl, invokeTauriStrict, isTauriRuntime } from "./platform";
 
-function browserKey(scope: string, device: string, write?: CryptoKey | null) {
+// Share a non-extractable key with stream and tool windows. The old manual
+// pairing database is never queried, including after an upgrade or a failure.
+function browserKey(scope: string, device: string, write?: CryptoKey) {
   return new Promise<CryptoKey | null>((resolve, reject) => {
-    const open = indexedDB.open("xdesk-pairings",1);
+    const open = indexedDB.open("xdesk-account-access", 1);
     open.onupgradeneeded = () => open.result.createObjectStore("controllers");
     open.onerror = () => reject(open.error);
     open.onblocked = () => reject(new Error("endpoint_pairing_unavailable"));
     open.onsuccess = () => {
       const db = open.result;
       try {
-        const tx = db.transaction("controllers",write === undefined ? "readonly" : "readwrite");
+        const tx = db.transaction("controllers", write ? "readwrite" : "readonly");
         const store = tx.objectStore("controllers");
-        const index = [scope,device];
-        const request = write === undefined ? store.get(index) : write ? store.put(write,index) : store.delete(index);
-        tx.oncomplete = () => resolve(write === undefined ? request.result ?? null : write);
+        const index = [scope, device];
+        const read = write ? undefined : store.get(index);
+        if (write) store.put(write, index);
+        tx.oncomplete = () => resolve(read?.result ?? null);
         tx.onabort = () => reject(tx.error);
-      } catch (e) { reject(e); }
+      } catch (error) { reject(error); }
       finally { db.close(); }
     };
   });
@@ -28,25 +32,38 @@ export async function controllerKey(deviceId: string) {
   if (!accountScope || !deviceId || !globalThis.crypto?.subtle) throw new Error("endpoint_pairing_required");
   let key;
   if (isTauriRuntime()) {
-    const value = await invokeTauriStrict<string|null>("controller_pairing",{accountScope,deviceId});
+    const value = await invokeTauriStrict<string | null>("controller_pairing", { accountScope, deviceId });
     if (value) key = await importEndpoint(value);
   } else {
-    key = await browserKey(accountScope,deviceId);
+    key = await browserKey(accountScope, deviceId);
   }
   if (!key || accountScope !== accountSyncOwner()) throw new Error("endpoint_pairing_required");
   return key;
 }
 
-export async function changePairing(deviceId: string, value: string | null) {
+export async function prepareConnection(deviceId: string) {
   const accountScope = accountSyncOwner();
-  if (!accountScope || !deviceId) throw new Error("endpoint_pairing_invalid");
-  const key = value === null ? null : await importEndpoint(value);
-  if (accountScope !== accountSyncOwner()) throw new Error("endpoint_pairing_invalid");
+  const token = getStoredToken();
+  const server = getServerBaseUrl();
+  const checkSession = () => {
+    if (!accountScope || !token || accountScope !== accountSyncOwner() || token !== getStoredToken() || server !== getServerBaseUrl()) {
+      throw new Error("account_changed");
+    }
+  };
+  const key = await receiveAccountKey(deviceId, async publicKey => {
+    checkSession();
+    return (await requestAccountPairing(deviceId, publicKey)).sealed;
+  });
+  const imported = await importEndpoint(key);
+  checkSession();
   if (isTauriRuntime()) {
-    await invokeTauriStrict("endpoint_pairing",{accountScope,deviceId,key:value,action:key ? "import" : "forget"});
-  } else await browserKey(accountScope,deviceId,key);
+    await invokeTauriStrict("endpoint_pairing", { accountScope, deviceId, key, action: "account" });
+  } else {
+    await browserKey(accountScope, deviceId, imported);
+  }
+  checkSession();
 }
 
-export function localPairing(deviceId: string,action:"invite"|"rotate"|"show") {
-  return invokeTauriStrict<string>("endpoint_pairing",{accountScope:accountSyncOwner(),deviceId,action});
+export function createInvitation(deviceId: string) {
+  return invokeTauriStrict<string>("endpoint_pairing", { accountScope: accountSyncOwner(), deviceId, action: "invite" });
 }

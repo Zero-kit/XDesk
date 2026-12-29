@@ -61,7 +61,7 @@ const fixture = await buildFixture(`
   }
   createRoot(document.getElementById("root")).render(<Demo/>);
 `, { format:"esm",plugins:[{name:"local-invitation",setup(build) {
-    build.onLoad({filter:/pairing\.ts$/},()=>({contents:'export const controllerKey=async()=>null;export const localPairing=async()=>"assist_1800000000-0123456789abcdef0123456789abcdef.xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";'}));
+    build.onLoad({filter:/pairing\.ts$/},()=>({contents:'export const controllerKey=async()=>null;export const createInvitation=async()=>"assist_1800000000-0123456789abcdef0123456789abcdef.xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";'}));
   }}] });
 const browser = await launchBrowser();
 try {

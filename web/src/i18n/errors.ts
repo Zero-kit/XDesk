@@ -3,6 +3,10 @@ import { locale, type Locale, type MessageKey, tr } from "./index.ts";
 
 const messages: Record<string, MessageKey> = {
   forbidden: "denied",
+  invalid_pairing_request: "accountAccessFailed",
+  account_pairing_busy: "rateLimited",
+  account_pairing_timeout: "accountAccessFailed",
+  account_pairing_failed: "accountAccessFailed",
   assistance_unavailable: "assistFailed",
   admin_required: "adminRequired",
   cannot_delete_self: "cannotDeleteSelf",
@@ -13,6 +17,7 @@ const messages: Record<string, MessageKey> = {
   update_task_channel_mismatch: "updateTaskChannelMismatch",
   update_task_server_connection_failed: "updateTaskServerConnectionFailed",
   update_policy_changed: "updatePolicyChanged",
+  installer_check_failed: "installCheckFailed",
   update_catalog_unavailable: "updateCatalogUnavailable",
   invalid_update_task: "commandFailed",
   update_asset_unavailable: "noUpdatePackageAvailable",

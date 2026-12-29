@@ -4,12 +4,7 @@ import { ExternalLink, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react"
 import { Button, Card, ConfirmDialog, InlineFeedback, SettingRow } from "../ui";
 import { invokeTauri, invokeTauriStrict } from "../../lib/platform";
 import { useSubmitLock } from "../../hooks/useSubmitLock";
-
-export interface MacPermissions {
-  supported: boolean;
-  screen_recording: boolean;
-  accessibility: boolean;
-}
+import type { MacPermissions } from "../../lib/hostStatus";
 
 interface MacPermissionsCardProps {
   perms: MacPermissions;

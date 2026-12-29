@@ -1,6 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { QuickTool } from "../lib/toolWindow";
 import { formatOsName, isMobileOs } from "../lib/deviceOs";
+import { remoteTools } from "../lib/remoteTools";
 import { deviceSearchText } from "./devices/deviceSearch";
 import { Button } from "./ui";
 import { DeviceOsIcon } from "./devices/DeviceOsIcon";
@@ -52,6 +53,7 @@ export function CommandPalette({
   const index = Math.max(0, options.findIndex(row => row.device.id === selectedId));
   const selected = options[index]?.device;
   const mobileSelection = selected && isMobileOs(selected.os);
+  const tools = remoteTools(selected);
   const optionId = (id: string) => listId + "-" + encodeURIComponent(id);
   const activeId = selected && optionId(selected.id);
 
@@ -112,7 +114,7 @@ export function CommandPalette({
                   e.preventDefault();
                   const tool = e.shiftKey ? "files" : e.altKey ? "terminal" : null;
                   if (tool) {
-                    if (mobileSelection) return;
+                    if (!tools[tool]) return;
                     onClose();
                     onOpenTool(selected, tool);
                   } else connect(selected);
@@ -186,10 +188,8 @@ export function CommandPalette({
           <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-border px-4 py-2 text-xs text-muted-foreground">
             {[
               ...(selected ? [["↵", tr(mobileSelection ? "watchScreen" : "connect")]] : []),
-              ...(!selected || mobileSelection ? [] : [
-                ["⇧ ↵", tr("files")],
-                [isApplePlatform() ? "⌥ ↵" : "Alt ↵", tr("terminal")],
-              ]),
+              ...(tools.files ? [["⇧ ↵", tr("files")]] : []),
+              ...(tools.terminal ? [[isApplePlatform() ? "⌥ ↵" : "Alt ↵", tr("terminal")]] : []),
               ["Esc", tr("close")],
             ].map(([shortcut, label]) => (
               <span key={shortcut} className="inline-flex items-center gap-1.5">

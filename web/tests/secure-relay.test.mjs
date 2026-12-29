@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { importEndpoint,openAnswer,sealOffer,parseInvitation } from "../src/lib/endpointKey.ts";
+import { receiveAccountKey,importEndpoint,openAnswer,sealOffer,parseInvitation } from "../src/lib/endpointKey.ts";
 const fixture = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 import { RelayKeys } from "../src/lib/secureRelay.ts";
 
@@ -12,9 +12,14 @@ test("WebCrypto interop with Go relay host", {timeout: 60000}, async t => {
   const lines = createInterface({input:proc.stdout})[Symbol.asyncIterator]();
   const read = async () => new Uint8Array(Buffer.from(JSON.parse((await lines.next()).value), "base64"));
   const send = data => proc.stdin.write(JSON.stringify(Buffer.from(data).toString("base64"))+"\n");
+  const paired = await receiveAccountKey("interop", async public_key => {
+    proc.stdin.write(JSON.stringify({ public_key }) + "\n");
+    return JSON.parse((await lines.next()).value).sealed;
+  });
+  assert.equal(paired, fixture);
   const client = new RelayKeys();
   send(await client.hello());
-  const key = await importEndpoint(fixture);
+  const key = await importEndpoint(paired);
   assert.equal(key.extractable,false);
   await client.accept(await read(),"interop",key);
   send(await client.seal(Uint8Array.of(1),0x67));

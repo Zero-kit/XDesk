@@ -7,6 +7,7 @@ const deviceName = "ONEXPLAYER-EngineeringWorkstation-EastLab-BuildMachine-01234
 const fixture = await buildFixture(`
     import { useState } from "react";
     import { DevicesPage } from "./src/pages/DevicesPage";
+    import { CommandPalette } from "./src/components/CommandPalette";
     import { openAccountSync } from "./src/lib/accountSync";
     import { openToolWindow } from "./src/lib/toolWindow";
     import { createRoot } from "react-dom/client";
@@ -34,15 +35,22 @@ const fixture = await buildFixture(`
     };
     function Fixture() {
       const [loading, setLoading] = useState(true);
+      const [policy, setPolicy] = useState({});
+      const [palette, showPalette] = useState(false);
+      window.setToolPolicy = setPolicy;
+      window.showPalette = () => showPalette(true);
+      const desktop = {...device, ...policy};
       window.finishDeviceLoad = () => setLoading(false);
       return <>
         <main className="w-full max-w-sm">
           <DevicesPage loading={loading} serverVersion="0.6.3-dev.9" devices={loading ? [] : [
-            device, { ...device, id: "phone", name: "Test Phone", os: "android", version: "v0.6.3-dev.8", allow_remote_control: false },
+            desktop, { ...device, id: "phone", name: "Test Phone", os: "android", version: "v0.6.3-dev.8", allow_remote_control: false },
           ]} mode="desktop" onOpenTool={(device, tool, notify) => openToolWindow("desktop",device,tool,{notify})} onConnect={(_, viewOnly) => {
             document.body.dataset.connection = viewOnly ? "view" : "control";
           }} />
         </main>
+        <CommandPalette open={palette} mode="desktop" devices={[desktop]}
+          onClose={() => showPalette(false)} onOpenTool={(_, tool) => window.openedTool = tool} />
         <StreamOverlayContext.Provider value={true}>
           <TransferTray queue={queue} />
         </StreamOverlayContext.Provider>
@@ -174,6 +182,33 @@ try {
     await tray.getByRole("combobox").click();
     assert.ok(await page.getByRole("listbox").evaluate(el => Boolean(el.closest(".dark"))));
     await page.keyboard.press("Escape");
+    const files = article.getByRole("button", { name: english ? "File manager" : "文件管理" });
+    const terminal = article.getByRole("button", { name: english ? "Remote terminal" : "远程终端" });
+    await files.waitFor();
+    await terminal.waitFor();
+    await page.evaluate(() => window.setToolPolicy({ files_available: false, terminal_available: false }));
+    await files.waitFor({ state: "detached" });
+    await terminal.waitFor({ state: "detached" });
+    assert.ok(await primary.isVisible());
+    await page.evaluate(() => window.setToolPolicy({ files_available: false, terminal_available: true }));
+    await terminal.waitFor();
+    await activate(title);
+    const details = page.getByRole("dialog");
+    const value = label => details.locator("dt").filter({ hasText: label }).locator("xpath=following-sibling::dd[1]").innerText();
+    assert.equal(await value(english ? "File manager" : "文件管理"), english ? "Off" : "关闭");
+    assert.equal(await value(english ? "Remote terminal" : "远程终端"), english ? "On" : "开启");
+    await page.keyboard.press("Escape");
+    await details.waitFor({ state: "hidden" });
+    await page.evaluate(() => window.showPalette());
+    const dialog = page.getByRole("dialog");
+    const input = dialog.getByRole("combobox");
+    await input.waitFor();
+    assert.equal(await dialog.locator("kbd").filter({ hasText: "⇧ ↵" }).count(), 0);
+    await input.press("Shift+Enter");
+    assert.equal(await page.evaluate(() => window.openedTool), undefined);
+    assert.ok(await input.isVisible());
+    await input.press("Alt+Enter");
+    assert.equal(await page.evaluate(() => window.openedTool), "terminal");
     await page.close();
   }
   for (const [lang, descriptions] of [
@@ -182,7 +217,7 @@ try {
   ]) {
     for (const hasTouch of [false, true]) await checkDevices(lang, descriptions, hasTouch);
   }
-  console.log("Passed device skeletons, touch filters, long starred names, keyboard navigation and dark stream transfers.");
+  console.log("Passed device skeletons, touch filters, long starred names, tool policy, keyboard navigation and dark stream transfers.");
 } finally {
   await browser.close();
 }

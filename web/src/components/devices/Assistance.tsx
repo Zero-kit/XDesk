@@ -1,5 +1,5 @@
 import { parseInvitation } from "../../lib/endpointKey.ts";
-import { localPairing } from "../../lib/pairing";
+import { createInvitation } from "../../lib/pairing";
 import { useEffect, useState } from "react";
 import { tr } from "../../i18n/index.ts";
 import { assistanceInvite, type Device } from "../../lib/api";
@@ -27,7 +27,7 @@ export function Assistance({ local, onAssist }: { local?: Device; onAssist: (cod
     setFailed(false);
     try {
       setIssued("");
-      const localSecret = revoke ? "" : await localPairing(local.id, "invite");
+      const localSecret = revoke ? "" : await createInvitation(local.id);
       const result = await assistanceInvite(local.id, revoke);
       if (!revoke) setIssued(result.code + "." + localSecret);
     } catch {

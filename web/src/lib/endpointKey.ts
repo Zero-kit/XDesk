@@ -51,3 +51,20 @@ export function parseInvitation(value: string) {
       !/^xdp1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(secret)) return null;
   return {code,id,secret};
 }
+
+// Each connection uses a fresh, non-exportable private key. The server routes
+// only a public key and the host's device-bound ciphertext.
+export async function receiveAccountKey(deviceId: string, exchange: (publicKey: string) => Promise<string>) {
+  if (!deviceId || !globalThis.crypto?.subtle) throw new Error("endpoint_pairing_unavailable");
+  const keys = await crypto.subtle.generateKey({
+    name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256",
+  }, false, ["encrypt", "decrypt"]);
+  const der = await crypto.subtle.exportKey("spki", keys.publicKey);
+  const sealed = await exchange(btoa(String.fromCharCode(...new Uint8Array(der))));
+  if (typeof sealed !== "string" || sealed.length !== 344) throw new Error("endpoint_pairing_invalid");
+  const ciphertext = Uint8Array.from(atob(sealed), c => c.charCodeAt(0));
+  const raw = await crypto.subtle.decrypt({
+    name: "RSA-OAEP", label: text.encode("XDesk account pairing v1/" + deviceId),
+  }, keys.privateKey, ciphertext);
+  return new TextDecoder("utf-8", { fatal: true }).decode(raw);
+}

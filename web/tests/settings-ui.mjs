@@ -57,7 +57,7 @@ const fixture = await buildFixture(`
       window.showPalette = () => setPalette(true);
       return <>
       <LoginPage mode="desktop" health={null} checkingHealth theme="system" onLoginIntent={() => {}} onServerUrlChange={async () => {}} />
-      {hostVisible && <div className="settings-page"><LocalHostPage config={{...DEFAULT_HOST_CONFIG, auto_start:autoStart,
+      {hostVisible && <div className="settings-page"><LocalHostPage config={{...DEFAULT_HOST_CONFIG, allow_remote_control:true, auto_start:autoStart,
         launchers: [{kind:"steam", name:"Installed game", target:"456"}]}} hostState="online" winSvc={{ installed:true, running:true, supported:true }}
         onChange={next => {
           if (autoStart === next.auto_start) return;
@@ -235,7 +235,7 @@ try {
     assert.equal(await page.evaluate(() => !!window.copied), false);
     await page.evaluate(() => window.deniedAction = "");
     await copyDiagnostics.click();
-    await page.getByRole("status").filter({ hasText: /Copied host\.log/ }).waitFor();
+    await page.getByRole("status").filter({ hasText: /Copied redacted diagnostics/ }).waitFor();
     await copyError.waitFor({ state: "hidden" });
     await page.setViewportSize({ width: 1100, height: 800 });
     const forward = page.getByRole("tab", { name: "Port forwarding" });
@@ -389,6 +389,16 @@ try {
       await page.addScriptTag({ content: fixture.outputFiles[0].text });
       const choose = name => page.getByRole("radio", { name }).click();
       const hdr = page.getByRole("switch", { name: /HDR10/ });
+      const advanced = page.locator("summary").filter({ hasText: "Advanced video settings" });
+      await advanced.waitFor();
+      assert.equal(await page.getByRole("radio", { name: "AV1" }).count(), 0);
+      for (const [name, limits] of [["Office", "60 FPS · 15 Mbps"], ["Slow network", "30 FPS · 2 Mbps"], ["Gaming", "120 FPS · 35 Mbps"]]) {
+        const option = page.getByRole("button", { name: new RegExp("^" + name) });
+        await option.click();
+        await advanced.getByText("Limits " + limits, {exact:true}).waitFor();
+        assert.equal(await option.getAttribute("aria-pressed"), "true");
+      }
+      await advanced.click();
       await page.getByRole("radio", { name: "AV1" }).waitFor();
       if (!hasHDR) {
         assert.equal(await hdr.count(), 0);

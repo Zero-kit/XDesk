@@ -94,6 +94,39 @@ func beginWinChrome(dc uintptr, size winRect, bg uintptr) bool {
 	return true
 }
 
+// Paint a popup into a compatible bitmap before copying it to the window.
+func paintWinPopup(hwnd uintptr, draw func(hwnd, memDC uintptr, rc winRect, dpi int32)) {
+	var ps paintStruct
+	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc == 0 {
+		return
+	}
+	defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	w := rc.Right - rc.Left
+	h := rc.Bottom - rc.Top
+	if w <= 0 || h <= 0 {
+		return
+	}
+
+	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
+	bmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
+	oldBmp, _, _ := procSelectObject.Call(memDC, bmp)
+	defer func() {
+		procSelectObject.Call(memDC, oldBmp)
+		procDeleteObject.Call(bmp)
+		procDeleteDC.Call(memDC)
+	}()
+
+	draw(hwnd, memDC, rc, winDPI(hwnd))
+	if !endWinChrome(memDC, hwnd) {
+		return
+	}
+	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
+}
+
 func endWinChrome(dc, hwnd uintptr) bool {
 	if chrome.dc != dc {
 		return true

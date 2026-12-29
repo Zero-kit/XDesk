@@ -127,14 +127,7 @@ func (r *recoveryStats) timeout() {
 }
 
 func (a *attempt) logRecovery(now time.Time) {
-	w := &a.watch
-	w.mu.Lock()
-	count, total := w.freezes, w.frozen
-	if gap := w.freezeDuration(now); gap > 0 {
-		count++
-		total += gap
-	}
-	w.mu.Unlock()
+	count, total, dec := a.watch.stats(now)
 	a.recovery.mu.Lock()
 	r := a.recovery.recoveryCounts
 	a.recovery.mu.Unlock()
@@ -144,9 +137,11 @@ func (a *attempt) logRecovery(now time.Time) {
 	}
 	log.Printf("[recovery] viewer=%s nack=%d requested=%d repeats=%d pli=%d "+
 		"gaps=%d filled=%d filled_pct=%.2f rtx_filled=%d late=%d gap_timeouts=%d "+
-		"repair_total_ms=%d wait_ms=%d freezes=%d freeze_ms=%d",
+		"repair_total_ms=%d wait_ms=%d freezes=%d freeze_ms=%d "+
+		"decode_p50_ms=%.1f decode_p95_ms=%.1f decode_p99_ms=%.1f",
 		a.id, r.nack, r.requested, r.repeated, r.pli, r.gaps, r.filled, filledPct, r.rtx, r.late, r.expired,
-		r.repairTime.Milliseconds(), r.wait.Milliseconds(), count, total.Milliseconds())
+		r.repairTime.Milliseconds(), r.wait.Milliseconds(), count, total.Milliseconds(),
+		dec.P50Ms, dec.P95Ms, dec.P99Ms)
 }
 
 var traceRecovery = os.Getenv("XDESK_RECOVERY_STATS") == "1"

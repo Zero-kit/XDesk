@@ -24,9 +24,54 @@ static int ensure_plane_buf(uint8_t **buf, size_t *cap, size_t need) {
 }
 
 static inline uint8_t clamp_u8(int v) {
-    if (v < 0) return 0;
-    if (v > 255) return 255;
-    return (uint8_t)v;
+    return (unsigned)v <= 255u ? (uint8_t)v : (uint8_t)(v < 0 ? 0 : 255);
+}
+
+static pthread_once_t g_yuv444_lut_once = PTHREAD_ONCE_INIT;
+typedef struct { int y[256], rv[256], gu[256], gv[256], bu[256]; } YuvTable;
+static YuvTable yuv444[2][2]; // [BT.601][full range], default BT.709
+
+static void init_yuv444_luts(void) {
+    // Limited-range video uses 219 luma steps and 224 chroma steps.
+    for (int sd = 0; sd <= 1; sd++) {
+        for (int full = 0; full <= 1; full++) {
+            YuvTable *t = &yuv444[sd][full];
+            for (int i = 0; i < 256; i++) {
+                int c = i - 128;
+                t->y[i] = (full ? i * 256 : 298 * (i - 16)) + 128;
+                t->rv[i] = (sd ? (full ? 359 : 409) : (full ? 403 : 459)) * c;
+                t->gu[i] = (sd ? (full ? -88 : -100) : (full ? -48 : -55)) * c;
+                t->gv[i] = (sd ? (full ? -183 : -208) : (full ? -120 : -136)) * c;
+                t->bu[i] = (sd ? (full ? 454 : 516) : (full ? 475 : 541)) * c;
+            }
+        }
+    }
+}
+
+#define YUV444_PIXEL_TO_RGBA(out, yv, uv, vv) do { \
+    int y_ = lut->y[(yv)]; \
+    int u_ = (uv); \
+    int v_ = (vv); \
+    (out)[0] = clamp_u8((y_ + lut->rv[v_]) >> 8); \
+    (out)[1] = clamp_u8((y_ + lut->gu[u_] + lut->gv[v_]) >> 8); \
+    (out)[2] = clamp_u8((y_ + lut->bu[u_]) >> 8); \
+    (out)[3] = 255; \
+} while (0)
+
+static void convert_yuv444_to_rgba32(uint8_t *dst, const uint8_t *py, const uint8_t *pu, const uint8_t *pv, int w, int full_range, int bt601) {
+    pthread_once(&g_yuv444_lut_once, init_yuv444_luts);
+    const YuvTable *lut = &yuv444[bt601][full_range];
+    int x = 0;
+    for (; x + 4 <= w; x += 4) {
+        uint8_t *d = dst + (size_t)x * 4;
+        YUV444_PIXEL_TO_RGBA(d + 0,  py[x + 0], pu[x + 0], pv[x + 0]);
+        YUV444_PIXEL_TO_RGBA(d + 4,  py[x + 1], pu[x + 1], pv[x + 1]);
+        YUV444_PIXEL_TO_RGBA(d + 8,  py[x + 2], pu[x + 2], pv[x + 2]);
+        YUV444_PIXEL_TO_RGBA(d + 12, py[x + 3], pu[x + 3], pv[x + 3]);
+    }
+    for (; x < w; x++) {
+        YUV444_PIXEL_TO_RGBA(dst + (size_t)x * 4, py[x], pu[x], pv[x]);
+    }
 }
 
 static int plane_has_rows(const AVFrame *f, int index, int row_bytes, int rows) {
@@ -63,21 +108,14 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
         // Convert full-chroma YUV444P directly to RGBA32 (mode=2) so SDL2 renders crisp 4:4:4 text.
         int allocated = ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h * 4);
         if (allocated) {
+            int bt601 = f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M;
             int full_range = (f->format == AV_PIX_FMT_YUVJ444P || f->color_range == AVCOL_RANGE_JPEG);
             for (int y = 0; y < h; y++) {
                 const uint8_t *py = frame_row(f, 0, y);
                 const uint8_t *pu = frame_row(f, 1, y);
                 const uint8_t *pv = frame_row(f, 2, y);
                 uint8_t *dst = g_state.plane_y + (size_t)y * (size_t)w * 4;
-                for (int x = 0; x < w; x++) {
-                    int Y = full_range ? ((int)py[x] << 8) : (298 * ((int)py[x] - 16));
-                    int U = (int)pu[x] - 128;
-                    int V = (int)pv[x] - 128;
-                    dst[x * 4 + 0] = clamp_u8((Y + 403 * V + 128) >> 8);
-                    dst[x * 4 + 1] = clamp_u8((Y - 48 * U - 120 * V + 128) >> 8);
-                    dst[x * 4 + 2] = clamp_u8((Y + 475 * U + 128) >> 8);
-                    dst[x * 4 + 3] = 255;
-                }
+                convert_yuv444_to_rgba32(dst, py, pu, pv, w, full_range, bt601);
             }
             g_state.stride_y = w * 4;
             g_state.stride_u = 0;

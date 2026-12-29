@@ -621,9 +621,19 @@ func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 	curFPS := s.lastFPS
 	curKbps := s.lastBitrateKbps
 	target, encoder, sent := s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps
+	stage := s.hostStage
 	fpsHist := append([]int(nil), s.fpsHistory...)
 	rttHist := append([]int(nil), s.rttHistory...)
 	s.modeMu.RUnlock()
+
+	var freezes uint64
+	var frozen time.Duration
+	var decodeP50, decodeP95, decodeP99 float64
+	if a := s.attempt.Load(); a != nil {
+		var ds stream.LatencySummary
+		freezes, frozen, ds = a.watch.stats(time.Now())
+		decodeP50, decodeP95, decodeP99 = ds.P50Ms, ds.P95Ms, ds.P99Ms
+	}
 
 	s.prefsMu.Lock()
 	q := s.quality
@@ -642,23 +652,37 @@ func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 		FallbackReason: fallbackReason,
 		MediaBytes:     s.mediaBytes.Load(),
 		TargetKbps:     target, EncoderKbps: encoder, VideoSendKbps: sent,
-		VideoLimitKbps: s.cfg.VideoLimitKbps,
-		ModeID:         modeID,
-		Mode:           modeLabel,
-		RemoteIP:       remoteIP,
-		Codec:          codec,
-		Width:          videoW,
-		Height:         videoH,
-		FPS:            curFPS,
-		FPSCap:         fpsCap,
-		BitrateKbps:    curKbps,
-		RTTMs:          rttMs,
-		Dropped:        s.droppedFrames.Load(),
-		Quality:        q,
-		AudioOn:        s.audio.on(),
-		Pipeline:       pipeline,
-		FPSHistory:     fpsHist,
-		RTTHistory:     rttHist,
+		VideoLimitKbps:     s.cfg.VideoLimitKbps,
+		ModeID:             modeID,
+		Mode:               modeLabel,
+		RemoteIP:           remoteIP,
+		Codec:              codec,
+		Width:              videoW,
+		Height:             videoH,
+		FPS:                curFPS,
+		FPSCap:             fpsCap,
+		BitrateKbps:        curKbps,
+		RTTMs:              rttMs,
+		Dropped:            s.droppedFrames.Load(),
+		Quality:            q,
+		AudioOn:            s.audio.on(),
+		Pipeline:           pipeline,
+		FPSHistory:         fpsHist,
+		RTTHistory:         rttHist,
+		HostEncodeP50Ms:    stage.encodeP50Ms,
+		HostEncodeP95Ms:    stage.encodeP95Ms,
+		HostQueueP50Ms:     stage.queueP50Ms,
+		HostQueueP95Ms:     stage.queueP95Ms,
+		HostSendP50Ms:      stage.sendP50Ms,
+		HostSendP95Ms:      stage.sendP95Ms,
+		DecodePresentP50Ms: decodeP50,
+		DecodePresentP95Ms: decodeP95,
+		DecodePresentP99Ms: decodeP99,
+		KeyframeCount:      stage.keyframeCount,
+		KeyframeAvgKB:      stage.keyframeAvgKB,
+		KeyframeMaxKB:      stage.keyframeMaxKB,
+		FreezeCount:        freezes,
+		FreezeTotalMs:      frozen.Milliseconds(),
 	}
 }
 
@@ -672,4 +696,15 @@ func (s *Session) MetricsJSON(videoW, videoH int) string {
 
 func (s *Session) MetricsSnapshot(videoW, videoH int) string {
 	return s.MetricsJSON(videoW, videoH)
+}
+
+func (s *Session) resetAttemptInput() {
+	s.inputPolicyMu.Lock()
+	s.inputRelease.Store(0)
+	clear(s.heldKeys)
+	clear(s.heldButtons)
+	s.mouse.reset()
+	s.inputGamepads = 0
+	s.clearGamepadRetries()
+	s.inputPolicyMu.Unlock()
 }

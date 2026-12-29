@@ -6,6 +6,24 @@ import (
 	"unsafe"
 )
 
+func initWinTestRenderer(t *testing.T, r *winRenderer) {
+	t.Helper()
+	hr, _, _ := procCoInitializeEx.Call(0, 0)
+	if err := checkHR("CoInitializeEx", hr); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { procCoUninitialize.Call() })
+	hr, _, _ = procMFStartup.Call(0x00020070, 0)
+	if err := checkHR("MFStartup", hr); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { procMFShutdown.Call() })
+	t.Cleanup(r.releaseAll)
+	if err := r.initD3D11(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Feed a real system-memory IMFSample directly to D3D11, independent of
 // which decoder or GPU a remote stream would negotiate.
 func TestWinSystemMemoryNV12Presentation(t *testing.T) {
@@ -14,22 +32,9 @@ func TestWinSystemMemoryNV12Presentation(t *testing.T) {
 	}
 	const w, h = 320, 180
 	r := &winRenderer{hwnd: newWinPopupTestWindow(t), wantW: w, wantH: h, codedW: w, codedH: h}
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if err := checkHR("CoInitializeEx", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer procCoUninitialize.Call()
-	hr, _, _ = procMFStartup.Call(0x00020070, 0)
-	if err := checkHR("MFStartup", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer procMFShutdown.Call()
-	defer r.releaseAll()
-	if err := r.initD3D11(); err != nil {
-		t.Fatal(err)
-	}
+	initWinTestRenderer(t, r)
 	var sample, buf *comObj
-	hr, _, _ = procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample)))
+	hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample)))
 	if err := checkHR("MFCreateSample", hr); err != nil {
 		t.Fatal(err)
 	}

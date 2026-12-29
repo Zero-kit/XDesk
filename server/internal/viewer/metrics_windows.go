@@ -4,6 +4,7 @@ package viewer
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -34,7 +35,7 @@ func winMetricsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr
 	case wmEraseBkgnd:
 		return 1
 	case wmPaint:
-		paintWinMetricsHUD(hwnd)
+		paintWinPopup(hwnd, drawWinMetricsHUD)
 		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
@@ -51,34 +52,26 @@ func formatMetricsBitrate(kbps int) string {
 	return fmt.Sprintf("%d kbps", kbps)
 }
 
-func paintWinMetricsHUD(hwnd uintptr) {
-	var ps paintStruct
-	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	if hdc == 0 {
-		return
+func formatStageLatencyLine(m ViewerMetrics) string {
+	if m.HostEncodeP50Ms <= 0 && m.DecodePresentP50Ms <= 0 {
+		return ""
 	}
-	defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-
-	var rc winRect
-	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	w := rc.Right - rc.Left
-	h := rc.Bottom - rc.Top
-	if w <= 0 || h <= 0 {
-		return
+	var parts []string
+	if m.HostEncodeP50Ms > 0 {
+		parts = append(parts, fmt.Sprintf(Localized("编码 %.1fms", "Enc %.1fms"), m.HostEncodeP50Ms))
 	}
+	if m.DecodePresentP50Ms > 0 {
+		parts = append(parts, fmt.Sprintf(Localized("解码 %.1fms", "Dec %.1fms"), m.DecodePresentP50Ms))
+	}
+	if m.FreezeCount > 0 {
+		parts = append(parts, fmt.Sprintf(Localized("卡顿 %d", "Freeze %d"), m.FreezeCount))
+	}
+	return strings.Join(parts, " · ")
+}
 
-	dpi := winDPI(hwnd)
+func drawWinMetricsHUD(hwnd, memDC uintptr, rc winRect, dpi int32) {
+	w, h := rc.Right-rc.Left, rc.Bottom-rc.Top
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
-
-	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
-	bmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
-	oldBmp, _, _ := procSelectObject.Call(memDC, bmp)
-	defer func() {
-		procSelectObject.Call(memDC, oldBmp)
-		procDeleteObject.Call(bmp)
-		procDeleteDC.Call(memDC)
-	}()
-
 	pal := winPalette(true)
 	cAmber := rgbColor(245, 158, 11) // #F59E0B
 
@@ -233,7 +226,12 @@ func paintWinMetricsHUD(hwnd uintptr) {
 		drawWinText(memDC, m.FallbackReason, winRect{Left: pad, Top: chartTop - sc(2), Right: w - pad, Bottom: chartTop + sc(12)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
 		chartTop += sc(16)
 	}
-	chartRC := winRect{Left: pad, Top: chartTop, Right: w - pad, Bottom: h - sc(10)}
+	stageLine := formatStageLatencyLine(m)
+	chartBottom := h - sc(10)
+	if stageLine != "" {
+		chartBottom -= sc(18)
+	}
+	chartRC := winRect{Left: pad, Top: chartTop, Right: w - pad, Bottom: chartBottom}
 	drawWinRoundBox(memDC, chartRC, sc(6), pal.TrackBg, pal.PillBorder, true)
 
 	procSelectObject.Call(memDC, fontLbl)
@@ -276,10 +274,10 @@ func paintWinMetricsHUD(hwnd uintptr) {
 		}
 	}
 
-	if !endWinChrome(memDC, hwnd) {
-		return
+	if stageLine != "" {
+		procSelectObject.Call(memDC, fontLbl)
+		drawWinText(memDC, stageLine, winRect{Left: pad, Top: chartBottom + sc(4), Right: w - pad, Bottom: h - sc(6)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
 	}
-	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
 }
 
 func ensureWinMetricsHUD(ownerHwnd uintptr) uintptr {
@@ -349,11 +347,14 @@ func positionWinMetricsHUD() {
 	y := rc.Top + scaleDPI(14, dpi) + winToolbarLayout(true, revealed, dpi).barHeight
 	w := scaleDPI(326, dpi)
 	winMetricsMu.Lock()
-	hasFallback := winMetricsSnap.FallbackReason != ""
+	snap := winMetricsSnap
 	winMetricsMu.Unlock()
 	h := scaleDPI(284, dpi)
-	if hasFallback {
+	if snap.FallbackReason != "" {
 		h += scaleDPI(16, dpi)
+	}
+	if formatStageLatencyLine(snap) != "" {
+		h += scaleDPI(18, dpi)
 	}
 	procSetWindowPos.Call(mh, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0010|0x0040) // SWP_NOACTIVATE|SWP_SHOWWINDOW
 }

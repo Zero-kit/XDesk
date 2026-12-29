@@ -68,16 +68,3 @@ func selectNativeDisplay(s *Session, id uint32) {
 		}
 	}()
 }
-
-func cycleNativeDisplay(s *Session) bool {
-	d := &nativeSelection
-	d.mu.Lock()
-	tabs := d.visible()
-	d.mu.Unlock()
-	if s == nil || len(tabs) < 2 {
-		return false
-	}
-	i := slices.IndexFunc(tabs, func(t DisplayTab) bool { return t.Active })
-	selectNativeDisplay(s, tabs[(i+1)%len(tabs)].ID)
-	return true
-}

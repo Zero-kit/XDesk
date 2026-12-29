@@ -248,6 +248,21 @@ func applyWinVideoCursor() {
 	}
 }
 
+func handleWinWheel(s *Session, keys *nativeInputQueue, bar, wParam, lParam uintptr, horizontal bool) {
+	if s == nil || keys == nil || winBarWheel(bar, lParam) {
+		return
+	}
+	delta := int(int16(wParam >> 16))
+	if delta == 0 {
+		return
+	}
+	dx, dy := 0, delta
+	if horizontal {
+		dx, dy = delta, 0
+	}
+	keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(dx, dy, valid) }})
+}
+
 func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	winUI.mu.Lock()
 	s := winUI.sess
@@ -374,21 +389,8 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmDropFiles:
 		handleWinDropFiles(wParam, s)
 		return 0
-	case wmMouseWheel:
-		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
-			delta := int(int16((wParam >> 16) & 0xffff))
-			if delta != 0 {
-				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(0, delta, valid) }})
-			}
-		}
-		return 0
-	case wmMouseHWheel:
-		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
-			delta := int(int16((wParam >> 16) & 0xffff))
-			if delta != 0 {
-				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(delta, 0, valid) }})
-			}
-		}
+	case wmMouseWheel, wmMouseHWheel:
+		handleWinWheel(s, keys, bar, wParam, lParam, msg == wmMouseHWheel)
 		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
@@ -616,21 +618,8 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			}
 		}
 		// Foreground WM_INPUT requires DefWindowProc to clean up the handle.
-	case wmMouseWheel:
-		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
-			delta := int(int16((wParam >> 16) & 0xffff))
-			if delta != 0 {
-				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(0, delta, valid) }})
-			}
-		}
-		return 0
-	case wmMouseHWheel:
-		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
-			delta := int(int16((wParam >> 16) & 0xffff))
-			if delta != 0 {
-				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(delta, 0, valid) }})
-			}
-		}
+	case wmMouseWheel, wmMouseHWheel:
+		handleWinWheel(s, keys, bar, wParam, lParam, msg == wmMouseHWheel)
 		return 0
 	case wmKeyDown, wmSysKeyDown:
 		vk := uint16(wParam & 0xffff)

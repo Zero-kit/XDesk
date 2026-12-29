@@ -16,6 +16,15 @@ func (s *Session) handleControlText(raw []byte) {
 		TS                int64                     `json:"ts"`
 		AudioFailed       bool                      `json:"audio_failed"`
 		VideoSendKbps     *int                      `json:"video_send_kbps"`
+		EncodeP50Ms       *float64                  `json:"encode_p50_ms"`
+		EncodeP95Ms       *float64                  `json:"encode_p95_ms"`
+		QueueP50Ms        *float64                  `json:"queue_p50_ms"`
+		QueueP95Ms        *float64                  `json:"queue_p95_ms"`
+		SendP50Ms         *float64                  `json:"send_p50_ms"`
+		SendP95Ms         *float64                  `json:"send_p95_ms"`
+		KeyframeCount     *uint64                   `json:"keyframe_count"`
+		KeyframeAvgKB     *float64                  `json:"keyframe_avg_kb"`
+		KeyframeMaxKB     *float64                  `json:"keyframe_max_kb"`
 		TargetKbps        int                       `json:"target_kbps"`
 		EncoderKbps       int                       `json:"encoder_kbps"`
 		Capture           *int                      `json:"capture_fps"`
@@ -165,6 +174,33 @@ func (s *Session) handleControlText(raw []byte) {
 		if pkt.VideoSendKbps != nil {
 			s.hostSendKbps = *pkt.VideoSendKbps
 		}
+		if pkt.EncodeP50Ms != nil {
+			s.hostStage.encodeP50Ms = *pkt.EncodeP50Ms
+		}
+		if pkt.EncodeP95Ms != nil {
+			s.hostStage.encodeP95Ms = *pkt.EncodeP95Ms
+		}
+		if pkt.QueueP50Ms != nil {
+			s.hostStage.queueP50Ms = *pkt.QueueP50Ms
+		}
+		if pkt.QueueP95Ms != nil {
+			s.hostStage.queueP95Ms = *pkt.QueueP95Ms
+		}
+		if pkt.SendP50Ms != nil {
+			s.hostStage.sendP50Ms = *pkt.SendP50Ms
+		}
+		if pkt.SendP95Ms != nil {
+			s.hostStage.sendP95Ms = *pkt.SendP95Ms
+		}
+		if pkt.KeyframeCount != nil {
+			s.hostStage.keyframeCount = *pkt.KeyframeCount
+		}
+		if pkt.KeyframeAvgKB != nil {
+			s.hostStage.keyframeAvgKB = *pkt.KeyframeAvgKB
+		}
+		if pkt.KeyframeMaxKB != nil {
+			s.hostStage.keyframeMaxKB = *pkt.KeyframeMaxKB
+		}
 		s.modeMu.Unlock()
 		if pkt.AV1Overloaded {
 			s.noteAV1Overload(s.VideoOwner(), av1HostOverloaded)
@@ -229,6 +265,7 @@ func (s *Session) handleControlText(raw []byte) {
 		if pkt.FPS == 0 {
 			s.hostAudioFailed = false
 			s.hostSendKbps = -1
+			s.hostStage = hostStageMetrics{}
 		}
 		s.modeMu.Unlock()
 		s.configureMouse()

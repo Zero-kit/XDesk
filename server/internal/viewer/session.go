@@ -161,6 +161,7 @@ type Session struct {
 	hostEncoderKbps int
 	hostRate        av1HostRate // latest independent capture/send sample, guarded by modeMu
 	hostSendKbps    int
+	hostStage       hostStageMetrics
 	pipeline        string
 	lastPongAt      time.Time
 	lastRTTMs       int64
@@ -409,40 +410,10 @@ func (s *Session) resetAttempt() {
 	s.clearQUICTimer()
 	s.clearP2PTimer()
 
-	s.wsMu.Lock()
-	if s.ws != nil {
-		_ = s.ws.Close()
-		s.ws = nil
-	}
-	s.wsMu.Unlock()
-
-	s.pcMu.Lock()
-	pc := s.pc
-	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
-	s.earlyICE, s.remoteDescReady = nil, false
-	s.pcMu.Unlock()
-	if pc != nil {
-		_ = pc.Close()
-	}
-
-	s.closeRelay()
-
-	s.quicMu.Lock()
-	if s.quicClient != nil {
-		s.quicClient.Close()
-		s.quicClient = nil
-	}
-	s.quicMu.Unlock()
+	s.closeTransports()
 
 	s.finishDisplayOperation(s.displayOperation.Load())
-	s.inputPolicyMu.Lock()
-	s.inputRelease.Store(0)
-	clear(s.heldKeys)
-	clear(s.heldButtons)
-	s.mouse.reset()
-	s.inputGamepads = 0
-	s.clearGamepadRetries()
-	s.inputPolicyMu.Unlock()
+	s.resetAttemptInput()
 	s.gotFirstFrame.Store(false)
 	s.frameCounter.Store(0)
 
@@ -464,25 +435,7 @@ func (s *Session) resetAttempt() {
 	s.inputOpen.Store(false)
 	s.ctrlOpen.Store(false)
 
-	s.modeMu.Lock()
-	s.transportMode = "p2p"
-	s.remoteIP = ""
-	s.activeCodec = ""
-	s.hdr10Active.Store(false)
-	s.codecRejected.Store(false)
-	s.hostAudioFailed, s.pipeline = false, ""
-	s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps = 0, 0, -1
-	s.hostFPS, s.directICE = 0, false
-	s.hostRate = av1HostRate{}
-	s.lastPongAt = time.Time{}
-	s.lastFPS, s.lastBitrateKbps = -1, -1
-	s.fpsHistory, s.rttHistory = nil, nil
-	s.lastModeLabel, s.lastModeID = "", ""
-	s.lastRTTMs = -1
-	s.pingAt = time.Time{}
-	s.gapBudget = gapBudget{}
-	s.wsRelaySince = time.Time{}
-	s.modeMu.Unlock()
+	s.resetRouteMetrics()
 	s.configureMouse()
 
 	s.cursorCacheMu.Lock()
@@ -671,30 +624,7 @@ func (s *Session) Close() {
 	if cancel != nil {
 		cancel()
 	}
-	s.wsMu.Lock()
-	if s.ws != nil {
-		_ = s.ws.Close()
-		s.ws = nil
-	}
-	s.wsMu.Unlock()
-
-	s.pcMu.Lock()
-	pc := s.pc
-	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
-	s.earlyICE, s.remoteDescReady = nil, false
-	s.pcMu.Unlock()
-	if pc != nil {
-		_ = pc.Close()
-	}
-
-	s.closeRelay()
-
-	s.quicMu.Lock()
-	if s.quicClient != nil {
-		s.quicClient.Close()
-		s.quicClient = nil
-	}
-	s.quicMu.Unlock()
+	s.closeTransports()
 	s.modeMu.Lock()
 	s.connected.Store(false)
 	s.modeMu.Unlock()

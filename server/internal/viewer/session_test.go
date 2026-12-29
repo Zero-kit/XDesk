@@ -232,6 +232,30 @@ func TestStreamStateFollowsHost(t *testing.T) {
 	}
 }
 
+func TestStreamMetricsExposesStageLatencies(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	now := time.Unix(3000, 0)
+	w := &s.attempt.Load().watch
+	w.packet(now)
+	w.show(now.Add(18 * time.Millisecond))
+
+	s.handleControlText([]byte(`{"type":"stream.metrics","video_send_kbps":4200,"encode_p50_ms":4.2,"encode_p95_ms":9.5,"queue_p50_ms":0.8,"queue_p95_ms":2.1,"send_p50_ms":1.5,"send_p95_ms":6.3,"keyframe_count":2,"keyframe_avg_kb":120.5,"keyframe_max_kb":180.0}`))
+	m := s.MetricsData(1920, 1080)
+	if m.VideoSendKbps != 4200 || m.HostEncodeP50Ms != 4.2 || m.HostEncodeP95Ms != 9.5 ||
+		m.HostQueueP50Ms != 0.8 || m.HostQueueP95Ms != 2.1 ||
+		m.HostSendP50Ms != 1.5 || m.HostSendP95Ms != 6.3 ||
+		m.KeyframeCount != 2 || m.KeyframeAvgKB != 120.5 || m.KeyframeMaxKB != 180.0 ||
+		m.DecodePresentP50Ms != 18.0 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+
+	s.handleControlText([]byte(`{"type":"stream.state"}`))
+	m = s.MetricsData(1920, 1080)
+	if m.HostEncodeP50Ms != 0 || m.KeyframeCount != 0 || m.VideoSendKbps != -1 {
+		t.Fatalf("stale stage metrics after stream reset: %+v", m)
+	}
+}
+
 func TestReconnectRejectsOldCallbacks(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{OnDisplay: func(string) {}})
 	s.ctx, s.cancel = context.WithCancel(context.Background())

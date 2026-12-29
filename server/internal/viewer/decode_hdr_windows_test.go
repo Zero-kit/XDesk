@@ -54,20 +54,7 @@ func TestWinHDR10DecoderTransitions(t *testing.T) {
 		t.Skip("set XDESK_TEST_WINDOWS_HDR10=1 on a Windows HDR desktop")
 	}
 	r := &winRenderer{hwnd: newWinPopupTestWindow(t), wantW: 320, wantH: 180}
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if err := checkHR("CoInitializeEx", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer procCoUninitialize.Call()
-	hr, _, _ = procMFStartup.Call(0x00020070, 0)
-	if err := checkHR("MFStartup", hr); err != nil {
-		t.Fatal(err)
-	}
-	defer procMFShutdown.Call()
-	defer r.releaseAll()
-	if err := r.initD3D11(); err != nil {
-		t.Fatal(err)
-	}
+	initWinTestRenderer(t, r)
 	for _, hdr10 := range []bool{false, true, false} {
 		frame := testWinHEVCFrame(t, hdr10)
 		for range 12 {

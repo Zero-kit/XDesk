@@ -3,6 +3,8 @@ package viewer
 import (
 	"sync"
 	"time"
+
+	"xdesk/server/internal/stream"
 )
 
 // Track presentation independently of transport readiness. DDAgrab can be
@@ -10,6 +12,7 @@ import (
 type videoWatch struct {
 	freezes                                uint64
 	frozen                                 time.Duration
+	decodePresent                          stream.LatencyWindow
 	mu                                     sync.Mutex
 	last, pendingSince                     time.Time
 	shown                                  int // consumed by the stats loop
@@ -53,6 +56,7 @@ func (w *videoWatch) reset() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.freezes, w.frozen, w.shown = 0, 0, 0
+	w.decodePresent.Reset()
 	w.last, w.pendingSince = time.Time{}, time.Time{}
 	w.stage = 0
 	w.presented = false
@@ -60,6 +64,18 @@ func (w *videoWatch) reset() {
 	w.idleRefresh = false
 	w.pending = false
 	w.failed = false
+}
+
+func (w *videoWatch) stats(now time.Time) (freezes uint64, frozen time.Duration, decode stream.LatencySummary) {
+	w.mu.Lock()
+	freezes, frozen = w.freezes, w.frozen
+	if gap := w.freezeDuration(now); gap > 0 {
+		freezes++
+		frozen += gap
+	}
+	decode = w.decodePresent.Snapshot()
+	w.mu.Unlock()
+	return freezes, frozen, decode
 }
 func (w *videoWatch) packet(now time.Time) {
 	w.mu.Lock()
@@ -112,6 +128,9 @@ func (w *videoWatch) show(now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.shown++
+	if !w.pendingSince.IsZero() {
+		w.decodePresent.Record(now.Sub(w.pendingSince))
+	}
 	if gap := w.freezeDuration(now); gap > 0 {
 		w.freezes++
 		w.frozen += gap

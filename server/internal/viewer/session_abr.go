@@ -420,3 +420,26 @@ func (s *Session) statsLoop() {
 		}
 	}
 }
+
+func (s *Session) resetRouteMetrics() {
+	s.modeMu.Lock()
+	s.transportMode = "p2p"
+	s.remoteIP = ""
+	s.activeCodec = ""
+	s.hdr10Active.Store(false)
+	s.codecRejected.Store(false)
+	s.hostAudioFailed, s.pipeline = false, ""
+	s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps = 0, 0, -1
+	s.hostStage = hostStageMetrics{}
+	s.hostFPS, s.directICE = 0, false
+	s.hostRate = av1HostRate{}
+	s.lastPongAt = time.Time{}
+	s.lastFPS, s.lastBitrateKbps = -1, -1
+	s.fpsHistory, s.rttHistory = nil, nil
+	s.lastModeLabel, s.lastModeID = "", ""
+	s.lastRTTMs = -1
+	s.pingAt = time.Time{}
+	s.gapBudget = gapBudget{}
+	s.wsRelaySince = time.Time{}
+	s.modeMu.Unlock()
+}

@@ -9,14 +9,30 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pion/webrtc/v4"
+
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 )
 
+func (s *Session) localCapabilities() stream.StreamCapabilities {
+	return stream.StreamCapabilities{
+		ProtocolVersion: stream.StreamProtocolVersion,
+		PerFrameQUIC:    true,
+		Chroma444Decode: true,
+		HDR10Decode:     !s.cfg.HDR10Unavailable && !s.hdr10Rejected.Load(),
+	}
+}
+
 func (s *Session) sendQUICOffer() {
 	a := s.attempt.Load()
 	token := a.token
-	payload := map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()}
+	payload := map[string]any{
+		"auth_token":     token,
+		"opus_datagrams": s.cb.OnPCM != nil,
+		"audio_enabled":  s.audio.on(),
+		"capabilities":   s.localCapabilities(),
+	}
 	s.addCodecPrefs(payload, s.preferredCodec(), "quic")
 	raw, _ := json.Marshal(payload)
 	s.sendSignaling(signalingMsg{
@@ -82,10 +98,11 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 	var ans struct {
-		Endpoints  []string `json:"endpoints"`
-		CertSHA256 string   `json:"cert_sha256"`
-		AuthToken  string   `json:"auth_token"`
-		Opus       bool     `json:"opus_datagrams"`
+		Endpoints    []string                  `json:"endpoints"`
+		CertSHA256   string                    `json:"cert_sha256"`
+		AuthToken    string                    `json:"auth_token"`
+		Opus         bool                      `json:"opus_datagrams"`
+		Capabilities stream.StreamCapabilities `json:"capabilities"`
 	}
 	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || (!ans.Opus && s.cb.OnPCM != nil) {
 		log.Printf("[transport] session=%s unusable QUIC answer, trying WebRTC", a.id)
@@ -93,12 +110,14 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 
+	negotiated := stream.NegotiateCapabilities(s.localCapabilities(), ans.Capabilities)
 	dialCtx, dialCancel := context.WithTimeout(s.ctx, 1200*time.Millisecond)
-	cc, err := qstream.DialHappyEyeballs(
+	cc, err := qstream.DialHappyEyeballsWithOptions(
 		dialCtx,
 		ans.Endpoints,
 		ans.CertSHA256,
 		ans.AuthToken,
+		qstream.ClientOptions{PerFrameStream: negotiated.PerFrameQUIC},
 		func(frame []byte, codec string, hdr10 bool) {
 			if !s.live(a) {
 				return
@@ -173,9 +192,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		s.pcMu.Unlock()
 		return
 	}
-	pc := s.pc
-	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
-	s.earlyICE, s.remoteDescReady = nil, false
+	pc := s.detachPeerLocked()
 	s.pcMu.Unlock()
 	if pc != nil {
 		_ = pc.Close()
@@ -266,11 +283,7 @@ func (s *Session) startWSRelay(a *attempt) {
 		s.pcMu.Unlock()
 		return
 	}
-	pc := s.pc
-	s.pc = nil
-	s.earlyICE, s.remoteDescReady = nil, false
-	s.inputDC = nil
-	s.ctrlDC = nil
+	pc := s.detachPeerLocked()
 	s.connected.Store(false)
 	s.gotFirstFrame.Store(false)
 	s.pcMu.Unlock()
@@ -416,4 +429,40 @@ func relayVideoFrame(data []byte) ([]byte, string) {
 		codec = "H.265"
 	}
 	return data[stream.RelayVideoHeader:len(data):len(data)], codec
+}
+
+// Detach transport handles under their own locks. Close can wait for callbacks
+// which need the same locks, so keep all I/O outside the critical sections.
+func (s *Session) closeTransports() {
+	s.wsMu.Lock()
+	ws := s.ws
+	s.ws = nil
+	s.wsMu.Unlock()
+	if ws != nil {
+		_ = ws.Close()
+	}
+
+	s.pcMu.Lock()
+	pc := s.detachPeerLocked()
+	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
+	s.closeRelay()
+
+	s.quicMu.Lock()
+	client := s.quicClient
+	s.quicClient = nil
+	s.quicMu.Unlock()
+	if client != nil {
+		client.Close()
+	}
+}
+
+// Caller holds pcMu. ICE and data channels belong to the same peer.
+func (s *Session) detachPeerLocked() *webrtc.PeerConnection {
+	pc := s.pc
+	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
+	s.earlyICE, s.remoteDescReady = nil, false
+	return pc
 }

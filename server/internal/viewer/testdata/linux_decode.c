@@ -119,6 +119,17 @@ int main(void) {
     if (publish_avframe(&f, 5) ||
         memcmp(g_state.plane_y, (uint8_t[]){0,0,0,255,255,255,255,255}, 8)) return 25;
 
+    // Limited BT.709, limited BT.601 and full BT.709 reference red.
+    uint8_t red[][3] = {{63,102,240}, {81,90,240}, {54,99,255}};
+    for (int i = 0; i < 3; ++i) {
+        f.height = 1;
+        f.colorspace = i == 1 ? AVCOL_SPC_SMPTE170M : AVCOL_SPC_BT709;
+        f.color_range = i == 2 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+        for (int j = 0; j < 3; ++j) f.data[j] = &red[i][j];
+        if (publish_avframe(&f, 5) || g_state.plane_y[0] < 253 ||
+            g_state.plane_y[1] > 2 || g_state.plane_y[2] > 2 || g_state.plane_y[3] != 255) return 26;
+    }
+
     for (int i = 0; i < LINUX_FRAME_Q_CAP; ++i) free(g_state.q[i].data);
     pthread_cond_destroy(&g_state.q_cond);
     pthread_mutex_destroy(&g_state.q_mu);

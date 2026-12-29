@@ -119,9 +119,6 @@ func (q *decoderQueue) push(s *Session, data []byte, codec string, hdr10 bool) {
 		q.waitKey = false
 	}
 	// Only this producer can grow the queue while mu is held.
-	frame := encodedFrame{data: bytes.Clone(data), codec: codec, hdr10: hdr10, owner: owner}
-	if codec == "AV1" {
-		frame.queuedAt = time.Now()
-	}
+	frame := encodedFrame{data: bytes.Clone(data), codec: codec, hdr10: hdr10, owner: owner, queuedAt: time.Now()}
 	q.frames <- frame
 }

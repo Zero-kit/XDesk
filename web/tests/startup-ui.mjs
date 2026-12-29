@@ -1,10 +1,14 @@
 // Exercise the built app with a local, deterministic server and a desktop IPC fixture.
+import { installerInventory } from "./installer-fixture.mjs";
 import assert from "node:assert/strict";
+import { sealAccountKey } from "./account-fixture.mjs";
 import { launchBrowser } from "./ui-fixture.mjs";
 import { join } from "node:path";
 import { APP_VERSION, DEFAULT_SERVER_URL } from "../src/lib/product.ts";
 import { DEFAULT_HOST_CONFIG } from "../src/lib/prefs.ts";
 
+const dist = process.env.XDESK_TEST_WEB_DIST ?? "../server/internal/webui/dist";
+const savedHost = { ...DEFAULT_HOST_CONFIG, desktop_role: "both", allow_remote_control: true, account_access_scope: JSON.stringify([DEFAULT_SERVER_URL, "1"]) };
 const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
@@ -39,12 +43,13 @@ try {
         return null;
       },
     };
-  }, DEFAULT_HOST_CONFIG);
+  }, savedHost);
 
   const api = {
     "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION },
     "/api/auth/me": { user: { id: "1", username: "demo" } },
     "/api/auth/sessions": { sessions: [] },
+    "/api/installers": installerInventory(APP_VERSION),
     "/api/devices": { devices: [] },
     "/api/devices/local/host-credential": { token: "xdh1.local.fixture" },
     "/api/devices/win-local/host-credential": { token: "xdh1.windows.fixture" },
@@ -82,7 +87,7 @@ try {
     }
     if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
     if (pathname.startsWith("/assets/AuditLogsPage-")) return route.abort();
-    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+    return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
   });
   await page.goto("http://localhost/");
   const nav = page.locator("nav");
@@ -182,7 +187,7 @@ try {
       return route.fulfill({ json: api[pathname] });
     }
     if (pathname.startsWith("/api/") || origin !== "http://localhost") return route.abort();
-    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+    return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
   });
   await firstRun.goto("http://localhost/");
   const firstAddress = firstRun.locator('input[type="url"]');
@@ -209,12 +214,15 @@ try {
 
   for (const origin of ["http://localhost", "https://desk.test:8443"]) {
     const setup = await browser.newPage({ locale: "en-US" });
+    setup.setDefaultTimeout(5000);
     await setup.addInitScript(() => {
       Object.defineProperty(navigator, "clipboard", { value: {
         writeText: async value => { window.copiedAddress = value; },
       } });
     });
+    const setupWrites = [];
     await setup.route("**/*", route => {
+      if (route.request().method() === "PATCH") setupWrites.push(route.request().postDataJSON());
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/health") return route.fulfill({ json: { status: "ok", version: APP_VERSION, registration_open: false } });
       if (pathname === "/api/auth/register") {
@@ -223,8 +231,8 @@ try {
           user: { id: "1", username: "demo", is_admin: true }, token: "fixture", session_id: "setup",
         } });
       }
-      if (pathname.startsWith("/api/")) return route.fulfill({ json: {} });
-      return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+      if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
+      return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
     });
     await setup.goto(origin);
     await setup.getByRole("button", { name: "Set up first administrator" }).click();
@@ -233,8 +241,13 @@ try {
     await setup.locator('input[autocomplete="new-password"]').fill("test-only-password");
     await setup.getByRole("button", { name: "Create admin and continue" }).click();
     const address = setup.getByRole("textbox", { name: "Server address for other devices" });
-    const copy = setup.getByRole("button", { name: "Copy server address" });
+    const copy = setup.getByRole("button", { name: "Copy server address", exact: true });
     await address.waitFor();
+    const advanced = setup.locator("details").filter({ hasText: "Advanced settings" });
+    assert.ok(!await advanced.evaluate(el => el.open));
+    await advanced.locator("summary").click();
+    assert.ok(await advanced.evaluate(el => el.open));
+    await advanced.locator("summary").click();
     const local = origin === "http://localhost";
     assert.equal(await address.inputValue(), local ? "" : origin);
     if (local) {
@@ -244,12 +257,134 @@ try {
     }
     await copy.click();
     assert.equal(await setup.evaluate(() => window.copiedAddress), local ? "https://192.168.1.10:8080" : origin);
+    await setup.getByRole("button", { name: local ? "Skip" : "Finish setup and continue", exact: true }).click();
+    await setup.getByRole("button", { name: "Install XDesk on another computer" }).click();
+    assert.deepEqual(setupWrites, []);
+    await setup.getByRole("img", { name: "Installation QR code" }).waitFor();
+    await setup.getByRole("button", { name: "Copy installation link" }).click();
+    const shared = local ? "https://192.168.1.10:8080" : origin;
+    assert.equal(await setup.evaluate(() => window.copiedAddress), shared + "/#install");
+    await setup.evaluate(() => { window.open = url => window.installLink = url; });
+    await setup.getByText("Choose a desktop download", { exact: true }).click();
+    await setup.getByText("Choose another system", { exact: true }).click();
+    for (const os of ["Windows", "macOS", "Linux"]) {
+      await setup.getByRole("button", { name: new RegExp("^(Download for )?" + os + " ") }).click();
+      assert.equal(await setup.evaluate(() => window.installLink), shared + "/api/installers/" + APP_VERSION + "/" + installerInventory(APP_VERSION).installers.find(a => a.os === os).name);
+    }
+    await setup.keyboard.press("Escape");
+    await setup.getByText("Need help connecting?", { exact: true }).click();
+    assert.equal(await address.inputValue(), shared);
+    await copy.click();
+    assert.equal(await setup.evaluate(() => window.copiedAddress), shared);
+    await setup.getByText("How do I control both computers?", { exact: true }).click();
+    await setup.getByText(/Select Both during setup/).waitFor();
     await setup.close();
+  }
+
+  for (const [role, initialConfig] of [
+    ["controller", DEFAULT_HOST_CONFIG], ["host", DEFAULT_HOST_CONFIG], ["both", DEFAULT_HOST_CONFIG],
+    ["controller", { ...DEFAULT_HOST_CONFIG, desktop_role: null, allow_remote_control: true }],
+    ["host", { ...DEFAULT_HOST_CONFIG, desktop_role: "both", allow_remote_control: true }],
+  ]) {
+    const fresh = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
+    fresh.setDefaultTimeout(5000);
+    await fresh.addInitScript(config => {
+      localStorage.setItem("xdesk_auth_token", "fixture");
+      window.starts = 0;
+      window.__TAURI_INTERNALS__ = { async invoke(command, args) {
+        if (command === "get_host_config") return JSON.parse(localStorage.getItem("savedRole")) ?? config;
+        if (command === "update_host_config") {
+          if (window.deny) throw new Error("permission_denied");
+          localStorage.setItem("savedRole", JSON.stringify(args.config));
+        }
+        if (command === "local_device_identity") return { id: "local", credential: "fixture" };
+        if (command === "start_host_agent") { window.starts++; return true; }
+        if (command === "port_forward_request") return [];
+        return null;
+      } };
+    }, initialConfig);
+    const registrations = [];
+    let credentials = 0;
+    await fresh.route("**/*", route => {
+      const req = route.request();
+      const { pathname } = new URL(req.url());
+      if (pathname === "/api/devices/register") {
+        registrations.push(req.postDataJSON());
+        return route.fulfill({ json: { device: { id: "local", allow_remote_control: role !== "controller" } } });
+      }
+      if (pathname.endsWith("/host-credential")) credentials++;
+      if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
+      return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
+    });
+    await fresh.goto("http://localhost/");
+    const confirm = fresh.getByRole("button", { name: "Confirm", exact: true });
+    assert.ok(await confirm.isDisabled());
+    await fresh.locator('input[value="' + role + '"]').check();
+    if (role === "both") {
+      await fresh.evaluate(() => window.deny = true);
+      await confirm.click();
+      await fresh.getByRole("alert").waitFor();
+      await fresh.evaluate(() => window.deny = false);
+    }
+    assert.equal(registrations.length, 0);
+    assert.equal(credentials, 0);
+    for (const initial of [true, false]) {
+      const registered = fresh.waitForResponse(r => r.url().endsWith("/api/devices/register"));
+      if (initial) await confirm.click();
+      else await fresh.reload();
+      await registered;
+      assert.equal(registrations.at(-1).allow_remote_control, role === "controller" ? false : undefined);
+      assert.equal(await fresh.evaluate(() => JSON.parse(localStorage.getItem("savedRole")).desktop_role), role);
+      assert.equal(await fresh.evaluate(() => JSON.parse(localStorage.getItem("savedRole")).account_access_scope),
+        role === "controller" ? null : JSON.stringify([DEFAULT_SERVER_URL, "1"]));
+      if (role !== "controller") await fresh.waitForFunction(() => window.starts === 1);
+      else assert.equal(credentials, 0);
+    }
+    if (role === "both") {
+      const count = registrations.length;
+      await fresh.evaluate(() => {
+        const config = JSON.parse(localStorage.getItem("savedRole"));
+        config.account_access_scope = JSON.stringify(["https://previous.test", "other"]);
+        config.allow_terminal = true;
+        config.disable_files = false;
+        config.port_forward.enabled = true;
+        config.launchers = [{ kind: "app", name: "test", target: "fixture" }];
+        localStorage.setItem("savedRole", JSON.stringify(config));
+      });
+      await fresh.reload();
+      await fresh.getByText(/The account or server changed/).waitFor();
+      assert.equal(registrations.length, count);
+      assert.equal(await fresh.evaluate(() => window.starts), 0);
+      await fresh.locator('input[value="both"]').check();
+      await confirm.click();
+      await fresh.waitForFunction(() => window.starts === 1);
+      const changed = await fresh.evaluate(() => JSON.parse(localStorage.getItem("savedRole")));
+      assert.equal(changed.account_access_scope, JSON.stringify([DEFAULT_SERVER_URL, "1"]));
+      assert.equal(changed.port_forward.enabled, false);
+      assert.equal(changed.allow_terminal, false);
+      assert.equal(changed.disable_files, true);
+      assert.deepEqual(changed.launchers, []);
+      await fresh.locator("nav").getByRole("button", { name: "Host settings" }).click();
+      const writes = [];
+      await fresh.route("**/api/devices/local", route => {
+        if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON());
+        return route.fulfill({ json: {} });
+      });
+      const toggle = fresh.getByRole("switch", { name: "Allow remote control from this account" });
+      assert.equal(await toggle.getAttribute("aria-checked"), "true");
+      assert.equal(await fresh.getByRole("switch", { name: "Same-account access" }).count(), 0);
+      await fresh.route("**/api/devices/local/host-credential", route =>
+        route.fulfill({ status: 403, json: { error: "host_remote_control_disabled" } }));
+      await fresh.getByRole("switch", { name: "Show remote session badge" }).click();
+      await toggle.and(fresh.locator('[aria-checked="false"]')).waitFor();
+      assert.deepEqual(writes, [], "an unrelated setting must not re-enable a revoked device");
+    }
+    await fresh.close();
   }
 
   // A Windows service can be running while its worker is offline. Exercise both
   // session restoration and interactive login through the real desktop shell.
-  for (const scenario of ["restore", "online", "login", "recover", "saved-off", "revoked"]) {
+  for (const scenario of ["restore", "online", "upgrade", "login", "recover", "saved-off", "revoked"]) {
     const win = await browser.newPage({ locale: "en-US", reducedMotion: "reduce", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
     win.setDefaultTimeout(4000);
     const winErrors = [];
@@ -291,11 +426,12 @@ try {
         },
       };
     }, {
-      defaults: scenario === "saved-off" ? { ...DEFAULT_HOST_CONFIG, allow_remote_control: false } : DEFAULT_HOST_CONFIG,
+      defaults: scenario === "upgrade" ? { ...savedHost, account_access_scope: null }
+        : scenario === "saved-off" ? { ...savedHost, allow_remote_control: false } : savedHost,
       restore: scenario !== "login",
     });
     const paused = scenario === "saved-off" || scenario === "revoked";
-    const device = { id: "win-local", name: "Workstation", os: "windows", codecs: "", online: scenario === "online", allow_remote_control: !paused };
+    const device = { id: "win-local", name: "Workstation", os: "windows", codecs: "", online: scenario === "online" || scenario === "upgrade", allow_remote_control: !paused };
     const devices = device.online ? [device, { ...device, id: "win-remote", name: "Remote PC" }] : [device];
     const registrations = [];
     let credentialRequests = 0;
@@ -308,17 +444,26 @@ try {
         return route.fulfill({ json: { device } });
       }
       if (pathname === "/api/devices") return route.fulfill({ json: { devices } });
+      if (pathname === "/api/devices/win-remote/account-pairing") return route.fulfill({ json: sealAccountKey(req.postDataJSON().public_key, "win-remote") });
       if (pathname === "/api/devices/win-local/host-credential") credentialRequests++;
       if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
-      return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+      return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
     });
     const registration = win.waitForResponse(r => r.url().endsWith("/api/devices/register"));
     await win.goto("http://localhost/");
     if (scenario === "login") {
-      await win.getByText(/paired devices on this account can control this computer/).waitFor();
+      await win.getByText(/Remote control is enabled on this computer/).waitFor();
       await win.locator('input[autocomplete="username"]').fill("demo");
       await win.locator('input[type="password"]').fill("local-example");
       await win.getByRole("button", { name: "Sign in", exact: true }).click();
+    }
+    if (scenario === "upgrade") {
+      // An old Windows service may appear online until the last heartbeat expires.
+      await win.locator('input[value="both"]').check();
+      assert.equal(registrations.length, 0);
+      assert.equal(credentialRequests, 0);
+      assert.deepEqual(await win.evaluate(() => window.starts), []);
+      await win.getByRole("button", { name: "Confirm", exact: true }).click();
     }
     await registration;
     assert.equal(registrations[0].allow_remote_control, scenario === "saved-off" ? false : undefined);
@@ -335,7 +480,7 @@ try {
     }
     await win.waitForFunction(() => window.starts.length > 0);
     const session = { serverUrl: DEFAULT_SERVER_URL, deviceId: device.id, token: "xdh1.windows.fixture" };
-    const expected = { ...session, deviceName: device.name, serviceSync: device.online ? undefined : scenario === "login" ? "login" : "restore" };
+    const expected = { ...session, deviceName: device.name, serviceSync: scenario === "online" ? undefined : scenario === "login" ? "login" : "restore" };
     assert.deepEqual(await win.evaluate(() => window.starts), [expected]);
     if (scenario === "online") {
       // Exercise the real settings-to-viewer IPC payload on Windows.
@@ -343,6 +488,7 @@ try {
       const hdr = win.getByRole("switch", { name: /HDR10/ });
       for (const [codec, hdr10] of [["auto", true], ["av1", false], ["h265", true]]) {
         await nav.getByRole("button", { name: "Streaming & input" }).click();
+        await win.locator("summary").filter({hasText: "Advanced video settings"}).click();
         if (codec === "auto") await hdr.click();
         else await win.getByRole("radio", { name: codec === "av1" ? "AV1" : "H.265" }).click();
         assert.equal(await hdr.getAttribute("aria-checked"), String(hdr10));
@@ -436,7 +582,7 @@ try {
       }
       return route.fulfill({ json: api[pathname] });
     }
-    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+    return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
   });
   await fresh.goto("http://localhost/?mode=desktop");
   await fresh.getByRole("button", { name: "Custom server address" }).click();
@@ -488,7 +634,7 @@ try {
       attempted.push(origin);
       return route.fulfill({ json: api[pathname] });
     }
-    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+    return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
   });
   await strict.goto("http://localhost/");
   await strict.getByText(/^Online ·/).waitFor();
@@ -548,7 +694,7 @@ try {
       return route.fulfill(searchParams.has("refresh") ? { status: 401, json: {} } : { status: 204 });
     }
     if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
-    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+    return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
   });
   await privatePage.goto("http://localhost/");
   await privatePage.getByLabel("Username", { exact: true }).fill("demo");

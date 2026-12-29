@@ -1,13 +1,13 @@
 import { tr } from "../../i18n/index.ts";
-import React, { useState } from "react";
+import React from "react";
 import { Button, InlineFeedback, Input, Switch } from "../ui";
 import { AdminSettings } from "../../lib/api";
-import { copyText } from "../../lib/copyText";
-import { isLoopbackServerUrl, normalizeServerUrl } from "../../lib/platform";
+import { ServerAddress } from "./ServerAddress";
 
 interface SetupNetworkStepProps {
   adminCfg: AdminSettings | null;
   serverUrl: string;
+  onAddress?: (address?: string) => void;
   publicHost: string;
   turnPublicPort: string;
   closeRegAfterSetup: boolean;
@@ -23,6 +23,7 @@ interface SetupNetworkStepProps {
 export function SetupNetworkStep({
   adminCfg,
   serverUrl,
+  onAddress,
   publicHost,
   turnPublicPort,
   closeRegAfterSetup,
@@ -34,14 +35,6 @@ export function SetupNetworkStep({
   onSkip,
   onSubmit,
 }: SetupNetworkStepProps) {
-  const [accessDraft, setAccessDraft] = useState(() => {
-    const url = normalizeServerUrl(serverUrl);
-    return url && !isLoopbackServerUrl(url) ? url : "";
-  });
-  const [copyHint, setCopyHint] = useState("");
-  const accessUrl = normalizeServerUrl(accessDraft);
-  const localAddress = accessUrl !== null && isLoopbackServerUrl(accessUrl);
-
   const isPrivateRelay = Boolean(
     adminCfg?.relay_ip &&
       /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(adminCfg.relay_ip),
@@ -49,109 +42,79 @@ export function SetupNetworkStep({
 
   return (
     <form key="step-2" className="flex flex-col gap-4 animate-page-enter" onSubmit={onSubmit}>
-      <div className="flex flex-col gap-1.5">
-        <label className="flex flex-col gap-1.5 text-[12px] font-medium text-card-foreground">
-          {tr("setupDeviceAddress")}
-          <Input
-            inputMode="url"
-            value={accessDraft}
-            onChange={event => {
-              setAccessDraft(event.target.value);
-              setCopyHint("");
-            }}
-            placeholder="https://desk.example.com"
-            className="font-mono text-[12px]"
-          />
-        </label>
-        <p className="text-[11px] text-muted-foreground">
-          {tr(!accessDraft || localAddress ? "setupDeviceAddressLocal" : "setupDeviceAddressHelp")}
-        </p>
-        <div className="flex items-center gap-2">
-          <Button
-            size="xs"
-            disabled={!accessUrl || localAddress}
-            onClick={async () => {
-              if (!accessUrl || localAddress) return;
-              try {
-                await copyText(accessUrl);
-                setCopyHint(tr("copied"));
-              } catch {
-                setCopyHint(tr("copyPermissionError"));
-              }
-            }}
-          >
-            {tr("setupCopyDeviceAddress")}
-          </Button>
-          <span role="status" className="text-[11px] text-muted-foreground">{copyHint}</span>
-        </div>
-      </div>
+      <ServerAddress serverUrl={serverUrl} onAddress={onAddress} />
 
-      {adminCfg && (
-        <div className="rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1.5 text-[12px]">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-muted-foreground shrink-0">{tr("detectTurnSettings")}</span>
-            <span className="font-mono text-card-foreground break-all text-right">
-              {adminCfg.effective_turn_url || "—"}
-            </span>
-          </div>
-          {adminCfg.relay_ip && (
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-muted-foreground shrink-0">Relay IP</span>
-              <span className="font-mono text-card-foreground break-all text-right">
-                {adminCfg.relay_ip} · UDP {adminCfg.turn_port_range || "—"}
-              </span>
+      <details className="rounded-lg border border-border px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium">{tr("advancedSettings")}</summary>
+        <div className="mt-3 flex flex-col gap-3">
+          {adminCfg && (
+            <div className="rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1.5 text-[12px]">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-muted-foreground shrink-0">{tr("detectTurnSettings")}</span>
+                <span className="font-mono text-card-foreground break-all text-right">
+                  {adminCfg.effective_turn_url || "—"}
+                </span>
+              </div>
+              {adminCfg.relay_ip && (
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-muted-foreground shrink-0">Relay IP</span>
+                  <span className="font-mono text-card-foreground break-all text-right">
+                    {adminCfg.relay_ip} · UDP {adminCfg.turn_port_range || "—"}
+                  </span>
+                </div>
+              )}
+              {isPrivateRelay && (
+                <p className="text-[11px] text-warning-text pt-0.5">
+                  {tr("setupRelayWarning")}
+                </p>
+              )}
             </div>
           )}
-          {isPrivateRelay && (
-            <p className="text-[11px] text-warning-text pt-0.5">
-              {tr("setupRelayWarning")}
-            </p>
-          )}
+
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] font-medium text-card-foreground">
+              {tr("publicDomainIpOptional")}
+            </span>
+            <Input
+              type="text"
+              value={publicHost}
+              onChange={(e) => onPublicHostChange(e.target.value)}
+              placeholder={tr("detectedHostHint")}
+              className="font-mono text-[12px]"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] font-medium text-card-foreground">
+              {tr("publicStunTurnPortOptional")}
+            </span>
+            <Input
+              type="text"
+              inputMode="numeric"
+              value={turnPublicPort}
+              onChange={(e) => onTurnPortChange(e.target.value)}
+              placeholder={tr("setupPortHint")}
+              className="font-mono text-[12px]"
+            />
+          </label>
+
+          <div className="flex items-center justify-between gap-3 py-1">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[13px] font-medium text-card-foreground">
+                {tr("disableRegistrationRecommended")}
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                {tr("disableRegistrationHelp")}
+              </span>
+            </div>
+            <Switch
+              checked={closeRegAfterSetup}
+              onChange={onCloseRegChange}
+              label={tr("disableRegistration")}
+            />
+          </div>
         </div>
-      )}
-
-      <label className="flex flex-col gap-1.5">
-        <span className="text-[12px] font-medium text-card-foreground">
-          {tr("publicDomainIpOptional")}
-        </span>
-        <Input
-          type="text"
-          value={publicHost}
-          onChange={(e) => onPublicHostChange(e.target.value)}
-          placeholder={tr("detectedHostHint")}
-          className="font-mono text-[12px]"
-        />
-      </label>
-
-      <label className="flex flex-col gap-1.5">
-        <span className="text-[12px] font-medium text-card-foreground">
-          {tr("publicStunTurnPortOptional")}
-        </span>
-        <Input
-          type="text"
-          inputMode="numeric"
-          value={turnPublicPort}
-          onChange={(e) => onTurnPortChange(e.target.value)}
-          placeholder={tr("setupPortHint")}
-          className="font-mono text-[12px]"
-        />
-      </label>
-
-      <div className="flex items-center justify-between gap-3 py-1">
-        <div className="flex flex-col gap-0.5">
-          <span className="text-[13px] font-medium text-card-foreground">
-            {tr("disableRegistrationRecommended")}
-          </span>
-          <span className="text-[11px] text-muted-foreground">
-            {tr("disableRegistrationHelp")}
-          </span>
-        </div>
-        <Switch
-          checked={closeRegAfterSetup}
-          onChange={onCloseRegChange}
-          label={tr("disableRegistration")}
-        />
-      </div>
+      </details>
 
       {error && (
         <InlineFeedback tone="error" className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-xs animate-panel-enter">

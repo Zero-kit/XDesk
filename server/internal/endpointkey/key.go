@@ -1,5 +1,5 @@
-// Package endpointkey authenticates peers using a per-host key exchanged
-// outside signaling. It never accepts a password, account or device token.
+// Package endpointkey authenticates peers using a per-host key provided
+// by the host. It never accepts a password, account or device token.
 package endpointkey
 
 import (
@@ -19,7 +19,7 @@ import (
 
 const prefix = "xdp1_"
 
-var ErrPairing = errors.New("endpoint pairing required or invalid")
+var ErrPairing = errors.New("device verification failed")
 
 func decode(key string) ([]byte, error) {
 	if len(key) != len(prefix)+43 || !strings.HasPrefix(key, prefix) {

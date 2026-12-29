@@ -18,9 +18,14 @@ import (
 // ForDevice detects local configuration mistakes before a process is launched.
 // Only the server can authenticate the MAC and check the live grant.
 func ForDevice(token, id string) bool {
+	return DeviceOwner(token, id) != ""
+}
+
+// DeviceOwner selects local settings only. Authentication is performed by the server.
+func DeviceOwner(token, id string) string {
 	fields := strings.Split(token, ".")
 	if len(fields) != 3 || fields[0] != "xdh1" || fields[2] == "" || id == "" {
-		return false
+		return ""
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(fields[1])
 	var c struct {
@@ -28,7 +33,10 @@ func ForDevice(token, id string) bool {
 		Device string `json:"device"`
 		Grant  string `json:"grant"`
 	}
-	return err == nil && json.Unmarshal(raw, &c) == nil && c.User != "" && c.Device == id && strings.HasPrefix(c.Grant, "hostgrant_")
+	if err != nil || json.Unmarshal(raw, &c) != nil || c.Device != id || !strings.HasPrefix(c.Grant, "hostgrant_") {
+		return ""
+	}
+	return c.User
 }
 
 type HTTPError struct{ Status int }

@@ -17,6 +17,9 @@ var queryIndexes string
 
 const schemaVersion = 8
 
+// SchemaVersion is the SQLite user_version required after a successful Open.
+func SchemaVersion() int { return schemaVersion }
+
 // Each entry upgrades one version. The caller commits the whole upgrade only
 // after checking that the resulting database matches the current schema.
 var schemaMigrations = map[int]string{

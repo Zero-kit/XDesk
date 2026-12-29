@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/stream"
@@ -80,6 +81,15 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 					if signaling.ReadJSON(&msg) != nil {
 						return
 					}
+					if msg.Type == "account.pair.request" {
+						payload, err := endpointkey.SealAccountPairing(relayTestPairingKey, device, msg.Payload)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						incoming <- portforward.Signal{Type: "account.pair.response", SessionID: msg.SessionID, Payload: payload}
+						continue
+					}
 					if strings.HasSuffix(msg.Type, ".offer") || msg.Type == "relay.request" {
 						if msg.Type != mode {
 							incoming <- portforward.Signal{Type: "port_forward.error", Purpose: portforward.Purpose,
@@ -127,7 +137,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			port := sharedForwardTestPort(t)
 			rule := portforward.Rule{Protocol: portforward.ProtocolTCP, ID: "rule", Device: device, TargetHost: "127.0.0.1", LocalPort: port, ListenAllIPv4: mode == "relay.request",
 				TargetPort: uint16(target.Addr().(*net.TCPAddr).Port)}
-			controller := portforward.NewController([]portforward.Rule{rule}, portforward.NewDialer(ts.URL, token, func(string) string { return relayTestPairingKey }), func([]portforward.Rule) error { return nil })
+			controller := portforward.NewController([]portforward.Rule{rule}, portforward.NewDialer(ts.URL, token), func([]portforward.Rule) error { return nil })
 			defer controller.Close("test_end")
 			if err := controller.Enable(ctx, rule.ID); err != nil {
 				t.Fatal(err)
@@ -407,7 +417,7 @@ func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, base
 		"target_port": target.Addr().(*net.TCPAddr).Port,
 	})
 	id := created["id"].(string)
-	controller := portforward.NewController(nil, portforward.NewDialer(baseURL, viewer, func(string) string { return relayTestPairingKey }), nil)
+	controller := portforward.NewController(nil, portforward.NewDialer(baseURL, viewer), nil)
 	defer controller.Close("test_end")
 	apply := func(mutation map[string]any) {
 		t.Helper()

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 var Version = product.Version
 
 type Config struct {
+	InstallerDir        string
 	SetupDigest         *[32]byte
 	Addr                string
 	DBPath              string
@@ -49,6 +51,7 @@ type Config struct {
 }
 
 type Server struct {
+	installers     installerStore
 	releases       releaseCache
 	cfg            Config
 	store          *store.Store
@@ -92,6 +95,7 @@ func NewServer(cfg Config, st *store.Store) *Server {
 		loginAccounts:  newAuthRateLimiter(),
 		sharedTURNPort: cfg.TURNPort == addrPort,
 	}
+	s.installers = newInstallerStore(cfg.InstallerDir, Version)
 	s.setupDigest.Store(cfg.SetupDigest)
 	s.cfg.SetupDigest = nil
 	s.handler = s.routes()
@@ -125,6 +129,8 @@ func (s *Server) routes() http.Handler {
 
 	// Public endpoints
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/installers", s.handleInstallers)
+	mux.HandleFunc("GET /api/installers/{version}/{name}", s.handleInstallerDownload)
 	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 
@@ -135,6 +141,7 @@ func (s *Server) routes() http.Handler {
 	// Authenticated endpoints
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/ice", s.handleICE)
+	authed.HandleFunc("GET /api/releases/{channel}", s.handleReleaseCatalog)
 	authed.HandleFunc("GET /api/auth/totp", s.handleFactor)
 	authed.HandleFunc("POST /api/auth/totp", s.handleFactor)
 	authed.HandleFunc("GET /api/auth/me", s.handleMe)
@@ -167,6 +174,7 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /api/devices/{id}/assistance", s.handleAssistance)
 	authed.HandleFunc("DELETE /api/devices/{id}/assistance", s.handleAssistance)
 	authed.HandleFunc("POST /api/devices/{id}/host-credential", s.handleHostCredential)
+	authed.HandleFunc("POST /api/devices/{id}/account-pairing", s.handleAccountPairing)
 	authed.HandleFunc("DELETE /api/devices/{id}/host-credential", s.handleRevokeHostCredential)
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)
 	authed.HandleFunc("DELETE /api/devices/{id}", s.handleDeleteDevice)
@@ -177,6 +185,7 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 
 	authed.HandleFunc("GET /api/admin/settings", s.handleGetAdminSettings)
+	authed.HandleFunc("GET /api/admin/upgrade-check", s.handleUpgradeCheck)
 	authed.HandleFunc("PATCH /api/admin/settings", s.handlePatchAdminSettings)
 	authed.HandleFunc("POST /api/admin/test-relay", s.handleAdminTestRelay)
 	authed.HandleFunc("GET /api/admin/users", s.handleAdminListUsers)
@@ -197,6 +206,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
 		"version":           Version,
+		"revision":          sourceRevision(),
+		"build_sha256":      buildDigest(),
+		"schema_version":    store.SchemaVersion(),
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})
@@ -264,6 +276,13 @@ func envUint16(key string, fallback uint16) uint16 {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--check-upgrade" {
+		os.Exit(inspectUpgrade(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
+		fmt.Println(buildDescription())
+		return
+	}
 	addr := envOr("XDESK_ADDR", ":8080")
 	if len(os.Args) == 2 && os.Args[1] == "-healthcheck" {
 		if err := checkWebHealth(addr); err != nil {
@@ -271,6 +290,7 @@ func main() {
 		}
 		return
 	}
+	log.Print(buildDescription())
 	web, err := loadWebTLS()
 	if err != nil {
 		log.Fatalf("configure web TLS: %v", err)
@@ -281,6 +301,7 @@ func main() {
 	}
 	jwtSecret := envOr("XDESK_JWT_SECRET", "")
 	cfg := Config{
+		InstallerDir:        envOr("XDESK_INSTALLERS_DIR", ""),
 		Addr:                addr,
 		DBPath:              webDBPath(),
 		JWTSecret:           jwtSecret,

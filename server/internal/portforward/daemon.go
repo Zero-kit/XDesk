@@ -3,13 +3,9 @@ package portforward
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -38,14 +34,7 @@ func RunController(ctx context.Context, server, token, path string, in io.Reader
 	if path == "" || token == "" {
 		return errors.New("missing controller session")
 	}
-	controller := NewController(nil, NewDialer(server, token, func(device string) string {
-		// Re-read the local key on each dial. Pairings are never part of synced rules.
-		b, err := os.ReadFile(filepath.Join(path+".pairs", fmt.Sprintf("%x", sha256.Sum256([]byte(device)))))
-		if err != nil {
-			return ""
-		}
-		return string(b)
-	}), func([]Rule) error { return ErrInvalidRule })
+	controller := NewController(nil, NewDialer(server, token), func([]Rule) error { return ErrInvalidRule })
 	local, err := openLocalTemplates(path+".runtime", controller)
 	if err != nil {
 		return err

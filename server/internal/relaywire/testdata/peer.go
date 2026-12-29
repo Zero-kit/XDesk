@@ -10,6 +10,15 @@ import (
 func main() {
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	const key = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	var request json.RawMessage
+	if in.Decode(&request) != nil {
+		panic("account request")
+	}
+	packet, err := endpointkey.SealAccountPairing(key, "interop", request)
+	if err != nil {
+		panic("account reply")
+	}
+	out.Encode(packet)
 	s, _ := relaywire.New(true)
 	out.Encode(s.Hello())
 	var b []byte

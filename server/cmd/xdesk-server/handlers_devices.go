@@ -23,7 +23,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	controllers := s.hub.OnlineMobileControllers(claims.UserID)
 	for i := range devices {
-		devices[i].Online, devices[i].PrivacyActive = s.hub.HostPresence(claims.UserID, devices[i].ID)
+		s.hub.ApplyHostPresence(claims.UserID, &devices[i])
 		devices[i].ControllerOnline = controllers[devices[i].ID]
 		if devices[i].Online {
 			devices[i].CPUPercent, devices[i].MemPercent = s.hub.GetHostMetrics(claims.UserID, devices[i].ID)
@@ -156,7 +156,7 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	if !dev.AllowRemoteControl {
 		s.hub.DisconnectHost(claims.UserID, dev.ID)
 	}
-	dev.Online, dev.PrivacyActive = s.hub.HostPresence(claims.UserID, dev.ID)
+	s.hub.ApplyHostPresence(claims.UserID, &dev)
 	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
@@ -209,7 +209,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	if !dev.AllowRemoteControl {
 		s.hub.DisconnectHost(claims.UserID, dev.ID)
 	}
-	dev.Online, dev.PrivacyActive = s.hub.HostPresence(claims.UserID, dev.ID)
+	s.hub.ApplyHostPresence(claims.UserID, &dev)
 	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})

@@ -58,18 +58,20 @@ type HostMetrics struct {
 }
 
 type peer struct {
-	id             string
-	userID         string
-	sessionID      string
-	expires        time.Time
-	role           string // "host" | "controller"
-	deviceID       string
-	mobileDeviceID string
-	mobileHost     bool
-	assistance     bool
-	privacyActive  bool // protected by Hub.mu, only valid for this host connection
-	sourceDevice   string
-	remoteIP       string
+	id                string
+	userID            string
+	sessionID         string
+	expires           time.Time
+	role              string // "host" | "controller"
+	deviceID          string
+	mobileDeviceID    string
+	mobileHost        bool
+	assistance        bool
+	filesAvailable    *bool
+	terminalAvailable *bool
+	privacyActive     bool // protected by Hub.mu, only valid for this host connection
+	sourceDevice      string
+	remoteIP          string
 	// Route identity and audit ownership are protected by Hub.mu.
 	auditSessionID string
 	auditTargetID  string
@@ -103,6 +105,7 @@ func wsClientIP(r *http.Request) string {
 type userRoom struct {
 	hosts       map[string]*peer // deviceID -> host peer
 	controllers map[string]*peer // peerID -> controller peer
+	pairings    map[string]pendingPairing
 }
 
 type Hub struct {
@@ -146,6 +149,28 @@ func (h *Hub) HostPresence(userID, deviceID string) (online, privacyActive bool)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.rooms[userID].hostPresence(deviceID)
+}
+
+// ApplyHostPresence reads a single snapshot. Never persist the optional tool
+// hints or carry them across disconnects and host replacements.
+func (h *Hub) ApplyHostPresence(userID string, device *store.Device) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	room := h.rooms[userID]
+	device.Online, device.PrivacyActive = room.hostPresence(device.ID)
+	device.FilesAvailable, device.TerminalAvailable = nil, nil
+	if device.Online {
+		p := room.hosts[device.ID]
+		device.FilesAvailable, device.TerminalAvailable = p.filesAvailable, p.terminalAvailable
+	}
+}
+
+func toolHint(values []string) *bool {
+	if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+		return nil
+	}
+	enabled := values[0] == "true"
+	return &enabled
 }
 
 func (room *userRoom) hostPresence(deviceID string) (online, privacyActive bool) {
@@ -334,6 +359,12 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	mobileHost := false
 	if role == "host" {
+		// Old hosts cannot verify a new controller through the account.
+		// Reject them before presence, previews or relay routing are enabled.
+		if len(query["account_access"]) != 1 || query.Get("account_access") != "1" {
+			http.Error(w, `{"error":"host_upgrade_required"}`, http.StatusUpgradeRequired)
+			return
+		}
 		device, err := h.store.GetDevice(claims.UserID, deviceID)
 		if err != nil {
 			http.Error(w, `{"error":"device_not_found"}`, http.StatusNotFound)
@@ -390,6 +421,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		conn:           conn,
 		sendCh:         make(chan []byte, 64),
 		done:           make(chan struct{}),
+	}
+
+	if role == "host" && !mobileHost {
+		p.filesAvailable = toolHint(query["files"])
+		p.terminalAvailable = toolHint(query["terminal"])
 	}
 
 	// Queue the greeting before registration can enqueue a device update or offer.
@@ -590,6 +626,8 @@ func (h *Hub) readLoop(p *peer) {
 			h.completeWake(p, msg)
 		case "device.command.ack":
 			h.completeDevicePower(p, msg)
+		case "account.pair.response":
+			h.completeAccountPairing(p, msg)
 		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "host.disconnect", "relay.request", "quic.offer", "quic.answer", "port_forward.error", "port_forward.accepted", "port_forward.revoked", "port_forward.audit":
 			h.relaySignaling(p, msg)
 		case "ping":

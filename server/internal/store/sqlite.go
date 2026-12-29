@@ -55,6 +55,8 @@ type Device struct {
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
 	PrivacyActive      bool   `json:"privacy_active"`
+	FilesAvailable     *bool  `json:"files_available,omitempty"`
+	TerminalAvailable  *bool  `json:"terminal_available,omitempty"`
 	ControllerOnline   bool   `json:"controller_online"`
 	ActiveClients      int    `json:"active_clients"`
 	CPUPercent         *int   `json:"cpu_percent,omitempty"`

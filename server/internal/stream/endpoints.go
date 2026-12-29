@@ -17,7 +17,7 @@ func websocketBase(server string) string {
 }
 
 func HostSignalURL(server, deviceID string) string {
-	return websocketBase(server) + "/ws?role=host&device_id=" + url.QueryEscape(deviceID)
+	return websocketBase(server) + "/ws?role=host&account_access=1&device_id=" + url.QueryEscape(deviceID)
 }
 
 func ControllerSignalURL(server string) string {

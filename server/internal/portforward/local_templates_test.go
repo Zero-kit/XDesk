@@ -9,7 +9,7 @@ func TestLocalOptionsRemainIndependentAcrossControllers(t *testing.T) {
 	cloud := Rule{Protocol: ProtocolTCP, ID: "rule", Device: "host", LocalPort: 5432, TargetPort: 5432, ListenAllIPv4: true}
 	dir := t.TempDir()
 	open := func(file string) *localTemplates {
-		controller := NewController(nil, NewDialer("http://127.0.0.1", "test", func(string) string { return "" }), func([]Rule) error {
+		controller := NewController(nil, NewDialer("http://127.0.0.1", "test"), func([]Rule) error {
 			t.Fatal("cloud options used the controller persistence callback")
 			return nil
 		})

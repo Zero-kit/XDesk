@@ -84,6 +84,10 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	if code != 200 || health["status"] != "ok" {
 		t.Fatalf("unexpected health response: %d %v", code, health)
 	}
+	if health["schema_version"] != float64(store.SchemaVersion()) || health["version"] != Version ||
+		health["revision"] != sourceRevision() || health["build_sha256"] != buildDigest() || len(buildDigest()) != 64 {
+		t.Fatalf("missing server build information: %v", health)
+	}
 	if _, leaked := health["ice_servers"]; leaked {
 		t.Fatalf("expected /api/health not to expose ice_servers publicly")
 	}

@@ -355,11 +355,27 @@ func (s *controllerSignal) next(ctx context.Context, kind string) (Signal, error
 	}
 }
 
-func NewDialer(server, token string, lookup func(string) string) DialTransport {
+func NewDialer(server, token string) DialTransport {
 	return func(ctx context.Context, rule Rule) (Transport, error) {
-		key := lookup(rule.Device)
-		if !endpointkey.Valid(key) {
-			return nil, ErrProtocol
+		// Rules can be enabled from an existing window after a restart. Verify
+		// the current host once per connection, before trying transport routes.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		key, err := stream.RequestAccountKey(ctx, server, token, rule.Device)
+		if err != nil {
+			switch {
+			case ctx.Err() != nil:
+				return nil, ctx.Err()
+			case errors.Is(err, stream.ErrAccountAccessDenied):
+				return nil, ErrDisabled
+			case errors.Is(err, stream.ErrAccountSessionExpired):
+				return nil, ErrSessionExpired
+			case errors.Is(err, stream.ErrAccountHostOffline):
+				return nil, ErrOffline
+			default:
+				return nil, ErrProtocol
+			}
 		}
 		var lastErr error
 		for _, kind := range []string{"quic.offer", "rtc.offer", "relay.request"} {

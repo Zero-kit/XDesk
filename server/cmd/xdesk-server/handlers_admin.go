@@ -162,8 +162,8 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(strings.ToLower(req.Username))
-	if len(req.Username) < 2 || len(req.Password) < 6 {
-		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
+	if len(req.Username) < 2 {
+		writeErr(w, http.StatusBadRequest, "username_too_short")
 		return
 	}
 	if !validNewPassword(w, req.Password) {

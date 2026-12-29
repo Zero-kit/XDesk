@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/messages"
@@ -34,8 +35,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(strings.ToLower(req.Username))
-	if len(req.Username) < 2 || len(req.Password) < 6 {
-		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
+	if len(req.Username) < 2 {
+		writeErr(w, http.StatusBadRequest, "username_too_short")
 		return
 	}
 	if !validNewPassword(w, req.Password) {
@@ -188,10 +189,10 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 
 func validNewPassword(w http.ResponseWriter, password string) bool {
 	switch {
-	case len(password) < 6:
-		writeErr(w, http.StatusBadRequest, "password_min_6")
 	case len(password) > auth.MaxPasswordBytes:
 		writeErr(w, http.StatusBadRequest, "password_max_72_bytes")
+	case utf8.RuneCountInString(password) < 15:
+		writeErr(w, http.StatusBadRequest, "password_min_15")
 	default:
 		return true
 	}

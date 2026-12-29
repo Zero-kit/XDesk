@@ -90,7 +90,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	// 2. Register first user (becomes admin)
 	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
 		"username":    "admin",
-		"password":    "password123",
+		"password":    "password123-fixture",
 		"device_name": "Control-Mac",
 		"client_info": "OtherHost · macOS (arm64)",
 	})
@@ -383,7 +383,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	// 6. Admin user management (create, list, reset password, self-delete block, delete)
 	code, created := doJSON(t, "POST", ts.URL+"/api/admin/users", token, map[string]any{
 		"username": "family1",
-		"password": "initpass123",
+		"password": "initpass123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("admin create user failed: %d %v", code, created)
@@ -396,14 +396,14 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	}
 
 	code, _ = doJSON(t, "POST", ts.URL+"/api/admin/users/"+newUID+"/password", token, map[string]any{
-		"new_password": "resetpass456",
+		"new_password": "resetpass456-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("admin reset password failed: %d", code)
 	}
 	code, _ = doJSON(t, "POST", ts.URL+"/api/auth/login", "", map[string]any{
 		"username": "family1",
-		"password": "resetpass456",
+		"password": "resetpass456-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("login with reset password failed: %d", code)
@@ -428,7 +428,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	for _, row := range adminAudit {
 		if _, ok := want[row.Action]; ok {
 			want[row.Action] = true
-			if strings.Contains(row.Detail, "xpass") || strings.Contains(row.Detail, "initpass123") || strings.Contains(row.Detail, "resetpass456") {
+			if strings.Contains(row.Detail, "xpass") || strings.Contains(row.Detail, "initpass123-fixture") || strings.Contains(row.Detail, "resetpass456-fixture") {
 				t.Fatalf("credential appeared in audit action %s", row.Action)
 			}
 		}
@@ -456,7 +456,7 @@ func TestSharedPortAndPublicPortOverride(t *testing.T) {
 
 	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
 		"username": "admin",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("register failed: %d %v", code, reg)
@@ -533,7 +533,7 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	// User A registers and creates a device
 	code, regA := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
 		"username": "alice",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("register alice failed: %d %v", code, regA)
@@ -573,7 +573,7 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	// User B attempts to hijack Alice's device ID -> must be rejected with 403
 	code, regB := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
 		"username": "bob",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("register bob failed: %d %v", code, regB)
@@ -642,7 +642,7 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	ts1 := httptest.NewServer(srv1)
 	defer ts1.Close()
 
-	body, _ := json.Marshal(map[string]any{"username": "admin", "password": "password123"})
+	body, _ := json.Marshal(map[string]any{"username": "admin", "password": "password123-fixture"})
 	reqReg, _ := http.NewRequest("POST", ts1.URL+"/api/auth/register", bytes.NewReader(body))
 	reqReg.Header.Set("Content-Type", "application/json")
 	reqReg.Header.Set("X-Forwarded-Host", "203.0.113.20:18080")
@@ -678,7 +678,7 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 
 	_, reg2 := doJSON(t, "POST", ts2.URL+"/api/auth/register", "", map[string]any{
 		"username": "admin",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	token2, _ := reg2["token"].(string)
 
@@ -743,7 +743,7 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 		t.Fatal(address)
 	}
 	app, api := setupTestServer(t)
-	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "turn-fixture", "password": "test-password"})
+	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "turn-fixture", "password": "test-password-fixture"})
 	if code != http.StatusOK {
 		t.Fatalf("register TURN fixture: %d", code)
 	}

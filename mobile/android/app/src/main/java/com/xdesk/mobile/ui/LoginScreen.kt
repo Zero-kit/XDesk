@@ -485,7 +485,7 @@ fun LoginScreen(
                                 value = password,
                                 onValueChange = { password = it },
                                 label = msgText(R.string.password),
-                                placeholder = msgText(R.string.password_at_least6_characters),
+                                placeholder = msgText(if (isRegister) R.string.password_at_least15_characters else R.string.password),
                                 isPassword = true,
                             )
                         }
@@ -509,7 +509,7 @@ fun LoginScreen(
                         ZincButton(
                             onClick = {
                                 if (loading || server.draft != null || server.health == null) return@ZincButton
-                                if (username.trim().length < 2 || password.length < 6) {
+                                if (username.trim().length < 2 || password.isEmpty()) {
                                     errorMsg = msgText(R.string.invalid_credentials_length)
                                     return@ZincButton
                                 }

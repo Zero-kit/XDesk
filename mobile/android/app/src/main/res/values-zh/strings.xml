@@ -18,7 +18,7 @@
     <string name="incorrect_username_or_password">"用户名或密码不正确"</string>
     <string name="registration_closed">"管理员已关闭新用户注册"</string>
     <string name="username_already_taken">"该用户名已注册"</string>
-    <string name="invalid_credentials_length">"请输入至少 2 位用户名且密码不少于 6 位"</string>
+    <string name="invalid_credentials_length">"请输入至少 2 位用户名并输入密码"</string>
     <string name="password_max_bytes">密码最多 72 字节（UTF-8）</string>
     <string name="audit_admin_create_user">创建用户</string>
     <string name="audit_admin_reset_password">重置用户密码</string>
@@ -196,13 +196,13 @@
     <string name="sign_out">"退出当前账号"</string>
     <string name="change_account_password">"修改账号密码"</string>
     <string name="confirm_change">"确认修改"</string>
-    <string name="password_too_short">"新密码长度至少 6 位"</string>
+    <string name="password_too_short">"新密码长度至少 15 位"</string>
     <string name="password_changed">"密码已修改"</string>
     <string name="change_failed">"修改失败"</string>
     <string name="password_change_help">"修改密码后将自动注销其他设备会话。"</string>
     <string name="current_password">"当前密码"</string>
     <string name="enter_current_password">"请输入当前密码"</string>
-    <string name="new_password_at_least6_characters">"新密码（至少 6 位）"</string>
+    <string name="new_password_at_least15_characters">"新密码（至少 15 位）"</string>
     <string name="enter_new_password">"请输入新密码"</string>
     <string name="remote_connection">"远程连接"</string>
     <string name="disconnect_label">"断开连接"</string>
@@ -355,7 +355,7 @@
     <string name="username">"用户名"</string>
     <string name="username_at_least2_characters">"输入用户名（至少 2 位）"</string>
     <string name="password">"密码"</string>
-    <string name="password_at_least6_characters">"输入访问密码（至少 6 位）"</string>
+    <string name="password_at_least15_characters">"输入访问密码（至少 15 位）"</string>
     <string name="enter_server_address_first">"请先填写服务端地址"</string>
     <string name="request_failed">"请求失败"</string>
     <string name="processing">"处理中…"</string>

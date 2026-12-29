@@ -70,7 +70,7 @@ func TestRelayProbeDeadlineAndAddress(t *testing.T) {
 
 func TestInvalidRelaySettingsCannotPartiallyApply(t *testing.T) {
 	_, api := setupTestServer(t)
-	_, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "settings-fixture", "password": "test-password"})
+	_, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "settings-fixture", "password": "test-password-fixture"})
 	token := login["token"].(string)
 	for field, bad := range map[string]string{"turn_public_port": "70000", "turn_url": "stun:wrong.example", "stun_url": "turn:wrong.example"} {
 		code, _ := doJSON(t, "PATCH", api.URL+"/api/admin/settings", token, map[string]any{

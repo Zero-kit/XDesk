@@ -1,6 +1,6 @@
 import { UpdateDownload } from "../components/UpdateDownload";
 import { sessionClient } from "../lib/sessionDisplay";
-import { passwordTooLong } from "../lib/password";
+import { passwordError } from "../lib/password";
 import { locale, tr } from "../i18n/index.ts";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import React, { useEffect, useId, useRef, useState } from "react";
@@ -161,8 +161,9 @@ export function LoginPage({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading || serverEditorOpen || !health) return;
-    if (passwordTooLong(password)) {
-      setError(tr("passwordTooLong"));
+    const issue = passwordError(password, isFirstSetup || isRegister);
+    if (issue) {
+      setError(tr(issue));
       return;
     }
     onLoginIntent();
@@ -355,11 +356,10 @@ export function LoginPage({
                   id={passwordId}
                   type={passwordVisible ? "text" : "password"}
                   required
-                  minLength={6}
                   autoComplete={isFirstSetup || isRegister ? "new-password" : "current-password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={tr("atLeast6Characters")}
+                  placeholder={tr(isFirstSetup || isRegister ? "atLeast15Characters" : "password")}
                   className="h-10 pr-11 text-[14px] [&::-ms-reveal]:hidden"
                 />
                 <Button

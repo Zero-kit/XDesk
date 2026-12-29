@@ -16,7 +16,7 @@ func TestUpdatePolicyHTTP(t *testing.T) {
 		return response
 	}
 	token := call("POST", "/api/auth/register", "", map[string]any{
-		"username": "policy-owner", "password": "password123",
+		"username": "policy-owner", "password": "password123-fixture",
 	}, http.StatusOK)["token"].(string)
 	device := map[string]any{"id": "mobile", "name": "Mobile", "os": "Android", "allow_remote_control": false}
 	call("POST", "/api/devices/register", token, device, http.StatusOK)
@@ -42,7 +42,7 @@ func TestUpdatePolicyHTTP(t *testing.T) {
 	}, http.StatusBadRequest)
 
 	other := call("POST", "/api/auth/login", "", map[string]any{
-		"username": "policy-owner", "password": "password123",
+		"username": "policy-owner", "password": "password123-fixture",
 	}, http.StatusOK)["token"].(string)
 	call("POST", "/api/update-device/bind", other, map[string]any{
 		"device_id": "mobile", "device_credential": "04c6155f-08cb-40d2-b187-f664b938be76",

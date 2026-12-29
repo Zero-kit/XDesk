@@ -23,7 +23,7 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 	registerUser := func(username string) string {
 		t.Helper()
 		return call("POST", "/api/auth/register", "", map[string]string{
-			"username": username, "password": "password123",
+			"username": username, "password": "password123-fixture",
 		}, http.StatusOK)["token"].(string)
 	}
 	token := registerUser("mobile-presence")

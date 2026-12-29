@@ -18,7 +18,7 @@
     <string name="incorrect_username_or_password">"Incorrect username or password"</string>
     <string name="registration_closed">"Registration disabled by administrator"</string>
     <string name="username_already_taken">"Username already taken"</string>
-    <string name="invalid_credentials_length">"Enter at least 2 characters for your username and 6 for your password"</string>
+    <string name="invalid_credentials_length">"Enter at least 2 characters for your username and enter your password"</string>
     <string name="password_max_bytes">Password must be at most 72 bytes (UTF-8)</string>
     <string name="audit_admin_create_user">Create user</string>
     <string name="audit_admin_reset_password">Reset user password</string>
@@ -197,13 +197,13 @@
     <string name="sign_out">"Sign out"</string>
     <string name="change_account_password">"Change account password"</string>
     <string name="confirm_change">"Confirm change"</string>
-    <string name="password_too_short">"New password must be at least 6 characters"</string>
+    <string name="password_too_short">"New password must be at least 15 characters"</string>
     <string name="password_changed">"Password changed"</string>
     <string name="change_failed">"Change failed"</string>
     <string name="password_change_help">"Changing your password signs out other devices."</string>
     <string name="current_password">"Current password"</string>
     <string name="enter_current_password">"Enter current password"</string>
-    <string name="new_password_at_least6_characters">"New password (at least 6 characters)"</string>
+    <string name="new_password_at_least15_characters">"New password (at least 15 characters)"</string>
     <string name="enter_new_password">"Enter new password"</string>
     <string name="remote_connection">"Remote connection"</string>
     <string name="disconnect_label">"Disconnect"</string>
@@ -356,7 +356,7 @@
     <string name="username">"Username"</string>
     <string name="username_at_least2_characters">"Username (at least 2 characters)"</string>
     <string name="password">"Password"</string>
-    <string name="password_at_least6_characters">"Password (at least 6 characters)"</string>
+    <string name="password_at_least15_characters">"Password (at least 15 characters)"</string>
     <string name="enter_server_address_first">"Enter server address first"</string>
     <string name="request_failed">"Request failed"</string>
     <string name="processing">"Processing…"</string>

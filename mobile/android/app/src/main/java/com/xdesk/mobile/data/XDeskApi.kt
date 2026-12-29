@@ -253,7 +253,7 @@ class XDeskApi(
     ): Result<AuthSession> =
         withContext(Dispatchers.IO) {
             runCatching {
-                require(password.encodeToByteArray().size <= 72) { msgText(R.string.password_max_bytes) }
+                passwordError(password, creating = path == "/api/auth/register")?.let { error(msgText(it)) }
                 val base = normalizeUrl(serverUrl)
                 val body = buildJsonObject {
                     put("username", username.trim())
@@ -278,7 +278,8 @@ class XDeskApi(
                                 "invalid_credentials" -> msgText(R.string.incorrect_username_or_password)
                                 "registration_closed" -> msgText(R.string.registration_closed)
                                 "username_already_exists" -> msgText(R.string.username_already_taken)
-                                "invalid_username_or_password_min_6" -> msgText(R.string.invalid_credentials_length)
+                                "password_min_15" -> msgText(R.string.password_too_short)
+                                "username_too_short", "invalid_username_or_password_min_6" -> msgText(R.string.invalid_credentials_length)
                                 "password_max_72_bytes" -> msgText(R.string.password_max_bytes)
                                 "too_many_requests" -> msgText(R.string.rate_limited)
                                 else -> msgText(R.string.request_http, resp.code)
@@ -623,6 +624,7 @@ class XDeskApi(
     }
 
     suspend fun changePassword(session: AuthSession, currentPassword: String, newPassword: String): Result<Unit> {
+        passwordError(newPassword, creating = true)?.let { return Result.failure(IllegalArgumentException(msgText(it))) }
         val body = buildJsonObject {
             put("current_password", currentPassword)
             put("new_password", newPassword)

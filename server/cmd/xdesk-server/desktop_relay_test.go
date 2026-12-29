@@ -15,7 +15,7 @@ import (
 
 func TestIdleSignalingClosesOnTokenExpiration(t *testing.T) {
 	app, server := setupTestServer(t)
-	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"username": "expiry-fixture", "password": "test-password"})
+	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"username": "expiry-fixture", "password": "test-password-fixture"})
 	if code != http.StatusOK {
 		t.Fatalf("register: %d", code)
 	}
@@ -78,7 +78,7 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 		}
 		return data
 	}
-	credentials := map[string]string{"username": "relay-fixture", "password": "test-password"}
+	credentials := map[string]string{"username": "relay-fixture", "password": "test-password-fixture"}
 	account := request("POST", "/api/auth/register", "", credentials)
 	hostToken := account["token"].(string)
 	controllerToken := request("POST", "/api/auth/login", "", credentials)["token"].(string)
@@ -256,7 +256,7 @@ func TestPrivateDesktopRelayHandover(t *testing.T) {
 
 func TestSignalingRequiresExactlyOneRole(t *testing.T) {
 	_, server := setupTestServer(t)
-	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"username": "protocol-check", "password": "test-password"})
+	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"username": "protocol-check", "password": "test-password-fixture"})
 	if code != http.StatusOK {
 		t.Fatalf("register: %d", code)
 	}

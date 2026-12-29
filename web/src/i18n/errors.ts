@@ -37,6 +37,8 @@ const messages: Record<string, MessageKey> = {
   device_wake_failed: "wakeFailed",
   device_wake_timeout: "wakeTimeout",
   no_online_relay_host: "wakeRelayRequired",
+  username_too_short: "invalidCredentialsLength",
+  password_min_15: "passwordTooShort",
   password_min_6: "passwordTooShort",
   password_max_72_bytes: "passwordTooLong",
   registration_closed: "registrationClosed",

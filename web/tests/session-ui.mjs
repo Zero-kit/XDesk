@@ -230,7 +230,7 @@ try {
   await page.getByRole("button", { name: "Update password" }).click();
   await page.getByRole("alert").filter({ hasText: "Password must be at most 72 bytes (UTF-8)" }).waitFor();
   assert.equal(passwordPosts, 0);
-  await page.getByLabel(/New password/).fill("new-password");
+  await page.getByLabel(/New password/).fill("new-password-example");
   await submitTwice("**/api/auth/password", page.getByRole("button", { name: "Update password" }));
   await page.getByRole("status").filter({ hasText: "Password updated" }).waitFor();
   const signOutSession = page.getByRole("button", { name: "Sign out", exact: true }).first();
@@ -262,7 +262,7 @@ try {
   await page.getByRole("status").filter({ hasText: "Account created" }).waitFor();
   const userRow = page.getByText("remote-user", { exact: true }).locator("../..");
   await userRow.getByRole("button", { name: "Reset password" }).click();
-  await userRow.getByPlaceholder("New password (6+ characters)").fill("reset-password");
+  await userRow.getByPlaceholder("New password (15+ characters)").fill("reset-password-example");
   await submitTwice("**/api/admin/users/new/password", userRow.getByRole("button", { name: "Confirm" }));
   await page.getByRole("status").filter({ hasText: "Password reset" }).waitFor();
   await userRow.getByRole("button", { name: "Delete" }).click();

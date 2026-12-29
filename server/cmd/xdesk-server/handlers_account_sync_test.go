@@ -21,7 +21,7 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 		return out
 	}
 	register := func(name string) string {
-		return request("POST", "/api/auth/register", "", map[string]any{"username": name, "password": "password123"}, 200)["token"].(string)
+		return request("POST", "/api/auth/register", "", map[string]any{"username": name, "password": "password123-fixture"}, 200)["token"].(string)
 	}
 	a, b := register("alice"), register("bob")
 	const snapshot = "/api/account/sync"
@@ -95,7 +95,7 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 	if other["sync_rev"] != float64(0) || other["preferences"].(map[string]any)["theme"] != nil || len(other["device_preferences"].([]any)) != 0 {
 		t.Fatalf("cross-account preference leak: %v", other)
 	}
-	android := request("POST", "/api/auth/login", "", map[string]any{"username": "alice", "password": "password123"}, 200)["token"].(string)
+	android := request("POST", "/api/auth/login", "", map[string]any{"username": "alice", "password": "password123-fixture"}, 200)["token"].(string)
 	androidSocket, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + android}})
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestAccountTemplatesOwnershipAndCascade(t *testing.T) {
 		return data
 	}
 	signup := func(user string) string {
-		return send("POST", "/api/auth/register", "", map[string]any{"username": user, "password": "password123"}, 200)["token"].(string)
+		return send("POST", "/api/auth/register", "", map[string]any{"username": user, "password": "password123-fixture"}, 200)["token"].(string)
 	}
 	owner, other := signup("alice"), signup("bob")
 	send("POST", "/api/devices/register", owner, map[string]any{"id": "target", "name": "Target"}, 200)
@@ -230,7 +230,7 @@ func TestTouchLayoutFreshLoginAndIndependentDirections(t *testing.T) {
 		}
 		return result
 	}
-	credentials := map[string]any{"username": "touch-owner", "password": "password123"}
+	credentials := map[string]any{"username": "touch-owner", "password": "password123-fixture"}
 	desktop := call("POST", "/api/auth/register", "", credentials)["token"].(string)
 	call("POST", "/api/devices/register", desktop, map[string]any{"id": "desktop", "name": "Desktop"})
 	call("PATCH", "/api/account/preferences", desktop, map[string]any{"theme": "dark"})

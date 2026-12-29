@@ -6,7 +6,7 @@ import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useSubmitLock } from "../hooks/useSubmitLock";
-import { passwordTooLong } from "../lib/password";
+import { passwordError } from "../lib/password";
 import React, { useCallback, useEffect, useState } from "react";
 import { LogOut, Trash2 } from "lucide-react";
 import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
@@ -82,8 +82,9 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     await passwordSubmit.run(async (signal) => {
-      if (passwordTooLong(newPw)) {
-        setPwMsg({ kind: "error", text: () => tr("passwordTooLong") });
+      const issue = passwordError(newPw, true);
+      if (issue) {
+        setPwMsg({ kind: "error", text: () => tr(issue) });
         return;
       }
       setPwMsg(null);
@@ -168,8 +169,8 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
             <Input type="password" required readOnly={passwordSubmit.pending} value={curPw} onChange={(e) => setCurPw(e.target.value)} />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-muted-foreground">{tr("newPasswordAtLeast6Characters")}</span>
-            <Input type="password" required minLength={6} readOnly={passwordSubmit.pending} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+            <span className="text-[12px] text-muted-foreground">{tr("newPasswordAtLeast15Characters")}</span>
+            <Input type="password" required readOnly={passwordSubmit.pending} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
           </label>
           <Button type="submit" variant="primary" size="md" disabled={passwordSubmit.pending}>
             {tr("updatePassword")}

@@ -36,7 +36,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
 			defer cancel()
 			code, registered := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]string{
-				"username": "forwarder", "password": "password123",
+				"username": "forwarder", "password": "password123-fixture",
 			})
 			if code != http.StatusOK {
 				t.Fatalf("register: %d %v", code, registered)
@@ -384,7 +384,7 @@ func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, base
 		}
 		return data
 	}
-	viewer := request("POST", "/api/auth/login", "", map[string]string{"username": "forwarder", "password": "password123"})["token"].(string)
+	viewer := request("POST", "/api/auth/login", "", map[string]string{"username": "forwarder", "password": "password123-fixture"})["token"].(string)
 	socket, _, err := websocket.DefaultDialer.DialContext(ctx, stream.ControllerSignalURL(baseURL),
 		http.Header{"Authorization": {"Bearer " + viewer}})
 	if err != nil {

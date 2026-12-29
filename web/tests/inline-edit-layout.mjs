@@ -89,7 +89,7 @@ try {
       await confirm.click();
       const error = page.locator(".settings-page [role=alert]");
       await error.waitFor();
-      await password.fill("fixture-only");
+      await password.fill("fixture-only-password");
       await confirm.click();
       const success = page.locator(".settings-page [role=status]");
       await success.waitFor();

@@ -3,9 +3,13 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/auth"
+	"xdesk/server/internal/store"
 )
 
 func TestPasswordByteLimitAndNormalizedLogin(t *testing.T) {
@@ -48,5 +52,45 @@ func TestAuthLimiterBoundsKeysWithoutEvictingLiveWindows(t *testing.T) {
 	limiter.nextSweep = time.Time{}
 	if !limiter.allow("new", 1) || len(limiter.windows) != maxAuthWindows {
 		t.Fatal("did not reuse the expired slot")
+	}
+}
+
+func TestNewPasswordPolicy(t *testing.T) {
+	for _, tc := range []struct{ pw, err string }{
+		{"密码", "password_min_15"},
+		{strings.Repeat("a", 14), "password_min_15"},
+		{strings.Repeat("😀", 14), "password_min_15"},
+		{strings.Repeat("a", 15), ""},
+		{strings.Repeat("界", 15), ""},
+		{strings.Repeat("😀", 15), ""},
+		{strings.Repeat("界", 24), ""},
+		{strings.Repeat("👨‍👩‍👧‍👦", 3), "password_max_72_bytes"},
+	} {
+		w := httptest.NewRecorder()
+		if validNewPassword(w, tc.pw) != (tc.err == "") || !strings.Contains(w.Body.String(), tc.err) {
+			t.Errorf("expected %q for %d bytes, got %s", tc.err, len(tc.pw), w.Body.String())
+		}
+	}
+}
+
+func TestNewPasswordEntryPointsAndLegacyLogin(t *testing.T) {
+	srv, ts := setupTestServer(t)
+	hash, err := auth.HashPassword("密码")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = srv.store.RegisterUser(store.User{ID: "legacy", Username: "legacy", PasswordHash: hash, CreatedAt: time.Now().Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := doJSON(t, "POST", ts.URL+"/api/auth/login", "", map[string]string{"username": "legacy", "password": "密码"})
+	if code != 200 {
+		t.Fatalf("legacy login: %d", code)
+	}
+	for _, path := range []string{"/api/auth/register", "/api/auth/password", "/api/admin/users", "/api/admin/users/legacy/password"} {
+		code, body := doJSON(t, "POST", ts.URL+path, out["token"].(string), map[string]string{"username": "another", "password": "密码", "new_password": "密码", "current_password": "密码"})
+		if code != 400 || body["error"] != "password_min_15" {
+			t.Errorf("%s: %d %v", path, code, body)
+		}
 	}
 }

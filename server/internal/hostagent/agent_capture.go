@@ -87,7 +87,7 @@ func (a *Agent) publishCaptureState(ps *peerSession, generation chan struct{}) {
 	snapshot := state
 	state.Type = "stream.state"
 	state.OS = runtime.GOOS
-	state.CanSendCAD = canSendCtrlAltDel()
+	state.CanSendCAD = !ps.assistance() && canSendCtrlAltDel()
 	state.TargetKbps = state.Bitrate
 	if ps.abr != nil && supportsAdaptiveBitrate(state.Pipeline) {
 		state.TargetKbps = ps.abr.Current()
@@ -366,7 +366,9 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32, displays 
 		}
 		meter := newCaptureCounters(ps)
 		capCtx = context.WithValue(capCtx, captureCounterKey{}, meter)
-		go a.reportRates(capCtx, ps, meter)
+		if !ps.assistance() {
+			go a.reportRates(capCtx, ps, meter)
+		}
 		go func() {
 			defer a.captures.end(done)
 			defer capCancel()

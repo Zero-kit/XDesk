@@ -66,6 +66,7 @@ type peer struct {
 	deviceID       string
 	mobileDeviceID string
 	mobileHost     bool
+	assistance     bool
 	privacyActive  bool // protected by Hub.mu, only valid for this host connection
 	sourceDevice   string
 	remoteIP       string
@@ -109,6 +110,8 @@ type Hub struct {
 	rooms    map[string]*userRoom
 	forward  map[forwardKey]*forwardRoute
 	relays   map[forwardKey]*desktopRelayRoute
+	invites  map[[32]byte]assistanceInvite
+	assists  map[string]*desktopRelayRoute
 	metrics  map[string]HostMetrics
 	previews map[string]*devicePreview
 	power    map[string]pendingPower
@@ -123,6 +126,8 @@ func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 		rooms:    make(map[string]*userRoom),
 		forward:  make(map[forwardKey]*forwardRoute),
 		relays:   make(map[forwardKey]*desktopRelayRoute),
+		invites:  make(map[[32]byte]assistanceInvite),
+		assists:  make(map[string]*desktopRelayRoute),
 		metrics:  make(map[string]HostMetrics),
 		previews: make(map[string]*devicePreview),
 		power:    make(map[string]pendingPower),
@@ -384,6 +389,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		deviceID:       deviceID,
 		mobileDeviceID: mobileDeviceID,
 		mobileHost:     mobileHost,
+		assistance:     query.Get("assistance") == "1",
 		sourceDevice:   sourceDevice,
 		remoteIP:       wsClientIP(r),
 		conn:           conn,
@@ -609,6 +615,10 @@ func (h *Hub) readLoop(p *peer) {
 }
 
 func (h *Hub) relaySignaling(sender *peer, msg Message) {
+	if strings.HasPrefix(strings.TrimSpace(msg.SessionID), "assist_") {
+		h.relayAssistance(sender, msg)
+		return
+	}
 	if isForwardSignal(msg) {
 		h.relayForward(sender, msg)
 		return

@@ -19,6 +19,11 @@ import (
 
 func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
+	assist := assistanceID(slot.session)
+	if rootCtx.Err() != nil || slot.session != env.SessionID ||
+		assist && (!slot.assistanceApproved || !validAssistanceRequest(env)) {
+		return
+	}
 
 	mode, valid := stream.RelayTool(env.Payload)
 	if !valid {
@@ -48,11 +53,13 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	var abr *adaptation.Controller
 	if !headless {
 		videoCh = make(chan relayFrame, stream.RelayVideoQueueFrames)
-		audioCh = make(chan relayFrame, 4)
 		now := time.Now()
 		wsVideo = &wsSampleWriter{ctx: sessCtx, ch: videoCh, frameType: stream.RelayVideo, startTime: now}
 		videoTrack = wsVideo
-		audioTrack = &wsSampleWriter{ctx: sessCtx, ch: audioCh, frameType: stream.RelayAudio, startTime: now}
+		if !assist {
+			audioCh = make(chan relayFrame, 4)
+			audioTrack = &wsSampleWriter{ctx: sessCtx, ch: audioCh, frameType: stream.RelayAudio, startTime: now}
+		}
 		abr = adaptation.New(a.cfg.BitrateKbps)
 	}
 	ps := &peerSession{
@@ -70,6 +77,11 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		toolMode:           mode,
 	}
 
+	if assist {
+		ps.targetCodec = codecH264
+		ps.audioMuted.Store(true)
+		ps.setClipboardMode("off")
+	}
 	if wsVideo != nil {
 		wsVideo.refresh = func(r stream.RelayRefresh) { a.recoverRelayVideo(ps, r == stream.RelayCongested) }
 		wsVideo.keys = &ps.keysGenerated
@@ -126,7 +138,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 				frame.data[0] == stream.RelayAudio && (ps.audioMuted.Load() || time.Since(frame.at) > 80*time.Millisecond)) {
 				continue
 			}
-			if !writeBin(frame.data) {
+			if sessCtx.Err() != nil || !writeBin(frame.data) {
 				a.retirePeer(slot)
 				return
 			}
@@ -141,6 +153,10 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 			"os":   runtime.GOOS,
 		})
 		a.sendCtrlJSON(ps, readyMsg)
+	} else if assist {
+		// Screen video only. No audio, clipboard watcher, cursor sampler,
+		// automatic privacy mode or media settings from the remote side.
+		a.startCapture(ps, true)
 	} else {
 		a.muteFor(slot)
 		a.seedRelayMedia(ps, env.Payload)

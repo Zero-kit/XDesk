@@ -24,7 +24,7 @@ interface StreamStageOverlayProps {
   canvasRef: RefObject<HTMLCanvasElement>;
   canvasKey?: number;
   recovering: boolean;
-  onRetry: () => void;
+  onRetry?: () => void;
   onDisconnect: () => void;
 }
 
@@ -179,7 +179,7 @@ export function StreamStageOverlay({
               )}
             </div>
             <div className="flex flex-wrap justify-center items-center gap-2">
-              {connState === "error" && (
+              {connState === "error" && onRetry && (
                 <Button variant="primary" size="md" onClick={onRetry}>
                   <RefreshCw className="w-3.5 h-3.5" />
                   {tr("retryConnection")}

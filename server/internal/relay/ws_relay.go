@@ -279,15 +279,21 @@ func (s *wsRelaySession) closeBoth() {
 	})
 }
 
-// WSRelay pairs same-account host and controller WebSocket connections on /ws/relay
-// and forwards binary/text frames over a single TCP port.
+// A cross-account pair is scoped to the live grant, even if an unrelated
+// invitation later uses the same client-generated session ID.
+type relayRouteKey struct {
+	user, session string
+	grant         <-chan struct{}
+}
+
+// WSRelay forwards encrypted records between authorized endpoints.
 type WSRelay struct {
 	ValidateForward  func(userID, authSessionID, sessionID, role string) bool
 	AuthorizeDesktop func(userID, authSessionID, sessionID, role string) <-chan struct{}
 	authMgr          *auth.Manager
 	upgrader         websocket.Upgrader
 	mu               sync.Mutex
-	sessions         map[string]*wsRelaySession
+	sessions         map[relayRouteKey]*wsRelaySession
 }
 
 // NewWSRelay creates a single-port WebSocket media/control relay handler.
@@ -299,7 +305,7 @@ func NewWSRelay(authMgr *auth.Manager) *WSRelay {
 			WriteBufferSize: 64 * 1024,
 			CheckOrigin:     allowRelayOrigin,
 		},
-		sessions: make(map[string]*wsRelaySession),
+		sessions: make(map[relayRouteKey]*wsRelaySession),
 	}
 }
 
@@ -425,7 +431,12 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	})
 
 	me := newRelayPeer(conn, claims.UserID, claims.SessionID)
-	key := claims.UserID + ":" + sessionID
+	key := relayRouteKey{user: claims.UserID, session: sessionID}
+	pairTimeout := wsRelayPairTimeout
+	if strings.HasPrefix(sessionID, "assist_") {
+		key = relayRouteKey{grant: desktopDone}
+		pairTimeout = 45 * time.Second
+	}
 
 	r.mu.Lock()
 	sess := r.sessions[key]
@@ -466,7 +477,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	if pairedNow {
 		sess.markReady()
 	} else {
-		timer := time.NewTimer(wsRelayPairTimeout)
+		timer := time.NewTimer(pairTimeout)
 		select {
 		case <-sess.readyCh:
 			timer.Stop()

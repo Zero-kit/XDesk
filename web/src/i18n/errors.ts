@@ -2,6 +2,8 @@ import hostMessages from "../../../server/internal/messages/catalog.json" with {
 import { locale, type Locale, type MessageKey, tr } from "./index.ts";
 
 const messages: Record<string, MessageKey> = {
+  forbidden: "denied",
+  assistance_unavailable: "assistFailed",
   admin_required: "adminRequired",
   cannot_delete_self: "cannotDeleteSelf",
   db_error: "databaseError",

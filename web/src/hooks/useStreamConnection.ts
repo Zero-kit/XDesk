@@ -16,6 +16,7 @@ export type ConnState = "connecting" | "connected" | "error";
 
 interface UseStreamConnectionParams {
   deviceId: string;
+  assistanceCode?: string;
   fixedProfile: boolean;
   relayCanUpgrade: MutableRefObject<() => boolean>;
   iceServers: RTCIceServer[];
@@ -131,6 +132,14 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
   const retryConnection = (sock: SignalingSocket, message: string, noVideo = false) => {
     if (p.socketRef.current !== sock) return;
     p.setConnState("error");
+    if (p.assistanceCode) {
+      p.watchRef.current.failed = true;
+      p.socketRef.current = null;
+      sock.close();
+      p.wsRelayRef.current?.close();
+      p.setConnError(tr("assistEnded"));
+      return;
+    }
     p.setConnError(message + tr("reconnectingSuffix"), noVideo);
     p.retryRef.current.schedule(() => {
       if (p.socketRef.current === sock) startConnection();
@@ -235,6 +244,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       onError: (msg) => {
         if (p.watchRef.current !== relayWatch) return;
         relayWatch.failed = true;
+        if (p.assistanceCode) { retryConnection(sock, msg); return; }
         if (relayFirst.current && p.transportPrefRef.current === "auto") {
           relayFirst.current = false;
           startConnection();
@@ -257,7 +267,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
     const requested = sock.send({
       type: "relay.request",
-      payload: latest.current.fixedProfile ? undefined : latest.current.relayPreferences(),
+      payload: p.assistanceCode ? { code: p.assistanceCode } : latest.current.fixedProfile ? undefined : latest.current.relayPreferences(),
       to: p.deviceId,
       session_id: p.sessionIdRef.current,
     });
@@ -277,7 +287,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       p.socketRef.current?.close();
       closePeer(p.pcRef.current);
       if (p.videoRef.current) p.videoRef.current.srcObject = null;
-      p.sessionIdRef.current = "rtc_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      p.sessionIdRef.current = p.assistanceCode ? "assist_" + crypto.randomUUID() : "rtc_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
       p.wsRelayRef.current?.close();
       p.wsRelayRef.current = null;
       p.transportModeRef.current = "p2p";
@@ -301,6 +311,24 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     let promoted = !probe;
     let abandoned = false;
     if (!probe) p.socketRef.current = sock;
+
+    // The invitation is single-use. Never probe, hand over, or re-submit
+    // it on a signaling reconnect. The host must approve before media starts.
+    if (p.assistanceCode) {
+      let requested = false;
+      p.setConnStage(tr("assistWaiting"));
+      sock.onMessage(msg => {
+        if (p.socketRef.current !== sock || (msg.session_id && msg.session_id !== sessionID)) return;
+        if (msg.type === "ws.ready" && !requested) {
+          requested = true;
+          startWSRelayFallback(sock, tr("assistWaiting"));
+        } else if (["ws.ready", "protocol.error", "rtc.error", "host.disconnect"].includes(msg.type)) {
+          retryConnection(sock, tr("assistEnded"));
+        }
+      });
+      sock.connect();
+      return;
+    }
 
     const pc = new RTCPeerConnection({
       iceServers: probe ? directIceServers(latest.current.iceServers) : latest.current.iceServers,
@@ -741,7 +769,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     nextProbeAt.current = 0;
     // Mobile senders have no secondary capture or main-display listing,
     // so they cannot promote a relay-first connection to a direct route.
-    relayFirst.current = !p.fixedProfile;
+    relayFirst.current = !p.assistanceCode && !p.fixedProfile;
     startConnection();
     return () => {
       releaseStandby();
@@ -774,7 +802,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     monitor.current = () => {
       if (probeCleanup.current && !p.relayCanUpgrade.current()) probeCleanup.current();
       if (document.hidden || !p.socketRef.current) return;
-      if (p.transportPrefRef.current === "auto" && p.transportModeRef.current === "ws-relay" &&
+      if (!p.assistanceCode && p.transportPrefRef.current === "auto" && p.transportModeRef.current === "ws-relay" &&
           !probeCleanup.current && performance.now() >= nextProbeAt.current && p.relayCanUpgrade.current() &&
           typeof p.videoRef.current?.requestVideoFrameCallback === "function") {
         openConnection(true);
@@ -810,6 +838,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
   }, []);
 
   const refreshCodec = () => {
+    if (p.assistanceCode) return false;
     // The 4:4:4 path uses AVC. Do not promote a candidate still configured
     // for an earlier format or silently switch an existing RTP payload.
     probeCleanup.current?.();

@@ -172,6 +172,9 @@ func (a *Agent) shutdownPeer(ps *peerSession) {
 }
 
 func (ps *peerSession) sendControl(ctx context.Context, payload []byte, binary, reliable bool) bool {
+	if ps.assistance() && !assistanceReply(payload, binary) {
+		return false
+	}
 	if ctx == nil {
 		ctx = ps.rootCtx
 		if ctx == nil {

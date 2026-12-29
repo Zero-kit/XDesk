@@ -238,6 +238,7 @@ export class WSRelayPlayer {
       this.pingTimer = null;
     }
     if (this.ws) {
+      this.ws.onready = null;
       this.ws.onopen = null;
       this.ws.onmessage = null;
       this.ws.onerror = null;
@@ -288,6 +289,9 @@ export class WSRelayPlayer {
       if (this.closed) return;
       opened = true;
       this.clearHandshakeTimer();
+    };
+    ws.onready = () => {
+      if (this.closed) return;
       this.startStatsLoop();
       this.opts.onOpen?.();
     };

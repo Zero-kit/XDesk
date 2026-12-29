@@ -40,7 +40,9 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	// Native WebRTC viewers use ctrl-reliable when input-rt isn't writable.
 	// Apply the same session and ordering checks as on the real-time channel.
 	if len(raw) > 0 && raw[0] == micTag {
-		hostMic.push(ps, raw)
+		if !ps.assistance() {
+			hostMic.push(ps, raw)
+		}
 		return
 	}
 	if stream.IsBinaryInput(raw) {
@@ -111,6 +113,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Y            float64 `json:"y"`
 	}
 	if err := json.Unmarshal(raw, &pkt); err != nil {
+		return
+	}
+	// Standby and the file clipboard are dispatched before the normal
+	// desktop/tool split, so enforce the narrower invitation first.
+	if ps.assistance() && !assistanceControl(pkt.Type) {
 		return
 	}
 	if pkt.Type == "stream.standby" && ps.relayWS != nil && !ps.headless && pkt.Standby != nil {

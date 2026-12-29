@@ -1,5 +1,15 @@
 // Each entry contains Simplified Chinese and English, in that order.
 export const catalog = {
+  assistance: ["临时远程协助", "Remote assistance"],
+  assistHint: ["双方使用同一服务器上的不同账号。被控电脑开启远程控制后可生成一次性码，5 分钟内有效。只发给可信的人，确认弹窗后对方可查看屏幕并操作键鼠。", "Use different accounts on the same server. Enable remote control on the host to issue a single-use code valid for 5 minutes. Share it only with someone you trust. Local approval grants screen, mouse and keyboard access."],
+  assistIssue: ["生成新协助码", "New invitation"],
+  assistStop: ["撤销邀请并结束协助", "Revoke and end assistance"],
+  assistFailed: ["操作失败，请确认本机在线且支持临时协助。", "Check that the local host is online and supports assistance."],
+  assistCode: ["输入对方的协助码", "Enter their invitation code"],
+  assistJoin: ["请求协助对方", "Offer assistance"],
+  assistSecure: ["请使用 HTTPS 或本机地址连接。", "Connect over HTTPS or localhost."],
+  assistWaiting: ["等待对方在电脑上确认…", "Waiting for approval on the other computer…"],
+  assistEnded: ["协助已结束或邀请失效。重新连接需要新的协助码。", "Assistance ended or the invitation expired. A new code is required to reconnect."],
   setupToken: ["初始化令牌", "Setup token"],
   setupTokenTip: ["从服务端启动日志或部署者处获取", "From the server administrator or startup logs"],
   setupUnavailable: ["初始化令牌无效或已完成初始化", "Setup token is invalid or setup is complete"],

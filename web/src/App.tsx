@@ -190,6 +190,7 @@ export function App() {
     };
   }, [mode, isSubWindow, user, hostConfig.allow_remote_control, hostServiceBusy]);
 
+  const [assistanceCode, setAssistanceCode] = useState<string>();
   const [activeStreamDevice, setActiveStreamDevice] = useState<(Pick<Device, "id" | "name" | "os"> & { viewOnly?: boolean }) | null>(null);
   const [activeToolTarget, setActiveToolTarget] = useState<{ device: Pick<Device, "id" | "name" | "os">; tool: HeadlessMode; returnToStream?: boolean } | null>(null);
   useEffect(() => {
@@ -470,6 +471,7 @@ export function App() {
     resetDevices();
     ++iceRequest.current;
     setIceServers([]);
+    setAssistanceCode(undefined);
     setActiveStreamDevice(null);
     setActiveToolTarget(null);
     setHostServiceDraft({});
@@ -605,10 +607,11 @@ export function App() {
           key={streamTarget.id}
           mode={mode}
           device={streamTarget}
+          assistanceCode={assistanceCode}
           initialViewOnly={activeStreamDevice?.viewOnly}
           iceServers={iceServers}
           prefs={preferencesForDevice(streamTarget.id, prefs)}
-          onDevicePrefsChange={stream => { updateDevicePreference(streamTarget.id, { stream }); }}
+          onDevicePrefsChange={assistanceCode ? undefined : stream => { updateDevicePreference(streamTarget.id, { stream }); }}
           onDisconnect={() => {
             if (streamDeviceId) {
               if (window.parent !== window) {
@@ -618,6 +621,7 @@ export function App() {
               closeWindow();
               return;
             }
+            setAssistanceCode(undefined);
             setActiveStreamDevice(null);
           }}
         />
@@ -683,6 +687,10 @@ export function App() {
                 localDeviceId={localDeviceId}
                 serverVersion={health?.version}
                 onRefresh={refreshDevices}
+                onAssist={code => {
+                  setAssistanceCode(code);
+                  setActiveStreamDevice({ id: "assistance", name: tr("assistance"), os: "desktop" });
+                }}
                 onConnect={handleConnectDevice}
                 onOpenTool={handleOpenTool}
                 onOpenHostSettings={() => closeInitialGuide("local-host")}

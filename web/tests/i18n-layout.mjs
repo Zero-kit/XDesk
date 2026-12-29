@@ -74,6 +74,10 @@ try {
       const data = component === "StreamHudBar"
         ? { session: { mode, deviceName: name, connState: "connected" }, display: { displays: [] }, audio: {}, clipboard: {}, input: {}, privacy: {}, quality: {} }
         : { ...props, mode, activeTab: tabs[component] };
+      if (component === "LocalHostPage") {
+        assert.equal(DEFAULT_HOST_CONFIG.virtual_display, false);
+        data.config = { ...DEFAULT_HOST_CONFIG, virtual_display: true, virtual_display_hz: 120 };
+      }
       for (const lang of ["en-US", "zh-CN"]) {
         setLanguage(lang);
         const view = h(View, data);

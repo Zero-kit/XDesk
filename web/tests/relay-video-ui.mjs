@@ -10,6 +10,16 @@ const worker = readdirSync(assets).find(name => /^wsRelayWorker-.*\.js$/.test(na
 assert.ok(worker, "Run npm run build before testing the video worker");
 const fixture = await build({
   bundle: true, write: false, format: "esm",
+  // Observe ownership of the decrypted buffer passed to the video worker.
+  // The encrypted wire and key confirmation are covered by secure-relay.test.
+  plugins: [{
+    name: "decoded-packet-fixture",
+    setup(plugin) {
+      plugin.onLoad({filter: /secureRelay\.ts$/}, () => ({
+        contents: "export class SecureRelay { constructor(url) { return new WebSocket(url); } }",
+      }));
+    },
+  }],
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), contents: `
     import { WSRelayPlayer } from "./src/lib/wsRelayPlayer";
@@ -54,7 +64,7 @@ try {
     window.WebSocket = class {
       static OPEN = 1;
       readyState = 1;
-      constructor() { window.socket = this; queueMicrotask(() => this.onopen()); }
+      constructor() { window.socket = this; queueMicrotask(() => { this.onopen(); this.onready(); }); }
       keyRequests = 0;
       send(packet) {
         if (packet[0] === 3 && JSON.parse(new TextDecoder().decode(packet.subarray(1))).type === "keyframe.req") {

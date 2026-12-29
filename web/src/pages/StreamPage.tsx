@@ -44,9 +44,10 @@ interface StreamPageProps {
   onDevicePrefsChange?: (next: Partial<DeviceStreamPreferences>) => void;
   onDisconnect: () => void;
   initialViewOnly?: boolean;
+  assistanceCode?: string;
 }
 
-export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChange, onDisconnect, initialViewOnly }: StreamPageProps) {
+export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChange, onDisconnect, initialViewOnly, assistanceCode }: StreamPageProps) {
   const [options] = useState(streamOptions);
   const isMobileViewOnly = device.os ? isMobileOs(device.os) : options.mobileShare === true;
   const requiresViewOnly = isMobileViewOnly || !device.os;
@@ -84,7 +85,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
       }
     },
   });
-  const clipMode = viewOnly || options.secondary ? "off" : mode === "desktop" ? prefs.desktopClipboardMode : prefs.webClipboardMode;
+  const clipMode = assistanceCode || viewOnly || options.secondary ? "off" : mode === "desktop" ? prefs.desktopClipboardMode : prefs.webClipboardMode;
   const hostClipboard = clipMode === "manual_only" ? "text_only" : clipMode === "auto_focus" ? "text_image" : clipMode;
   const hostOs = formatOsName(device.os);
   const noVideoHint = hostOs === "macOS" ? "noVideoMacHint" : hostOs === "Windows" ? "noVideoWindowsHint"
@@ -206,7 +207,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     resetInteraction();
   }, [connState, queue, resetInteraction]);
 
-  const { micOn, micPending, toggleMic, stopMic, onMicAck } = useMicPassthrough({ connState, sendCtrl, buffered, showToast, enabled: !viewOnly });
+  const { micOn, micPending, toggleMic, stopMic, onMicAck } = useMicPassthrough({ connState, sendCtrl, buffered, showToast, enabled: !assistanceCode && !viewOnly });
 
   const executePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
     if (viewOnlyRef.current || connState !== "connected") return;
@@ -357,6 +358,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
 
   const { startConnection, refreshCodec, checkDirectDelay } = useStreamConnection({
     deviceId: device.id,
+    assistanceCode,
     fixedProfile: isMobileViewOnly,
     relayCanUpgrade,
     iceServers,
@@ -465,7 +467,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   };
 
   const handlePickFiles = (files: FileList) => {
-    if (viewOnlyRef.current || connState !== "connected" || files.length === 0) return;
+    if (assistanceCode || viewOnlyRef.current || connState !== "connected" || files.length === 0) return;
     queue.add(Array.from(files,file=>({file})));
   };
 
@@ -552,12 +554,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
         canvasRef={canvasRef}
         canvasKey={canvasKey}
         recovering={recovering}
-        onRetry={startConnection}
+        onRetry={assistanceCode ? undefined : startConnection}
         onDisconnect={onDisconnect}
       />
 
       {/* Stream controls */}
-      <StreamHudBar
+      {assistanceCode ? (
+        <div className="stream-widgets absolute inset-x-0 top-2 z-50 flex justify-center pointer-events-none">
+          <button type="button" className="pointer-events-auto cursor-pointer rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground shadow"
+            onMouseDown={event => event.stopPropagation()} onMouseUp={event => event.stopPropagation()}
+            onClick={onDisconnect}>{tr("assistance")} · {tr("disconnect")}</button>
+        </div>
+      ) : <StreamHudBar
         session={{
           mode,
           deviceName: device.name,
@@ -642,7 +650,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
           onTogglePrivacyBlackout: privacy.toggle,
           onPowerAction: handlePowerAction,
         }}
-      />
+      />}
 
       {/* Keep local controls in flow over the video. Gaps still accept remote input. */}
       <div className="stream-widgets pointer-events-none">
@@ -684,7 +692,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
         )}
         {connState === "connected" && !viewOnly && <TransferTray queue={queue}/>}
       </div>
-      {connState === "connected" && <FirstStreamHint fixedViewOnly={requiresViewOnly} />}
+      {!assistanceCode && connState === "connected" && <FirstStreamHint fixedViewOnly={requiresViewOnly} />}
       {connState === "connected" && !viewOnly && (
         <TouchControlBar
           visible={touchBarOpen}

@@ -177,6 +177,9 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 		return
 	}
 	if pad, seq, ok := stream.DecodeBinaryGamepad(raw); ok {
+		if ps.assistance() {
+			return
+		}
 		ps.gamepadMu.Lock()
 		defer ps.gamepadMu.Unlock()
 		if p := ps.portal.Load(); p != nil && !p.desktopGranted {

@@ -325,6 +325,10 @@ export function registerDevice(payload: Partial<Device> & { id: string; name: st
   });
 }
 
+export function assistanceInvite(id: string, revoke: boolean): Promise<{ code: string }> {
+  return timedRequest(`/api/devices/${encodeURIComponent(id)}/assistance`, { method: revoke ? "DELETE" : "POST" });
+}
+
 export function fetchHostCredential(id: string): Promise<{ token: string }> {
   return timedRequest(`/api/devices/${encodeURIComponent(id)}/host-credential`, { method: "POST" });
 }

@@ -4,7 +4,7 @@
 
 # XDesk
 
-**Open-source, self-hosted, low-latency remote desktop & game streaming — single Go binary server, native hardware-accelerated clients, and zero-install Web UI.**
+**Self-hosted remote desktop and game streaming with a single Go server binary, native clients and a browser controller.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Zero-kit/XDesk?label=release)](https://github.com/Zero-kit/XDesk/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -29,9 +29,11 @@ For WebRTC timing, queue recovery, and input behavior during route changes, see 
 
 ## Why XDesk?
 
+> **Validation status**　144 FPS is a selectable frame rate cap. Hardware decoding, AV1 and experimental HDR10 depend on the host, viewer, drivers and display. This branch has no published two-device results for 1080p144, 4K60 or a two-hour impaired-network run. See [local checks](docs/v0.6.4-acceptance.md) and [measurement procedure](docs/stream-performance.md).
+
 - **Single-Binary Self-Hosting** — Pure Go server embedding the Web UI, SQLite, built-in STUN/TURN, and a single-port WebSocket relay on `:8080`. Works even behind a single forwarded TCP port (e.g. `frp`).
-- **Native Performance + Zero-Install Web** — Native hardware-decoded viewers for macOS (VideoToolbox + Cocoa), Windows (Media Foundation + D3D11), and Linux (VA-API/NVDEC + SDL2), alongside a WebCodecs/WebRTC/WebGL2 browser client and Android app.
-- **Work & Gaming Ready** — Up to 144 FPS, H.264 / H.265 / AV1, adaptive bitrate (ABR), 4:4:4 text clarity mode, experimental HDR10, up to 4 gamepads with rumble, and automatic FPS / desktop smart mouse switching.
+- **Native clients and browser access** — Hardware decoding paths for macOS (VideoToolbox + Cocoa), Windows (Media Foundation + D3D11), and Linux (VA-API/NVDEC + SDL2), alongside a WebCodecs/WebRTC/WebGL2 browser client and Android app.
+- **Streaming controls** — Configurable frame rate cap up to 144 FPS, H.264 / H.265 / AV1, adaptive bitrate (ABR), 4:4:4 text clarity mode, experimental HDR10, up to 4 gamepads with rumble, and automatic FPS / desktop smart mouse switching.
 - **Smart Multi-Path Transport** — Automatic fallback across LAN / QUIC direct, WebRTC P2P / TURN, and priority-queued single-port WS relay (separating control, audio, and video with stale-frame drop).
 - **Built-In Remote Toolkit** — Multi-monitor & wireless virtual displays, dual-pane resumable file manager (up to 512 MiB/file with SHA-256), multi-tab remote terminal, local TCP/UDP port forwarding, app/Steam launcher, privacy mode, and audit logs.
 
@@ -54,6 +56,8 @@ For WebRTC timing, queue recovery, and input behavior during route changes, see 
 3. **On the device you will control from**, open the same server address in your browser or enter it in the XDesk client. Sign in with the same account, find the host in **My devices**, and select **Connect**.
 
 The Linux host syncs up to 128 KiB of clipboard text per copy. For image formats, Windows Viewer text limits, and Linux clipboard prerequisites, see the [user guide](docs/user-guide.md).
+
+For [temporary assistance](docs/user-guide.md#临时远程协助), use separate accounts on the same server. The person at the host must approve each request. Use HTTPS and upgrade the clients and server together.
 
 ### Default Ports
 

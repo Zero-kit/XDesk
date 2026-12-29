@@ -76,6 +76,7 @@ export class SecureRelay {
   private sendChain = Promise.resolve();
   private rxChain = Promise.resolve();
   private timer: ReturnType<typeof setTimeout>;
+  onready: (() => void) | null = null;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -89,7 +90,7 @@ export class SecureRelay {
     const socket = this.socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
     const fail = () => { this.close(); this.onerror?.(); };
-    this.timer = setTimeout(fail, 30000);
+    this.timer = setTimeout(fail, session.startsWith("assist_") ? 50_000 : 30_000);
     let accepted = false;
     let resolveReady!: () => void;
     this.sendChain = new Promise<void>(resolve => { resolveReady = resolve; });
@@ -117,6 +118,7 @@ export class SecureRelay {
           clearTimeout(this.timer);
           this.ready = true;
           resolveReady();
+          this.onready?.();
         } else if (socket.readyState === WebSocket.OPEN) this.onmessage?.({data:payload.buffer});
       }).catch(fail).finally(() => { this.incoming -= data.length; });
     };

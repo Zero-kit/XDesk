@@ -4,7 +4,7 @@
 
 # XDesk
 
-**开源、自建、低延迟的跨平台远程桌面与游戏串流系统——Go 单二进制服务端、三端原生硬解客户端与零安装网页端**
+**开源自建的远程桌面与游戏串流系统，提供 Go 单二进制服务端、原生桌面客户端和浏览器控制端**
 
 [![Latest Release](https://img.shields.io/github/v/release/Zero-kit/XDesk?label=release)](https://github.com/Zero-kit/XDesk/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -29,9 +29,11 @@ WebRTC 媒体时钟、积压恢复和切线期间的输入行为见[串流恢复
 
 ## 为什么选 XDesk
 
+> **当前验证范围**　144 FPS 是可配置的帧率上限。硬件编解码、AV1 和实验性 HDR10 取决于主机、查看器、驱动及显示设备。当前分支尚无可发布的 1080p144、4K60 或两小时弱网双机结果。详见[本机验收记录](docs/v0.6.4-acceptance.md)和[实测方法](docs/stream-performance.md)。
+
 - **单二进制轻量化自建** — 纯 Go 服务端内嵌 Web 控制端、SQLite 数据库、内置 STUN/TURN 与单端口 `/ws/relay` 中转（默认 `:8080`）；仅映射 1 个 TCP 端口（如 `frp`）也能开箱使用。
-- **三端原生硬解 + 零安装网页端** — macOS（VideoToolbox + Cocoa）、Windows（Media Foundation + D3D11）、Linux（VA-API/NVDEC + SDL2）均提供原生硬解串流窗口；内置网页端基于 `WebRTC / WebCodecs + Worker + OffscreenCanvas WebGL2` 与 `AudioWorklet`，打开浏览器即可远控。
-- **办公与游戏兼顾** — 最高 144 FPS，支持 H.264 / H.265 / AV1、自适应码率（ABR）、4:4:4 文字清晰模式、实验性 HDR10、4 手柄槽位与震动回传、FPS / 桌面智能鼠标自动切换。
+- **原生客户端与网页端** — macOS（VideoToolbox + Cocoa）、Windows（Media Foundation + D3D11）、Linux（VA-API/NVDEC + SDL2）均有原生解码路径，实际使用的解码器以运行记录为准；内置网页端基于 `WebRTC / WebCodecs + Worker + OffscreenCanvas WebGL2` 与 `AudioWorklet`，打开浏览器即可远控。
+- **办公与游戏兼顾** — 帧率上限可设为 144 FPS，可选 H.264 / H.265 / AV1、自适应码率（ABR）、4:4:4 文字清晰模式、实验性 HDR10、4 手柄槽位与震动回传、FPS / 桌面智能鼠标自动切换。
 - **多路径智能传输** — 在局域网 / QUIC 直连、WebRTC P2P / TURN 与带优先级队列的单端口 WS 中转之间自动回退；控制、音频与视频分开排队，拥堵时丢弃过时视频帧并请求关键帧。
 - **内置完整远控工具箱** — 多屏同显与无线副屏、双栏断点续传文件管理（单文件 512 MiB，SHA-256 校验）、多标签远程终端、本地 TCP / UDP 端口转发、应用与 Steam 启动器、隐私模式与审计日志。
 
@@ -52,6 +54,8 @@ WebRTC 媒体时钟、积压恢复和切线期间的输入行为见[串流恢复
 2. **在要被控的电脑上**，从[下载中心](https://zero-kit.github.io/XDesk/#download)安装 Windows、macOS 或 Linux 桌面端。粘贴服务端地址，点「测试并保存」后登录，在「本机被控」打开「允许同账号控制本设备」，按提示授权。
 
 3. **在用来控制的另一台设备上**，用浏览器打开同一个服务端地址，或在 XDesk 客户端填写该地址。登录同一个账号，在「我的设备」找到被控电脑，点「连接」。
+
+需要其他账号帮忙时，可使用[临时远程协助](docs/user-guide.md#临时远程协助)。双方使用同一服务器上的独立账号。请使用 HTTPS，并将客户端和服务端配套升级。
 
 Linux 被控端每次最多同步 128 KiB 的剪贴板文本。图片格式、Windows 查看器的文本上限和 Linux 依赖见[用户手册](docs/user-guide.md)。
 

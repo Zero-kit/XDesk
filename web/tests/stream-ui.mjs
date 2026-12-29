@@ -141,7 +141,7 @@ const fixture = await buildFixture(`
     }
     window.showPanels = () => root.render(<Panels />);
     window.showHost = () => root.render(<LocalHostPage winSvc={window.hostService} onChange={next => window.savedHost = next} config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
-    window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} recoveryHint="Check the host’s screen recording permission." />);
+    window.showError = () => root.render(<StreamStageOverlay onRetry={() => {}} connState="error" connError={"x".repeat(500)} recoveryHint="Check the host’s screen recording permission." />);
     window.showConnecting = () => root.render(<StreamStageOverlay connState="connecting" connStage="Connecting fixture" deviceName="Demo" recoveryHint="Check the host’s screen recording permission." />);
     function OverlayFixture() {
       const [open, setOpen] = useState(false);

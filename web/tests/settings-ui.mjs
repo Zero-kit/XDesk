@@ -28,6 +28,7 @@ const fixture = await buildFixture(`
     window.launchTests = [];
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
       if (cmd === window.deniedAction) throw new Error("denied");
+      if (cmd === "diagnose_https_certificate" && args.url === "https://cancel.invalid") return "AB".repeat(32);
       if (cmd === "open_log_dir") return window.logsFolder;
       if (cmd === "sync_auto_start") window.startupChecks.push(args.retry);
       if (cmd === "test_launcher") {
@@ -108,6 +109,7 @@ try {
     page.setDefaultTimeout(3000);
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
+      if (url.hostname === "cancel.invalid") return route.abort();
       if (url.pathname === "/api/health") return route.fulfill({ json: {
         status: "ok", initialized: true, registration_open: true, version: "fixture",
       } });
@@ -186,7 +188,10 @@ try {
     await edit.click();
     assert.ok(await address.evaluate(el => document.activeElement === el));
     await address.fill("https://cancel.invalid");
-    const label = "Skip HTTPS certificate verification";
+    assert.equal(await page.getByText("Skip HTTPS certificate verification").count(), 0);
+    const label = "I verified the fingerprint and trust this certificate";
+    assert.equal(await page.getByRole("switch", { name: label }).count(), 0);
+    await address.press("Enter");
     const toggle = page.getByRole("switch", { name: label });
     assert.equal(await toggle.getAttribute("aria-checked"), "false");
     await page.getByText(label, { exact: true }).click();

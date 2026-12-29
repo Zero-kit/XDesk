@@ -15,6 +15,7 @@ import { compareSemver } from "../lib/updater";
 import { Button, ConfirmDialog, InlineFeedback, Input } from "../components/ui";
 import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
+import { Assistance } from "../components/devices/Assistance";
 import { DeviceCard, type DeviceCardEdit } from "../components/devices/DeviceCard";
 
 const filterButtonClass = "block max-w-full truncate rounded-md px-2.5 text-xs [@media(any-pointer:coarse)]:min-h-10 [@media(any-pointer:coarse)]:min-w-10";
@@ -28,6 +29,7 @@ interface DevicesPageProps {
   serverVersion?: string;
   onRefresh: () => Promise<void>;
   onOpenHostSettings: () => void;
+  onAssist: (code: string) => void;
   onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => void;
 }
@@ -41,6 +43,7 @@ export function DevicesPage({
   serverVersion,
   onRefresh,
   onOpenHostSettings,
+  onAssist,
   onConnect,
   onOpenTool,
 }: DevicesPageProps) {
@@ -273,6 +276,7 @@ export function DevicesPage({
           <Button size="xs" variant="ghost" className="ml-auto" onClick={onOpenHostSettings}>{tr("hostSettings")}</Button>
         </div>
       )}
+      <Assistance local={local} onAssist={onAssist} />
       {hasRemoteDevices && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
           <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">

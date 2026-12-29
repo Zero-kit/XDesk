@@ -41,6 +41,9 @@ type signalingEnvelope struct {
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	a.ice.refreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
 	wsURL := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
+	if supportsAssistance() {
+		wsURL += "&assistance=1"
+	}
 	conn, err := stream.DialSignaling(ctx, wsURL, a.token)
 	if err != nil {
 		return err
@@ -100,6 +103,21 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		}
 		var env signalingEnvelope
 		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+		if assistanceID(env.SessionID) {
+			if env.Type == "rtc.hangup" {
+				a.hangup(env)
+			} else if validAssistanceRequest(env) {
+				// A consent grant ends with this signaling connection, even
+				// if the separate relay WebSocket is still open.
+				slot := a.reservePeer(hbCtx, env)
+				if slot == nil {
+					a.sendWS(signalingEnvelope{Type: "rtc.hangup", To: env.From, SessionID: env.SessionID})
+				} else {
+					go a.connectPeer(slot, env)
+				}
+			}
 			continue
 		}
 		if env.Purpose == portforward.Purpose || strings.HasPrefix(env.SessionID, "hl_pf_") {

@@ -372,7 +372,7 @@ func (a *Agent) displayPeers() []*peerSession {
 	a.peersMu.Lock()
 	var peers []*peerSession
 	for _, slot := range a.peers {
-		if slot != nil && slot.peer != nil && !slot.peer.headless {
+		if slot != nil && slot.peer != nil && !slot.peer.headless && !slot.peer.assistance() {
 			peers = append(peers, slot.peer)
 		}
 	}

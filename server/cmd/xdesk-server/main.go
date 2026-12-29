@@ -164,6 +164,8 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /api/update-device/task/{id}", s.handleReportUpdateTask)
 	authed.HandleFunc("GET /api/devices", s.handleListDevices)
 	authed.HandleFunc("POST /api/devices/register", s.handleRegisterDevice)
+	authed.HandleFunc("POST /api/devices/{id}/assistance", s.handleAssistance)
+	authed.HandleFunc("DELETE /api/devices/{id}/assistance", s.handleAssistance)
 	authed.HandleFunc("POST /api/devices/{id}/host-credential", s.handleHostCredential)
 	authed.HandleFunc("DELETE /api/devices/{id}/host-credential", s.handleRevokeHostCredential)
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)

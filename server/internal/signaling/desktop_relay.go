@@ -31,6 +31,7 @@ func (h *Hub) closeDesktopRelayLocked(key forwardKey) {
 }
 
 func (h *Hub) closePeerRelaysLocked(p *peer) {
+	h.closeAssistanceLocked(p)
 	// Controllers have one foreground session. Use its key before clearing
 	// the audit identity so routine handovers never scan other users' routes.
 	if p.role == "controller" {
@@ -50,6 +51,9 @@ func (h *Hub) closePeerRelaysLocked(p *peer) {
 func (h *Hub) revokeDesktopRelaysForDevice(user, device string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if room := h.rooms[user]; room != nil && room.hosts[device] != nil {
+		h.closeAssistanceLocked(room.hosts[device])
+	}
 	for key, route := range h.relays {
 		if key.user == user && route.host.deviceID == device {
 			h.closeDesktopRelayLocked(key)
@@ -61,6 +65,9 @@ func (h *Hub) revokeDesktopRelaysForDevice(user, device string) {
 func (h *Hub) AuthorizeDesktopRelay(user, authSession, session, role string) <-chan struct{} {
 	h.mu.RLock()
 	route := h.relays[forwardKey{user, session}]
+	if strings.HasPrefix(session, "assist_") {
+		route = h.assists[session]
+	}
 	h.mu.RUnlock()
 	if route == nil || authSession == "" || (role != "host" && role != "controller") {
 		return nil
@@ -69,10 +76,10 @@ func (h *Hub) AuthorizeDesktopRelay(user, authSession, session, role string) <-c
 	if role == "host" {
 		p = route.host
 	}
-	if p.sessionID != authSession || !time.Now().Before(p.expires) {
+	if p.userID != user || p.sessionID != authSession || !time.Now().Before(p.expires) {
 		return nil
 	}
-	device, err := h.store.GetDevice(user, route.host.deviceID)
+	device, err := h.store.GetDevice(route.host.userID, route.host.deviceID)
 	if err != nil || !device.AllowRemoteControl {
 		return nil
 	}

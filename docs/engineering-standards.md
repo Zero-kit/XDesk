@@ -94,7 +94,7 @@
   - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。预览标签位于 `dev` 的第一父提交链。`sync-config.py` 生成 MSI 的三段数字版本 `主版本.次版本.Android 构建号`，使同版本线的预览版与正式版按构建号升级。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，涉及 Windows 安装或更新的正式版在审批前验证两种安装包的覆盖安装。Windows Installer 比较产品版本时只使用前三段。MSI 使用的 Tauri WiX 模板随固定 CLI 版本维护，并校验成品动作表中停服、旧包移除、文件安装及恢复的顺序。
   - **桌面端先传安装包和签名、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
   - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。
-  - **macOS 打包**使用 Apple Silicon 执行机。CI 使用 `macos-15` ARM64。发布首次打包使用 `macos-26`，重试时改用 `macos-15`，两者均为 ARM64。客户端和两个 Go sidecar 共用 Tauri 配置中的最低系统版本（macOS 12.3）。打包后校验应用签名、二进制架构和 Mach-O 最低系统版本。
+  - **macOS 构建**在 `macos-26-intel` 上检查 x86_64 和 ARM64 两个 Rust 目标，编译双架构音频测试并在 Intel 上运行。发布使用 Apple Silicon 执行机，首次使用 `macos-26`，重试使用 `macos-15`。打包前在 ARM64 上运行同一音频测试。客户端和两个 Go sidecar 共用 Tauri 配置中的最低系统版本（macOS 12.3）。打包后校验应用签名、二进制架构和 Mach-O 最低系统版本。
   - **前端单次构建跨平台复用**。`build-client.yml` 通过 `build-web` 为三个桌面平台提供同一份前端资源。重试平台任务时可以复用此前的前端资源。每个平台原生程序的 `XDESK_UPDATE_BUILD_ID` 必须和本平台的签名、校验清单一致。判断同版本更新时只比较原生构建号，前端编译时间仅用于诊断。
 
 ## 5. 提交规范与发布前统一门禁命令

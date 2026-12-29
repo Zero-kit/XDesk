@@ -260,6 +260,15 @@ jobs:
           target=$(node -p 'require("./client/src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion')
           echo "MACOSX_DEPLOYMENT_TARGET=$target" >> "$GITHUB_ENV"
 
+      - name: Check stereo resampling on Apple Silicon
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          clang -fobjc-arc -framework Foundation -framework AudioToolbox \
+            server/internal/hostagent/testdata/audio_resample.m -o "$RUNNER_TEMP/check-audio"
+          "$RUNNER_TEMP/check-audio"
+
       - name: Download FFmpeg binary for Windows hardware pipeline
         if: matrix.target == 'windows'
         shell: pwsh

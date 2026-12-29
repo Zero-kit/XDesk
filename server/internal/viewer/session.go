@@ -21,6 +21,7 @@ import (
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/audio"
 	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/inputqueue"
 	"xdesk/server/internal/viewer/recovery"
 	"xdesk/server/internal/viewer/relayqueue"
 
@@ -239,7 +240,7 @@ type Session struct {
 	abrGoodStreak  int
 	abrLastSwitch  time.Time
 
-	mouse       mouseMotion
+	mouse       inputqueue.Motion
 	mouseWake   chan struct{}
 	reconnectCh chan struct{}
 

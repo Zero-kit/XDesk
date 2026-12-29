@@ -14,6 +14,7 @@ import (
 
 	"xdesk/server/internal/viewer/desktop"
 	"xdesk/server/internal/viewer/inputqueue"
+	"xdesk/server/internal/viewer/viewport"
 )
 
 var (
@@ -439,7 +440,7 @@ func SetNativeCursorLock(locked bool, x, y int) {
 		state, point := uintptr(winCursorUnlock), uintptr(0)
 		if locked {
 			state = winCursorLock
-		} else if validCursorPosition(x, y) {
+		} else if viewport.ValidCursorPosition(x, y) {
 			state, point = winCursorUnlockAlign, uintptr(x)|uintptr(y)<<16
 		}
 		procPostMessageW.Call(hwnd, wmAppCursorLock, state, point)
@@ -813,7 +814,7 @@ func applyWinCursorLock(hwnd uintptr, lock bool) {
 	}
 	winAlignedCursor = nil
 	if s != nil {
-		s.routed().mouse.reset()
+		s.routed().mouse.Reset()
 	}
 	refreshWinVideoCursor()
 	refreshWinTitleAndBar()

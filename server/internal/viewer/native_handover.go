@@ -451,7 +451,7 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 	// Publish the new route only after applying user changes made while
 	// dialing. In particular no input may escape during a view-only switch.
 	child.copyNativePreferences(s)
-	s.mouse.reset()
+	s.mouse.Reset()
 	s.stopRumble()
 	original.videoEpoch.Add(1)
 	m.active.Store(child)
@@ -732,8 +732,8 @@ func (s *Session) resumeNativeRoute(child *Session, resumed bool) {
 	defer s.inputPolicyMu.Unlock()
 	child.inputPolicyMu.Lock()
 	defer child.inputPolicyMu.Unlock()
-	s.mouse.reset()
-	child.mouse.reset()
+	s.mouse.Reset()
+	child.mouse.Reset()
 	child.stopRumble()
 	s.handover.active.Store(nil)
 	if !resumed {

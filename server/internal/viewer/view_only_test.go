@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/relayqueue"
 )
 
@@ -181,7 +182,7 @@ func TestDelayedFocusReleasePrecedesNewInputAfterRestore(t *testing.T) {
 			if len(active.heldKeys) != 1 || active.heldKeys[0x41] != 0x41 || len(active.heldButtons) != 0 {
 				t.Fatal("lost new key or retained stale controls")
 			}
-			if !active.mouse.pending || active.mouse.dx != 8 || active.mouse.dy != -2 {
+			if pkt, _ := active.mouse.Take(time.Now()); len(pkt) != 5 || [5]byte(pkt) != stream.EncodeMouseRel(8, -2) {
 				t.Fatal("stale or lost post-focus motion")
 			}
 			close(conn.resume)

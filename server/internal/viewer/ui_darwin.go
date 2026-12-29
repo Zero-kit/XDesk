@@ -396,7 +396,7 @@ func xdeskViewerResetMouseMotion() {
 	uiMu.RLock()
 	defer uiMu.RUnlock()
 	if uiSession != nil {
-		uiSession.routed().mouse.reset()
+		uiSession.routed().mouse.Reset()
 	}
 }
 

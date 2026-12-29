@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"xdesk/server/internal/viewer/viewport"
 	"xdesk/server/internal/winclipboard"
 )
 
@@ -150,7 +151,7 @@ func winVideoViewport(video uintptr) (x, y, w, h int, ready bool) {
 	if rot := r.rotation.Load(); rot == 90 || rot == 270 {
 		vw, vh = vh, vw
 	}
-	x, y, w, h, _ = fitVideoViewport(w, h, vw, vh)
+	x, y, w, h, _ = viewport.Fit(w, h, vw, vh)
 	return x, y, w, h, true
 }
 

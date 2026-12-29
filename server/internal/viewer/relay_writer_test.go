@@ -197,7 +197,7 @@ func TestCloseReleasesHeldInputOnActiveRoute(t *testing.T) {
 					t.Fatalf("unexpected %s release: %q", want, packet)
 				}
 			}
-			if len(active.heldKeys) != 0 || len(active.heldButtons) != 0 || active.inputGamepads != 0 || active.mouse.pending {
+			if len(active.heldKeys) != 0 || len(active.heldButtons) != 0 || active.inputGamepads != 0 || pendingMotion(active) {
 				t.Fatal("pending input survived close")
 			}
 		})

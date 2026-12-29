@@ -6,6 +6,7 @@ import (
 	"log"
 	"unsafe"
 
+	"xdesk/server/internal/viewer/viewport"
 	"xdesk/server/internal/winvideo"
 )
 
@@ -614,7 +615,7 @@ func (r *winRenderer) drawVideoTexture(srvY, srvUV *comObj, texW, texH uint32, u
 	if swap {
 		dispW, dispH = visH, visW
 	}
-	x, y, w, h, exact := fitVideoViewport(int(r.swapW), int(r.swapH), int(dispW), int(dispH))
+	x, y, w, h, exact := viewport.Fit(int(r.swapW), int(r.swapH), int(dispW), int(dispH))
 	vp := d3d11Viewport{TopLeftX: float32(x), TopLeftY: float32(y), Width: float32(w), Height: float32(h), MaxDepth: 1}
 
 	r.dc.call(44, 1, unsafe.Pointer(&vp))

@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/viewer/inputqueue"
+	"xdesk/server/internal/viewer/viewport"
 )
 
 func syncWinClipboardText(s *Session, text string) {
@@ -201,7 +202,7 @@ func alignWinCursor(hwnd uintptr, s *Session, x, y int) {
 		return
 	}
 	vx, vy, w, h, ready := winVideoViewport(video)
-	dx, dy, ok := cursorPoint(x, y, w, h)
+	dx, dy, ok := viewport.CursorPoint(x, y, w, h)
 	if !ready || !ok {
 		return
 	}

@@ -112,9 +112,7 @@ func (s *Session) sendMouseWheelIf(dx, dy int, valid func() bool) {
 	pkt := stream.EncodeMouseWheel(dx, dy)
 	// Scroll the window under the latest pointer, even inside the mouse
 	// batch interval. Order zoom/scroll with its modifier key edges too.
-	s.mouse.mu.Lock()
-	hover := s.mouse.takeAbsoluteLocked(time.Now())
-	s.mouse.mu.Unlock()
+	hover := s.mouse.TakeAbsolute(time.Now())
 	if hover != nil && !s.sendControlRaw(hover) {
 		return
 	}
@@ -289,7 +287,7 @@ const (
 // worker release keys pressed after focus returned.
 func (s *Session) markInputRelease(reason uint32) {
 	active := s.routed()
-	active.mouse.reset()
+	active.mouse.Reset()
 	active.stopRumble()
 	s.inputRelease.Or(reason)
 }
@@ -422,7 +420,7 @@ func (s *Session) closeInput() {
 // tracking state or modifiers only and never emit a key-up for ordinary keys.
 // The caller holds inputPolicyMu to keep the release ahead of new input.
 func (s *Session) releaseInputLocked() {
-	s.mouse.reset()
+	s.mouse.Reset()
 	s.releaseHeldInputLocked()
 }
 
@@ -703,7 +701,7 @@ func (s *Session) resetAttemptInput() {
 	s.inputRelease.Store(0)
 	clear(s.heldKeys)
 	clear(s.heldButtons)
-	s.mouse.reset()
+	s.mouse.Reset()
 	s.inputGamepads = 0
 	s.clearGamepadRetries()
 	s.inputPolicyMu.Unlock()

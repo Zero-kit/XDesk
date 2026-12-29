@@ -516,7 +516,7 @@ func xdeskViewerResetMouseMotion() {
 	linuxUIMu.RLock()
 	defer linuxUIMu.RUnlock()
 	if linuxUISess != nil {
-		linuxUISess.routed().mouse.reset()
+		linuxUISess.routed().mouse.Reset()
 	}
 }
 

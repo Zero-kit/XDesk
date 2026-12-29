@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/hostagent/microphone"
 
 	"github.com/gorilla/websocket"
 
@@ -195,7 +196,7 @@ func TestAssistanceControlBoundaries(t *testing.T) {
 		}
 	}
 	pad := stream.GamepadState{Buttons: 1}.Encode(1)
-	for _, raw := range [][]byte{pad[:], {micTag, 0, 0, 1}, stream.EncodeFileChunk(stream.FileChunkUpload, "x", 0, []byte("x"))} {
+	for _, raw := range [][]byte{pad[:], {microphone.Tag, 0, 0, 1}, stream.EncodeFileChunk(stream.FileChunkUpload, "x", 0, []byte("x"))} {
 		a.handleControlPacket(ps, raw)
 		ps.handleInputPacket(raw)
 	}

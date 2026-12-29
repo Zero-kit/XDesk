@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package hostagent
+package microphone
 
 /*
 #cgo LDFLAGS: -framework AudioToolbox -framework CoreAudio -framework CoreFoundation

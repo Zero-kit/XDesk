@@ -1,6 +1,6 @@
 //go:build !windows && !linux && !(darwin && cgo)
 
-package hostagent
+package microphone
 
 import "context"
 

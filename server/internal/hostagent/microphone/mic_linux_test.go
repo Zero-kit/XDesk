@@ -1,4 +1,4 @@
-package hostagent
+package microphone
 
 import (
 	"path/filepath"

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"time"
+	"xdesk/server/internal/hostagent/microphone"
 
 	"xdesk/server/internal/hostagent/controlwire"
 	"xdesk/server/internal/messages"
@@ -40,9 +41,9 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	}
 	// Native WebRTC viewers use ctrl-reliable when input-rt isn't writable.
 	// Apply the same session and ordering checks as on the real-time channel.
-	if len(raw) > 0 && raw[0] == micTag {
+	if len(raw) > 0 && raw[0] == microphone.Tag {
 		if !ps.assistance() {
-			hostMic.push(ps, raw)
+			hostMic.Push(ps, raw)
 		}
 		return
 	}
@@ -74,7 +75,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			log.Printf("[transport] host session=%s WS standby=%t", ps.recoveryID, *msg.Standby)
 		}
 		if !old && *msg.Standby {
-			hostMic.stop(ps, 0)
+			hostMic.Stop(ps, 0)
 			a.inputs.release(ps)
 			ps.resetGamepads()
 			ps.setClipboardMode("off")
@@ -351,7 +352,7 @@ func (a *Agent) handleMicrophoneControl(ps *peerSession, kind string, pkt *contr
 		ps.startMic(pkt.Mic)
 	case "mic.stop":
 		if pkt.Mic != 0 {
-			hostMic.stop(ps, pkt.Mic)
+			hostMic.Stop(ps, pkt.Mic)
 		}
 	}
 }

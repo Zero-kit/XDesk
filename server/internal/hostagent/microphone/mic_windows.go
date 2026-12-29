@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package microphone
 
 import (
 	"context"

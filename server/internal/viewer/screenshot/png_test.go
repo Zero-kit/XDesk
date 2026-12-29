@@ -1,6 +1,6 @@
 //go:build !android
 
-package viewer
+package screenshot
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ func TestScreenshotPNGPreservesSavedImageOnClipboardFailure(t *testing.T) {
 	for _, copied := range []bool{true, false} {
 		dir := t.TempDir()
 		var clip []byte
-		name, err := saveScreenshotPNG(dir, img, func(data []byte) bool {
+		name, err := SavePNG(dir, img, func(data []byte) bool {
 			clip = data
 			return copied
 		})
@@ -34,7 +34,7 @@ func TestScreenshotPNGPreservesSavedImageOnClipboardFailure(t *testing.T) {
 			t.Fatalf("bad screenshot: %v", err)
 		}
 	}
-	if name, err := saveScreenshotPNG(filepath.Join(t.TempDir(), "missing"), img, nil); err == nil || name != "" {
+	if name, err := SavePNG(filepath.Join(t.TempDir(), "missing"), img, nil); err == nil || name != "" {
 		t.Fatal("failed write was reported as a saved screenshot")
 	}
 }

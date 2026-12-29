@@ -1,6 +1,6 @@
-//go:build linux && !android && cgo
+//go:build linux && !android
 
-package viewer
+package screenshot
 
 import (
 	"os"
@@ -12,7 +12,7 @@ func TestLinuxScreenshotDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if got, err := linuxScreenshotDir(); err != nil || got != home {
+	if got, err := DesktopDir(); err != nil || got != home {
 		t.Fatalf("fallback = %q, %v", got, err)
 	}
 	dir := filepath.Join(home, "我的桌面")
@@ -28,7 +28,7 @@ func TestLinuxScreenshotDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(config, "user-dirs.dirs"), []byte(`XDG_DESKTOP_DIR="$HOME/我的桌面"`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := linuxScreenshotDir(); err != nil || got != dir {
+	if got, err := DesktopDir(); err != nil || got != dir {
 		t.Fatalf("desktop = %q, %v", got, err)
 	}
 }

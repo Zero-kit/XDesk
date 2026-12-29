@@ -2,21 +2,17 @@ package viewer
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/upload"
 )
 
 const (
-	maxViewerFileBytes = stream.MaxTransferFileBytes
 	fileSendChunkBytes = stream.FileChunkBytes
 	fileAckTimeout     = 90 * time.Second
 )
@@ -64,40 +60,8 @@ func (s *Session) beginUpload(upload *fileUpload) *Session {
 	return active
 }
 
-func randomTransferID() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	return "f_" + hex.EncodeToString(b[:])
-}
-
-func computeLocalFileSHA256(ctx context.Context, file io.Reader, size int64) (string, error) {
-	hash := sha256.New()
-	buffer := make([]byte, 256*1024)
-	for size > 0 {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		n, err := io.ReadFull(file, buffer[:min(int64(len(buffer)), size)])
-		if err != nil {
-			return "", err
-		}
-		_, _ = hash.Write(buffer[:n])
-		size -= int64(n)
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-func (s *Session) probeUploadOffset(ctx context.Context, upload *fileUpload, name, targetDir string, size int64, shaHex string) int64 {
-	pkt := map[string]any{
-		"type":   "file.probe",
-		"id":     upload.id,
-		"name":   name,
-		"size":   size,
-		"sha256": shaHex,
-	}
-	if dir := strings.TrimSpace(targetDir); dir != "" {
-		pkt["dir"] = dir
-	}
+func (s *Session) probeUploadOffset(ctx context.Context, txn *fileUpload, src *upload.Source, targetDir string) int64 {
+	pkt := src.Probe(txn.id, targetDir)
 	if !s.sendControlPacket(pkt) {
 		return 0
 	}
@@ -105,11 +69,8 @@ func (s *Session) probeUploadOffset(ctx context.Context, upload *fileUpload, nam
 	timer := time.NewTimer(1200 * time.Millisecond)
 	defer timer.Stop()
 	select {
-	case off := <-upload.offset:
-		if off > 0 && off < size && off%fileSendChunkBytes == 0 {
-			return off
-		}
-		return 0
+	case off := <-txn.offset:
+		return src.Resume(off)
 	case <-timer.C:
 		return 0
 	case <-ctx.Done():
@@ -172,46 +133,35 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		return id, s.ctx.Err()
 	}
 
-	f, err := openLocalUpload(clean)
+	src, err := upload.Open(clean)
 	if err != nil {
-		return id, fmt.Errorf(Localized("无法读取文件: %s", "Cannot read file: %s"), filepath.Base(clean))
+		switch err {
+		case upload.ErrDirectory:
+			return "", errors.New(Localized("暂不支持直接传输文件夹，请压缩后传输", "Compress folders before sending them"))
+		case upload.ErrNotRegular:
+			return id, errors.New(Localized("仅支持传输常规文件", "Only regular files can be sent"))
+		case upload.ErrEmpty:
+			return "", fmt.Errorf(Localized("空文件无法传输: %s", "Cannot send an empty file: %s"), filepath.Base(clean))
+		case upload.ErrLimit:
+			return "", fmt.Errorf(Localized("文件超过 %d MB 上限: %s", "File exceeds the %d MB limit: %s"), stream.MaxTransferFileMB, filepath.Base(clean))
+		default:
+			return id, fmt.Errorf(Localized("无法读取文件: %s", "Cannot read file: %s"), filepath.Base(clean))
+		}
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf(Localized("无法读取文件: %s", "Cannot read file: %s"), filepath.Base(clean))
-	}
-	if info.IsDir() {
-		return "", errors.New(Localized("暂不支持直接传输文件夹，请压缩后传输", "Compress folders before sending them"))
-	}
-	if !info.Mode().IsRegular() {
-		return id, errors.New(Localized("仅支持传输常规文件", "Only regular files can be sent"))
-	}
-	size := info.Size()
-	if size <= 0 {
-		return "", fmt.Errorf(Localized("空文件无法传输: %s", "Cannot send an empty file: %s"), info.Name())
-	}
-	if size > maxViewerFileBytes {
-		return "", fmt.Errorf(Localized("文件超过 %d MB 上限: %s", "File exceeds the %d MB limit: %s"), stream.MaxTransferFileMB, info.Name())
-	}
-
+	defer src.Close()
+	name, size := src.Name(), src.Size()
 	if id == "" {
-		id = randomTransferID()
+		id = upload.NewID()
 	}
-	name := info.Name()
-
 	if !stream.ValidTransferID(id) {
 		return id, errors.New(Localized("文件传输标识无效", "Invalid file transfer ID"))
 	}
-	shaHex, err := computeLocalFileSHA256(ctx, f, size)
+	err = src.Hash(ctx)
 	if ctx.Err() != nil {
 		return id, ctx.Err()
 	}
 	if err != nil {
 		return id, fmt.Errorf(Localized("读取文件失败: %s", "File read failed: %s"), name)
-	}
-	if ctx.Err() != nil {
-		return id, ctx.Err()
 	}
 	upload := &fileUpload{id: id, offset: make(chan int64, 1), ack: make(chan uploadResult, 1)}
 	s = s.beginUpload(upload)
@@ -222,7 +172,7 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	attempt := s.attempt.Load()
 	var offset int64
 	if size > fileSendChunkBytes {
-		offset = s.probeUploadOffset(ctx, upload, name, targetDir, size, shaHex)
+		offset = s.probeUploadOffset(ctx, upload, src, targetDir)
 	}
 	if ctx.Err() != nil {
 		return id, ctx.Err()
@@ -231,28 +181,9 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		return id, errors.New(Localized("会话已断开", "Session disconnected"))
 	}
 
-	current, err := f.Stat()
-	if err != nil || current.Size() != size || !current.ModTime().Equal(info.ModTime()) {
+	startPkt, chunks, err := src.Start(id, targetDir, offset)
+	if err != nil {
 		return id, fmt.Errorf(Localized("文件已修改: %s", "File changed before upload: %s"), name)
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return id, fmt.Errorf(Localized("定位文件偏移失败: %s", "Could not seek to upload offset: %s"), name)
-	}
-
-	remaining := size - offset
-	chunks := int((remaining + fileSendChunkBytes - 1) / fileSendChunkBytes)
-
-	startPkt := map[string]any{
-		"type":   "file.start",
-		"id":     id,
-		"name":   name,
-		"size":   size,
-		"chunks": chunks,
-		"offset": offset,
-		"sha256": shaHex,
-	}
-	if dir := strings.TrimSpace(targetDir); dir != "" {
-		startPkt["dir"] = dir
 	}
 	if !s.sendControlPacket(startPkt) {
 		return "", errors.New(Localized("控制通道未就绪，文件发送失败", "Control channel unavailable. Could not send file"))
@@ -273,13 +204,12 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		}
 	}
 
-	buf := make([]byte, fileSendChunkBytes)
 	sent := offset
 	if onProgress != nil && offset > 0 {
 		onProgress(sent, size)
 	}
 	lastPct := -1
-	for idx := 0; idx < chunks; idx++ {
+	for sent < size {
 		select {
 		case <-ctx.Done():
 			return id, ctx.Err()
@@ -292,18 +222,18 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 			return id, result.err
 		default:
 		}
-		n, readErr := io.ReadFull(f, buf[:min(int64(len(buf)), size-sent)])
+		idx, data, readErr := chunks.Next()
 		if readErr != nil {
 			return id, fmt.Errorf(Localized("读取文件失败: %s", "File read failed: %s"), name)
 		}
 		if !s.live(attempt) || s.upload.Load() != upload {
 			return id, errors.New(Localized("会话已断开", "Session disconnected"))
 		}
-		frame := stream.EncodeFileChunk(stream.FileChunkUpload, id, idx, buf[:n])
+		frame := stream.EncodeFileChunk(stream.FileChunkUpload, id, idx, data)
 		if !s.sendControlRaw(frame) {
 			return id, fmt.Errorf(Localized("传输中断: %s", "Transfer interrupted: %s"), name)
 		}
-		sent += int64(n)
+		sent += int64(len(data))
 		if onProgress != nil {
 			onProgress(sent, size)
 		} else if sent == size && s.cb.OnStatus != nil {

@@ -6,11 +6,16 @@ import (
 	"io"
 	"log"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
 	"xdesk/server/internal/messages"
 )
+
+// A terminal window multiplexes independent shells over one peer. Bound the
+// number of child processes and their per-PTY input queues, including opens.
+const maxPeerPTYs = 16
 
 type ptyHandle interface {
 	io.ReadWriteCloser
@@ -26,6 +31,15 @@ type ptySession struct {
 	done       chan struct{}
 	input      chan []byte
 	closeError string
+}
+
+func (p *ptySession) closed() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *ptySession) close() {
@@ -70,13 +84,58 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 	rows = min(200, max(5, rows))
 
 	ps.ptyMu.Lock()
-	busy := len(ps.ptys) > 0
-	ps.ptyMu.Unlock()
-	if busy || ps.rootCtx.Err() != nil {
+	if ps.rootCtx.Err() != nil || ps.ptys[id] != nil {
+		ps.ptyMu.Unlock()
 		return
 	}
-	h, err := startLocalPTY(cols, rows)
+	if len(ps.ptys) >= maxPeerPTYs {
+		ps.ptyMu.Unlock()
+		raw, _ := messages.Marshal(map[string]any{
+			"type": "pty.exit", "id": id, "code": -1,
+			"error": "pty_limit", "error_args": []string{strconv.Itoa(maxPeerPTYs)},
+		})
+		a.sendCtrlJSON(ps, raw)
+		return
+	}
+	if ps.ptys == nil {
+		ps.ptys = make(map[string]*ptySession)
+	}
+	pending := &ptySession{id: id, done: make(chan struct{})}
+	ps.ptys[id] = pending
+	ps.ptyMu.Unlock()
+	// A slow shell launch must not block input or hangup for existing tabs.
+	go a.startPTY(ps, pending, cols, rows, startLocalPTY)
+}
+
+func (a *Agent) startPTY(ps *peerSession, pending *ptySession, cols, rows int, start func(int, int) (ptyHandle, error)) {
+	id := pending.id
+	defer func() {
+		ps.ptyMu.Lock()
+		if ps.ptys[id] == pending {
+			delete(ps.ptys, id)
+		}
+		ps.ptyMu.Unlock()
+	}()
+	select {
+	case <-ps.rootCtx.Done():
+		return
+	case <-pending.done:
+		return
+	default:
+	}
+	h, err := start(cols, rows)
+	ps.ptyMu.Lock()
+	if ps.ptys[id] != pending || ps.rootCtx.Err() != nil || pending.closed() {
+		ps.ptyMu.Unlock()
+		if err == nil {
+			_ = h.Close()
+			h.Wait()
+		}
+		return
+	}
 	if err != nil {
+		delete(ps.ptys, id)
+		ps.ptyMu.Unlock()
 		a.auditTool(ps, "terminal.failed")
 		log.Printf("[pty] open id=%s failed: %v", id, err)
 		raw, _ := messages.Marshal(map[string]any{
@@ -90,16 +149,6 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 	}
 
 	sess := &ptySession{id: id, handle: h, done: make(chan struct{}), input: make(chan []byte, 32)}
-	ps.ptyMu.Lock()
-	if len(ps.ptys) > 0 || ps.rootCtx.Err() != nil {
-		ps.ptyMu.Unlock()
-		sess.close()
-		go h.Wait()
-		return
-	}
-	if ps.ptys == nil {
-		ps.ptys = make(map[string]*ptySession)
-	}
 	ps.ptys[id] = sess
 	ps.ptyMu.Unlock()
 	// Keep the WS reader available for hangup even if the child stops reading.
@@ -244,6 +293,13 @@ func (a *Agent) handlePTYClose(ps *peerSession, id string) {
 	ps.ptyMu.Lock()
 	sess := ps.ptys[id]
 	if sess != nil {
+		if sess.handle == nil {
+			// Keep a cancelled launch counted until the OS returns and the
+			// child is reaped. Close cannot block while no handle exists.
+			sess.close()
+			ps.ptyMu.Unlock()
+			return
+		}
 		delete(ps.ptys, id)
 	}
 	ps.ptyMu.Unlock()

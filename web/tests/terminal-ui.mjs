@@ -159,24 +159,24 @@ async function checkPlatform(platform) {
   await tab("zsh 1").waitFor();
   await button("New terminal tab").click();
   await tab("zsh 2").waitFor();
-  assert.equal(
-    await page.evaluate(
-      () => new Set(messages.filter((p) => p.type === "relay.request").map((p) => p.session_id)).size,
-    ),
-    2,
-  );
+  assert.equal(await page.evaluate(() => messages.filter((p) => p.type === "relay.request").length), 1);
+  assert.equal(await page.evaluate(() => relays.length), 1);
+  const ids = await page.evaluate(() => messages.filter((p) => p.type === "pty.open").map((p) => p.id));
+  assert.equal(new Set(ids).size, 2);
   await page.keyboard.type("b");
-  await page.waitForFunction(() => messages.some((p) => p.type === "pty.input" && p.relay === 1));
+  await page.waitForFunction((id) => messages.some((p) => p.type === "pty.input" && p.relay === 0 &&
+    p.id === id && atob(p.data) === "b"), ids[1]);
   await tab("zsh 1").click();
   await page.keyboard.type("a");
-  await page.waitForFunction(() => messages.some((p) => p.type === "pty.input" && p.relay === 0));
+  await page.waitForFunction((id) => messages.some((p) => p.type === "pty.input" && p.relay === 0 &&
+    p.id === id && atob(p.data) === "a"), ids[0]);
   for (const key of ["w", "n", "t"]) await page.keyboard.press("Control+" + key);
-  await page.waitForFunction(() =>
+  await page.waitForFunction((id) =>
     messages
-      .filter((p) => p.type === "pty.input" && p.relay === 0)
+      .filter((p) => p.type === "pty.input" && p.relay === 0 && p.id === id)
       .map((p) => atob(p.data))
       .join("")
-      .includes("\x17\x0e\x14"),
+      .includes("\x17\x0e\x14"), ids[0],
   );
   assert.equal(await page.getByRole("tab").count(), 2);
   assert.equal(page.context().pages().length, 1);
@@ -195,10 +195,16 @@ async function checkPlatform(platform) {
   await tab("zsh 3").waitFor();
   await page.keyboard.press(mod + "+w");
   await tab("zsh 3").waitFor({ state: "detached" });
-  assert.deepEqual(await page.evaluate(() => relays.map((r) => r.readyState)), [1, 1, 3]);
+  await page.waitForFunction(() => messages.some((p) => p.type === "pty.close"));
+  assert.deepEqual(await page.evaluate(() => relays.map((r) => r.readyState)), [1]);
+  assert.deepEqual(await page.evaluate(() => messages.filter((p) => p.type === "pty.close").map((p) => p.id)),
+    [await page.evaluate(() => messages.filter((p) => p.type === "pty.open").at(-1).id)]);
+  await page.evaluate(() => relays[0].receive({ type: "pty.exit", id: "retired-shell", code: 0 }));
+  assert.equal(await button("Reopen").count(), 0);
   await page.evaluate(() => relays[0].close());
   await button("Reconnect").click();
-  await page.waitForFunction(() => relays.length === 4 && messages.filter((m) => m.type === "pty.open").length === 4);
+  await page.waitForFunction(() => relays.length === 2 && messages.filter((m) => m.type === "pty.open").length === 5);
+  assert.equal(await page.evaluate(() => new Set(messages.filter((m) => m.type === "pty.open" && m.relay === 1).map((p) => p.id)).size), 2);
   assert.equal(await page.evaluate(() => relays[1].readyState), 1);
   for (const [action, query] of [
     ["New terminal window", "?terminal=demo"],
@@ -224,7 +230,7 @@ async function checkPlatform(platform) {
   await page.waitForFunction(() => window.didClose);
   assert.deepEqual(errors, []);
   console.log(
-    "Terminal tab isolation, input, rename, reorder, shortcuts, reconnect, independent windows and close guard passed.",
+    "Terminal tab multiplexing, isolated input, rename, reorder, shortcuts, reconnect, independent windows and close guard passed.",
   );
   await page.close();
 }
@@ -308,7 +314,7 @@ async function checkDesktop(platform, tool) {
   } else {
     await page.getByRole("tab", { name: "zsh 1" }).waitFor();
     if (windows) await page.getByRole("button", { name: "Ctrl+C" }).waitFor();
-    await page.evaluate(() => relays[0].receive({ type: "pty.exit", id: "term_0", code: 0 }));
+    await page.evaluate(() => relays[0].receive({ type: "pty.exit", id: messages.find((p) => p.type === "pty.open").id, code: 0 }));
     await page.getByRole("button", { name: "Reopen" }).click();
     await page.waitForFunction(() => messages.filter((p) => p.type === "pty.open").length === 2);
   }

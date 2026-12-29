@@ -279,10 +279,22 @@
 
     /* Download */
     .dl-header { padding: 40px 0 20px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
-    .dl-asset { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
-    .dl-asset-name { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; word-break: break-all; }
-    .dl-asset-meta { font-size: 11.5px; color: var(--muted-fg); font-family: var(--font-mono); margin-top: 2px; }
-    .dl-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .dl-asset { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+    .dl-asset-name { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; overflow-wrap: anywhere; }
+    .dl-asset-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; color: var(--muted-fg); font-size: 12px; }
+    .dl-asset-meta a { margin-left: auto; }
+    .dl-verify { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; }
+    .dl-verify::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+    .dl-verify[aria-expanded="true"]::after { transform: translateY(1px) rotate(225deg); }
+    .dl-verify:hover, .dl-verify[aria-expanded="true"] { color: var(--fg); }
+    .dl-digest { container-type: inline-size; margin-top: 8px; padding: 8px 10px 10px; background: var(--muted); border-radius: 6px; }
+    .dl-digest header { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-fg); }
+    .dl-digest code { display: grid; grid-template-columns: repeat(4, 8ch); gap: 2px 1ch; margin-top: 6px; font-size: 12px; user-select: all; }
+    @container (width < 265px) { .dl-digest code { grid-template-columns: repeat(2, 8ch); } }
+    @container (width < 132px) { .dl-digest code { grid-template-columns: 8ch; } }
+    .dl-instructions { display: block; align-self: start; }
+    .dl-instructions summary { font-size: 15px; font-weight: 600; cursor: pointer; }
+    .dl-instructions p { margin-block: 10px; }
     .dl-tip { font-size: 12px; color: var(--muted-fg); padding: 8px 10px; border-radius: 6px; background: var(--muted); border: 1px solid var(--border); }
 
     /* Docs */
@@ -347,8 +359,6 @@
       .hud-stage, .tools-stage, .flow-stage { padding: 12px; }
       .hud-metrics-card { gap: 10px; padding: 12px; overflow-wrap: anywhere; }
       .dl-header { padding-top: 24px; }
-      .dl-asset { flex-direction: column; align-items: flex-start; }
-      .dl-actions { flex-wrap: wrap; }
       .code-head { gap: 8px; }
       .code-copy { flex-shrink: 0; }
     }
@@ -664,9 +674,9 @@
             </div>
           </div>
 
-          <div class="card">
-            <h3 data-i18n="shaTitle">SHA-256 本地校验命令</h3>
-            <p data-i18n="shaDesc">客户端应用内更新已自动校验 SHA-256；手动下载安装包后可用以下命令核对：</p>
+          <details class="card dl-instructions">
+            <summary data-i18n="shaTitle">手动校验安装包</summary>
+            <p data-i18n="shaDesc">在下载目录中运行对应命令，将结果与文件「校验信息」中的完整 SHA-256 逐位核对。</p>
             <div class="code-card" style="margin-top:4px;">
               <div class="code-head">
                 <span>macOS / Linux / Windows PowerShell</span>
@@ -679,7 +689,7 @@ sha256sum XDesk_*
 # Windows PowerShell
 Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
             </div>
-          </div>
+          </details>
         </div>
       </div>
     </div>
@@ -745,8 +755,8 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         dlTitle: "下载中心", dlSub: "选择稳定版或预览版，按平台获取安装包",
         stableChannel: "稳定版 (Stable)", previewChannel: "预览版 (Preview)", allPlatforms: "全部平台",
         dlDockerTitle: "服务端 Docker 镜像", dlDockerDesc: "支持 linux/amd64 和 linux/arm64。下方命令固定到所选版本，请安装同版客户端。",
-        shaTitle: "SHA-256 本地校验命令", shaDesc: "客户端应用内更新已自动校验 SHA-256；手动下载安装包后可用以下命令核对：",
-        downloadBtn: "下载", copySha: "SHA-256",
+        shaTitle: "手动校验安装包", shaDesc: "在下载目录中运行对应命令，将结果与文件「校验信息」中的完整 SHA-256 逐位核对。",
+        downloadBtn: "下载", checksum: "校验信息", copySha: "复制 SHA-256",
         noPlatformBuild: "当前版本未提供该平台的安装包，请联系管理员获取配套安装包。", sourceLive: "实时清单", sourceLoading: "正在加载版本", sourceUnavailable: "暂时无法获取版本，请查看 GitHub Releases",
         dlFor: (os, ver) => `下载 ${os} 版${ver ? ` (${ver})` : ""}`,
         dlLatest: (ver) => `下载最新版${ver ? ` (${ver})` : ""}`,
@@ -787,8 +797,8 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         dlTitle: "Downloads", dlSub: "Choose a stable or preview build for your platform",
         stableChannel: "Stable", previewChannel: "Preview", allPlatforms: "All Platforms",
         dlDockerTitle: "Server Docker Image", dlDockerDesc: "For linux/amd64 and linux/arm64. The command pins the selected release. Install the matching clients.",
-        shaTitle: "Verify SHA-256 Locally", shaDesc: "In-app updates verify SHA-256 automatically; for manual downloads, run:",
-        downloadBtn: "Download", copySha: "SHA-256",
+        shaTitle: "Verify a download manually", shaDesc: "Run the command for your system in the download folder. Compare the full SHA-256 with the value under Checksum for that file.",
+        downloadBtn: "Download", checksum: "Checksum", copySha: "Copy SHA-256",
         noPlatformBuild: "No installer for this platform in this release. Contact your administrator for a matching installer.", sourceLive: "Live Manifest", sourceLoading: "Loading releases", sourceUnavailable: "Releases unavailable. View GitHub Releases.",
         dlFor: (os, ver) => `Download for ${os}${ver ? ` (${ver})` : ""}`,
         dlLatest: (ver) => `Download Latest${ver ? ` (${ver})` : ""}`,
@@ -826,7 +836,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
             <div class="file-row"><span>📁 ~/Projects/XDesk</span><span style="color:var(--muted-fg);">目录</span></div>
             <div class="file-row"><span>📦 project-backup.tar.gz</span><span style="color:var(--muted-fg);">148.4 MB</span></div>
             <div class="file-row"><span>📄 docker-compose.yml</span><span style="color:var(--muted-fg);">1.1 KB</span></div>
-            <div class="file-row"><span>⚡ 传输队列：SHA-256 校验通过</span><span style="color:var(--online-text);">100%</span></div>
+            <div class="file-row"><span>文件校验通过</span><span style="color:var(--online-text);">100%</span></div>
           </div>
           <div class="tool-win" style="background:#09090b;color:#e4e4e7;border-color:#27272a;">
             <div class="tool-win-bar" style="background:#18181b;border-color:#27272a;color:#e4e4e7;"><span>远程终端 · zsh (Tab 1 / Tab 2)</span><span style="font-family:var(--font-mono);font-size:11px;color:#34d399;">PTY 已连接</span></div>
@@ -874,7 +884,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
             <div class="file-row"><span>📁 ~/Projects/XDesk</span><span style="color:var(--muted-fg);">Folder</span></div>
             <div class="file-row"><span>📦 project-backup.tar.gz</span><span style="color:var(--muted-fg);">148.4 MB</span></div>
             <div class="file-row"><span>📄 docker-compose.yml</span><span style="color:var(--muted-fg);">1.1 KB</span></div>
-            <div class="file-row"><span>⚡ Queue: SHA-256 verified</span><span style="color:var(--online-text);">100%</span></div>
+            <div class="file-row"><span>File verified</span><span style="color:var(--online-text);">100%</span></div>
           </div>
           <div class="tool-win" style="background:#09090b;color:#e4e4e7;border-color:#27272a;">
             <div class="tool-win-bar" style="background:#18181b;border-color:#27272a;color:#e4e4e7;"><span>Remote Terminal · zsh (Tab 1 / Tab 2)</span><span style="font-family:var(--font-mono);font-size:11px;color:#34d399;">PTY Connected</span></div>
@@ -1064,14 +1074,14 @@ XDESK_TURN_DENY_PRIVATE=true \\
         Windows: "推荐普通用户下载 -setup.exe（NSIS 覆盖安装）；企业批量静默部署可选 .msi。",
         macOS: "Apple Silicon（M1–M4）请下载 arm64.dmg；首次作为被控端需授权屏幕录制与辅助功能。",
         Linux: "Ubuntu / Debian 优先使用 .deb；其他发行版可选免安装 .AppImage。",
-        Android: "原生 Compose + MediaCodec 硬解，支持应用内 SHA-256 校验与覆盖升级。",
+        Android: "可在应用内更新。XDesk 会在安装前自动校验安装包。",
         Server: "单个静态编译 Go 二进制，内置 WebUI、SQLite 与 TURN 中继，可直接配合 systemd 运行。"
       },
       en: {
         Windows: "Recommended: -setup.exe (NSIS) for personal use, or .msi for silent enterprise deployment.",
         macOS: "Download arm64.dmg for Apple Silicon (M1–M4). Grant Screen Recording & Accessibility when hosting.",
         Linux: "Use .deb on Ubuntu/Debian or the portable .AppImage on other distributions.",
-        Android: "Native Compose + MediaCodec APK with built-in SHA-256 verification for in-app updates.",
+        Android: "XDesk automatically verifies the APK before installing an in-app update.",
         Server: "Single static Go binary with embedded WebUI, SQLite, and TURN relay—ready for systemd."
       }
     };
@@ -1622,18 +1632,21 @@ WantedBy=multi-user.target</pre></div>
           </div>
           <div class="dl-tip">${tips[g.key]}</div>
           <div style="display:flex;flex-direction:column;gap:8px;">
-            ${g.items.map(a => {
-              const sha = /^sha256:([a-f0-9]{64})$/i.exec(a.digest)?.[1];
+            ${g.items.map((a, index) => {
+              const sha = typeof a.digest === "string" && /^sha256:([a-f0-9]{64})$/i.exec(a.digest)?.[1];
+              const id = `digest-${g.key}-${index}`;
               return `
                 <div class="dl-asset">
-                  <div style="min-width:0;">
-                    <div class="dl-asset-name">${escapeHtml(a.name)}</div>
-                    <div class="dl-asset-meta">${fmtSize(a.size)}${sha ? ` · sha256:${sha.slice(0, 12)}…` : ""}</div>
-                  </div>
-                  <div class="dl-actions">
-                    ${sha ? `<button class="btn btn-secondary btn-sm" onclick="copyText('${sha}')">${t.copySha}</button>` : ""}
+                  <div class="dl-asset-name">${escapeHtml(a.name)}</div>
+                  <div class="dl-asset-meta">
+                    <span>${fmtSize(a.size)}</span>
+                    ${sha ? `<button type="button" class="dl-verify" aria-expanded="false" aria-controls="${id}" aria-label="${t.checksum} · ${escapeHtml(a.name)}">${t.checksum}</button>` : ""}
                     <a class="btn btn-primary btn-sm" href="${escapeHtml(a.browser_download_url)}" target="_blank" rel="noopener noreferrer">${t.downloadBtn}</a>
                   </div>
+                  ${sha ? `<div class="dl-digest" id="${id}" hidden>
+                    <header>SHA-256<button type="button" class="btn btn-secondary btn-sm" data-checksum="${sha}" aria-label="${t.copySha} · ${escapeHtml(a.name)}">${t.copy}</button></header>
+                    <code dir="ltr">${sha.match(/.{8}/g).map(chunk => `<span>${chunk}</span>`).join("")}</code>
+                  </div>` : ""}
                 </div>`;
             }).join("")}
           </div>
@@ -1642,6 +1655,14 @@ WantedBy=multi-user.target</pre></div>
     }
 
     document.addEventListener("click", event => {
+      const verify = event.target.closest(".dl-verify");
+      if (verify) {
+        const details = document.getElementById(verify.getAttribute("aria-controls"));
+        details.hidden = !details.hidden;
+        verify.setAttribute("aria-expanded", String(!details.hidden));
+      }
+      const digest = event.target.closest(".dl-digest [data-checksum]");
+      if (digest) void copyText(digest.dataset.checksum);
       const button = event.target.closest(".code-copy");
       if (button) void copyText(button.closest(".code-card").querySelector("pre").textContent);
     });

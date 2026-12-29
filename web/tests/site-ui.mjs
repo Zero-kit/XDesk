@@ -10,13 +10,18 @@ try {
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
   const releases = "https://github.com/Zero-kit/XDesk/releases";
+  const checksum = "Ab29F081c01De345".repeat(4);
   const catalog = (tag, prerelease) => ({ schema: 1, releases: [{
     tag_name: tag, prerelease, published_at: "2026-01-01T00:00:00Z",
     html_url: releases + "/tag/" + tag,
     assets: [
       "XDesk_" + tag.slice(1) + "_aarch64.dmg", "XDesk-" + tag.slice(1) + "-1.x86_64.rpm",
+      "XDesk_" + tag.slice(1) + "_x64-setup.exe",
+      ...(prerelease ? [] : ["XDesk-android-" + tag + ".apk"]),
+      "xdesk-server-linux-amd64", "xdesk-server-linux-arm64", "xdesk-server-windows-amd64.exe",
       "XDesk_1.2.2_aarch64.dmg", "XDesk-1.2.3-dev.3-1.x86_64.rpm",
-    ].map(name => ({ name, size: 4096, browser_download_url: releases + "/download/" + tag + "/" + name })),
+    ].map((name, i) => ({ name, size: 28426300, browser_download_url: releases + "/download/" + tag + "/" + name,
+      digest: i === 5 ? undefined : i === 6 ? "sha256:too-short" : "sha256:" + (i === 0 ? checksum : String(i).repeat(64)) })),
   }] });
   const html = readFileSync(new URL("../../site/index.html", import.meta.url), "utf8").replace(
     "<body>", '<body><script>document.body.dataset.initialTheme = document.documentElement.className;</script>',
@@ -130,6 +135,33 @@ try {
   await page.getByText("XDesk_1.2.3_aarch64.dmg").waitFor();
   await page.getByText("XDesk-1.2.3-1.x86_64.rpm").waitFor();
   assert.doesNotMatch(await page.locator("#dl-grid").innerText(), /1\.2\.2|1\.2\.3-dev/);
+  await page.evaluate(() => { navigator.clipboard.writeText = async value => { document.body.dataset.copied = value; }; });
+  const downloads = page.locator("#dl-grid");
+  for (const lang of ["zh", "en"]) {
+    await page.locator('[data-lang="' + lang + '"]').click();
+    assert.doesNotMatch(await downloads.innerText(), /sha-?256|Ab29F081/i);
+    assert.equal(await downloads.locator(".dl-verify").count(), 5, "Only complete checksums have a disclosure");
+    assert.equal(await downloads.locator(".dl-digest:visible").count(), 0);
+    const instructions = page.locator(".dl-instructions");
+    assert.equal(await instructions.locator("pre").isVisible(), false);
+    await instructions.locator("summary").click();
+    assert.match(await instructions.innerText(), /SHA-256/);
+    assert.ok(await instructions.locator("pre").isVisible());
+    await instructions.locator("summary").click();
+    const file = downloads.locator(".dl-asset").filter({ hasText: "XDesk_1.2.3_aarch64.dmg" });
+    const toggle = file.getByRole("button", { name: lang === "zh" ? /^校验信息/ : /^Checksum/ });
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(await downloads.locator(".dl-digest:visible").count(), 1);
+    assert.deepEqual(await file.locator("code span").allTextContents(), checksum.match(/.{8}/g));
+    await file.getByRole("button", { name: lang === "zh" ? /^复制 SHA-256/ : /^Copy SHA-256/ }).click();
+    assert.equal(await page.locator("body").getAttribute("data-copied"), checksum);
+    await page.evaluate(() => delete document.body.dataset.copied);
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await file.locator("code").isVisible(), false);
+    assert.equal(await file.getByRole("link").getAttribute("href"), releases + "/download/v1.2.3/XDesk_1.2.3_aarch64.dmg");
+  }
   await page.locator('[data-channel="preview"]').click();
   assert.match(await page.locator("#dl-ver-label").innerText(), /^v1\.2\.4-dev\./);
   const timeout = await page.evaluate(async () => {
@@ -186,6 +218,11 @@ try {
         if (tab === "download") {
           assert.ok(await page.locator("[data-os-filter]").evaluateAll(buttons =>
             buttons.length === 6 && buttons.every(el => el.getBoundingClientRect().right <= innerWidth)), label);
+          const toggle = downloads.locator(".dl-verify").first();
+          await toggle.click();
+          assert.ok(await downloads.locator(".dl-digest:visible code").evaluate(el =>
+            el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth), label + " SHA-256");
+          await toggle.click();
         }
       }
     }

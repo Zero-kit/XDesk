@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	hostinput "xdesk/server/internal/hostagent/input"
+
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xfixes"
 	"github.com/jezek/xgb/xproto"
@@ -34,7 +36,7 @@ type xPointer struct {
 	root         xproto.Window
 	bounds       image.Rectangle
 	xtest, dirty bool
-	img          CursorImage
+	img          hostinput.CursorImage
 	child        xproto.Window
 	target       image.Rectangle
 	targetAt     time.Time
@@ -113,7 +115,7 @@ func (s *cursorSampler) close() {
 	}
 }
 
-func (s *cursorSampler) read(_ uint32, pipeline string) (cursorObservation, bool) {
+func (s *cursorSampler) read(_ uint32, pipeline string) (hostinput.Observation, bool) {
 	xMouse.Lock()
 	defer xMouse.Unlock()
 	if !s.attached {
@@ -122,7 +124,7 @@ func (s *cursorSampler) read(_ uint32, pipeline string) (cursorObservation, bool
 	}
 	// A native Wayland portal can be sharing an arbitrary surface. Its
 	// coordinates and cursor are unrelated to the XWayland root.
-	free := cursorObservation{CursorSample: CursorSample{CursorShowing: true}}
+	free := hostinput.Observation{CursorSample: hostinput.CursorSample{CursorShowing: true}}
 	if !strings.Contains(pipeline, "x11grab") {
 		return free, true
 	}
@@ -176,18 +178,18 @@ func (s *cursorSampler) read(_ uint32, pipeline string) (cursorObservation, bool
 			}
 		}
 	}
-	return cursorObservation{
-		CursorSample: CursorSample{CursorShowing: !x.img.Empty, X: int(pos.RootX), Y: int(pos.RootY)},
-		bounds:       x.bounds, warpTarget: x.target, shape: "default", img: x.img,
+	return hostinput.Observation{
+		CursorSample: hostinput.CursorSample{CursorShowing: !x.img.Empty, X: int(pos.RootX), Y: int(pos.RootY)},
+		Bounds:       x.bounds, WarpTarget: x.target, Shape: "default", Image: x.img,
 	}, true
 }
 
-func xCursorImage(reply *xfixes.GetCursorImageReply) CursorImage {
+func xCursorImage(reply *xfixes.GetCursorImageReply) hostinput.CursorImage {
 	w, h := int(reply.Width), int(reply.Height)
 	if w == 0 || h == 0 || len(reply.CursorImage) != w*h {
-		return CursorImage{}
+		return hostinput.CursorImage{}
 	}
-	out := CursorImage{W: w, H: h, HotX: int(reply.Xhot), HotY: int(reply.Yhot), Empty: true}
+	out := hostinput.CursorImage{W: w, H: h, HotX: int(reply.Xhot), HotY: int(reply.Yhot), Empty: true}
 	for _, pixel := range reply.CursorImage {
 		if pixel>>24 != 0 {
 			out.Empty = false
@@ -203,7 +205,7 @@ func xCursorImage(reply *xfixes.GetCursorImageReply) CursorImage {
 	}
 	var buf bytes.Buffer
 	if png.Encode(&buf, rgba) == nil {
-		out.Hash = cursorImageHash(buf.Bytes(), out.HotX, out.HotY, w, h)
+		out.Hash = hostinput.CursorImageHash(buf.Bytes(), out.HotX, out.HotY, w, h)
 		out.PNG = base64.StdEncoding.EncodeToString(buf.Bytes())
 	}
 	return out
@@ -302,7 +304,7 @@ func InjectKey(vk uint16, down bool) {
 	if int(vk) >= len(xPointer{}.pressed) {
 		return
 	}
-	sym := linuxKeysym(vk)
+	sym := hostinput.LinuxKeysym(vk)
 	if sym == 0 {
 		return
 	}

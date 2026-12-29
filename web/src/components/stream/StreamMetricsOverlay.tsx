@@ -53,6 +53,7 @@ interface StreamMetricsOverlayProps {
   expanded: boolean;
   onToggleExpanded: () => void;
   transportMode: "p2p" | "ws-relay";
+  firstFrameMs?: number;
   stats: StreamStats;
   codecNote?: string;
   fpsHistory: number[];
@@ -85,6 +86,7 @@ export function StreamMetricsOverlay({
   expanded,
   onToggleExpanded,
   transportMode,
+  firstFrameMs,
   stats,
   codecNote,
   fpsHistory,
@@ -107,6 +109,12 @@ export function StreamMetricsOverlay({
   videoHeight,
 }: StreamMetricsOverlayProps) {
   const { compact, panel, corner, handle } = useMetricsPanel();
+  const presentation = transportMode === "ws-relay" ? tr("canvasFps")
+    : stats.presentationSource === "compositor" ? tr("compositorFps") : tr("currentFps");
+  const stages = [
+    [tr("captureFps"), rates.capture], [tr("encodeFps"), rates.encode], [tr("sendFps"), rates.send],
+    [tr("receiveFps"), stats.receivedFps], [tr("decodeFps"), stats.decodedFps],
+  ] as const;
   const rtt = stats.rttMs ?? 0;
   const loss = stats.packetLoss ?? 0;
   const dotColor = rtt >= 180 || loss >= 5 ? "bg-error"
@@ -200,7 +208,7 @@ export function StreamMetricsOverlay({
           className="touch-none cursor-grab active:cursor-grabbing flex items-center gap-2 flex-wrap max-w-[calc(100vw-28px)] rounded-full px-3 py-2 bg-stream-background/85 text-hud-text shadow-sm text-xs tabular-nums whitespace-nowrap"
         >
           <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
-          <span>{stats.fps ?? "—"} FPS</span>
+          <span>{presentation} {stats.fps ?? "—"} FPS</span>
           <span className={rtt >= 180 ? "text-hud-danger" : rtt >= 80 ? "text-warning" : ""}>
             {stats.rttMs ?? "—"} ms
           </span>
@@ -236,7 +244,7 @@ export function StreamMetricsOverlay({
           {/* 2x3 Structured Metric Grid */}
           <div className="px-3 pt-2.5 pb-2 grid grid-cols-3 gap-x-2 gap-y-2 tabular-nums">
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-muted-foreground">{tr("currentFps")}</div>
+              <div className="text-[10px] font-medium text-muted-foreground">{presentation}</div>
               <div className="font-mono text-[13px] font-semibold text-card-foreground truncate">
                 {stats.fps !== null ? `${stats.fps} FPS` : "—"}
               </div>
@@ -279,10 +287,18 @@ export function StreamMetricsOverlay({
             </div>
           </div>
 
+          <dl className="mx-3 mb-2 grid grid-cols-5 gap-1 text-center tabular-nums" data-tip={tr("missingFps")}>
+            {stages.map(([label, value]) =>
+              <div key={label} className="min-w-0">
+                <dt className="text-[10px] text-muted-foreground">{label}</dt>
+                <dd className="text-xs font-mono font-medium">{value ?? "—"}</dd>
+              </div>)}
+          </dl>
+
           {/* 30s Live FPS Sparkline */}
           <div className="mx-3 mb-2 rounded-md bg-muted border border-border px-2 py-1.5">
             <div className="flex items-center justify-between text-[10px] font-medium text-muted-foreground mb-1">
-              <span>{tr("fpsTrend30s")}</span>
+              <span>{tr("fpsTrend30s", presentation)}</span>
               <span className="font-mono tabular-nums">{tr("limitLabel")} {fpsCap || "—"}</span>
             </div>
             <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[30px] block overflow-visible">
@@ -317,11 +333,50 @@ export function StreamMetricsOverlay({
               <span>{formatBitrate(encoderKbps ?? null)}</span>
               <span className="text-muted-foreground">{tr("hostVideoTxRate")}</span>
               <span>{formatBitrate(rates.videoSendKbps ?? null)}</span>
-              <span className="text-muted-foreground">{tr("captureSend")}</span>
-              <span>
-                {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
-                {rates.send !== undefined ? `${rates.send}` : "—"} FPS
-              </span>
+              {rates.encodeP50Ms != null && (
+                <>
+                  <span className="text-muted-foreground">{tr("hostEncodeLatency")}</span>
+                  <span>
+                    {rates.encodeP50Ms.toFixed(1)} / {(rates.encodeP95Ms ?? rates.encodeP50Ms).toFixed(1)} ms
+                  </span>
+                </>
+              )}
+              {rates.sendP50Ms != null && (
+                <>
+                  <span className="text-muted-foreground">{tr("hostSendLatency")}</span>
+                  <span>
+                    {rates.sendP50Ms.toFixed(1)} / {(rates.sendP95Ms ?? rates.sendP50Ms).toFixed(1)} ms
+                  </span>
+                </>
+              )}
+              {firstFrameMs != null && <>
+                <span className="text-muted-foreground">{tr("routeFirstFrame")}</span>
+                <span>{firstFrameMs} ms</span>
+              </>}
+              {transportMode === "p2p" && <>
+                {stats.jitterMs != null && <><span className="text-muted-foreground">{tr("jitterWait")}</span><span>{stats.jitterMs.toFixed(1)} ms</span></>}
+                {stats.decodeMs != null && <><span className="text-muted-foreground">{tr("rtcDecode")}</span><span>{stats.decodeMs.toFixed(1)} ms</span></>}
+                {stats.freezes != null && stats.frozenSeconds != null && <>
+                  <span className="text-muted-foreground">{tr("rtcFreezes")}</span>
+                  <span>{stats.freezes} / {stats.frozenSeconds.toFixed(1)} s</span>
+                </>}
+              </>}
+              {stats.decodeP50Ms != null && (
+                <>
+                  <span className="text-muted-foreground">{tr("decodePresentLatency")}</span>
+                  <span>
+                    {stats.decodeP50Ms.toFixed(1)} / {(stats.decodeP95Ms ?? stats.decodeP50Ms).toFixed(1)} ms
+                  </span>
+                </>
+              )}
+              {rates.keyframeCount != null && rates.keyframeCount > 0 && (
+                <>
+                  <span className="text-muted-foreground">{tr("keyframeStats")}</span>
+                  <span>
+                    {rates.keyframeCount}/s · {(rates.keyframeAvgKB ?? 0).toFixed(0)} KB
+                  </span>
+                </>
+              )}
               <span className="text-muted-foreground">{tr("audioBitrate")}</span>
               <span>{audioOn ? (stats.audioKbps != null ? `${stats.audioKbps.toFixed(1)} kbps` : "—") : tr("muted")}</span>
               {codecNote && !fixedProfile && (

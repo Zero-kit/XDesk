@@ -9,13 +9,6 @@ import (
 	"xdesk/server/internal/stream"
 )
 
-func (s *Session) SendClipboard(text string) bool {
-	if active := s.routed(); active != s {
-		return active.SendClipboard(text)
-	}
-	return s.effectiveClipboard() != clipOff && text != "" && s.sendControlPacket(map[string]string{"type": "clipboard.text", "text": text})
-}
-
 func (s *Session) SetHidden(hidden bool) {
 	// Window resize events can report the same visibility hundreds of times.
 	// Only an actual transition should reset the video watchdog.
@@ -112,9 +105,7 @@ func (s *Session) sendMouseWheelIf(dx, dy int, valid func() bool) {
 	pkt := stream.EncodeMouseWheel(dx, dy)
 	// Scroll the window under the latest pointer, even inside the mouse
 	// batch interval. Order zoom/scroll with its modifier key edges too.
-	s.mouse.mu.Lock()
-	hover := s.mouse.takeAbsoluteLocked(time.Now())
-	s.mouse.mu.Unlock()
+	hover := s.mouse.TakeAbsolute(time.Now())
 	if hover != nil && !s.sendControlRaw(hover) {
 		return
 	}
@@ -289,7 +280,7 @@ const (
 // worker release keys pressed after focus returned.
 func (s *Session) markInputRelease(reason uint32) {
 	active := s.routed()
-	active.mouse.reset()
+	active.mouse.Reset()
 	active.stopRumble()
 	s.inputRelease.Or(reason)
 }
@@ -397,7 +388,7 @@ func (s *Session) SetViewOnly(on bool) {
 		return
 	}
 	if on {
-		s.stopFileClipboard()
+		s.clipboard.Reset()
 		s.releaseInputLocked()
 	}
 	s.sendCursorPreference()
@@ -422,7 +413,7 @@ func (s *Session) closeInput() {
 // tracking state or modifiers only and never emit a key-up for ordinary keys.
 // The caller holds inputPolicyMu to keep the release ahead of new input.
 func (s *Session) releaseInputLocked() {
-	s.mouse.reset()
+	s.mouse.Reset()
 	s.releaseHeldInputLocked()
 }
 
@@ -621,9 +612,19 @@ func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 	curFPS := s.lastFPS
 	curKbps := s.lastBitrateKbps
 	target, encoder, sent := s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps
+	stage := s.hostStage
 	fpsHist := append([]int(nil), s.fpsHistory...)
 	rttHist := append([]int(nil), s.rttHistory...)
 	s.modeMu.RUnlock()
+
+	var freezes uint64
+	var frozen time.Duration
+	var decodeP50, decodeP95, decodeP99 float64
+	if a := s.attempt.Load(); a != nil {
+		var ds stream.LatencySummary
+		freezes, frozen, ds = a.watch.stats(time.Now())
+		decodeP50, decodeP95, decodeP99 = ds.P50Ms, ds.P95Ms, ds.P99Ms
+	}
 
 	s.prefsMu.Lock()
 	q := s.quality
@@ -642,23 +643,37 @@ func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 		FallbackReason: fallbackReason,
 		MediaBytes:     s.mediaBytes.Load(),
 		TargetKbps:     target, EncoderKbps: encoder, VideoSendKbps: sent,
-		VideoLimitKbps: s.cfg.VideoLimitKbps,
-		ModeID:         modeID,
-		Mode:           modeLabel,
-		RemoteIP:       remoteIP,
-		Codec:          codec,
-		Width:          videoW,
-		Height:         videoH,
-		FPS:            curFPS,
-		FPSCap:         fpsCap,
-		BitrateKbps:    curKbps,
-		RTTMs:          rttMs,
-		Dropped:        s.droppedFrames.Load(),
-		Quality:        q,
-		AudioOn:        s.audio.on(),
-		Pipeline:       pipeline,
-		FPSHistory:     fpsHist,
-		RTTHistory:     rttHist,
+		VideoLimitKbps:     s.cfg.VideoLimitKbps,
+		ModeID:             modeID,
+		Mode:               modeLabel,
+		RemoteIP:           remoteIP,
+		Codec:              codec,
+		Width:              videoW,
+		Height:             videoH,
+		FPS:                curFPS,
+		FPSCap:             fpsCap,
+		BitrateKbps:        curKbps,
+		RTTMs:              rttMs,
+		Dropped:            s.droppedFrames.Load(),
+		Quality:            q,
+		AudioOn:            s.audio.On(),
+		Pipeline:           pipeline,
+		FPSHistory:         fpsHist,
+		RTTHistory:         rttHist,
+		HostEncodeP50Ms:    stage.encodeP50Ms,
+		HostEncodeP95Ms:    stage.encodeP95Ms,
+		HostQueueP50Ms:     stage.queueP50Ms,
+		HostQueueP95Ms:     stage.queueP95Ms,
+		HostSendP50Ms:      stage.sendP50Ms,
+		HostSendP95Ms:      stage.sendP95Ms,
+		DecodePresentP50Ms: decodeP50,
+		DecodePresentP95Ms: decodeP95,
+		DecodePresentP99Ms: decodeP99,
+		KeyframeCount:      stage.keyframeCount,
+		KeyframeAvgKB:      stage.keyframeAvgKB,
+		KeyframeMaxKB:      stage.keyframeMaxKB,
+		FreezeCount:        freezes,
+		FreezeTotalMs:      frozen.Milliseconds(),
 	}
 }
 
@@ -672,4 +687,15 @@ func (s *Session) MetricsJSON(videoW, videoH int) string {
 
 func (s *Session) MetricsSnapshot(videoW, videoH int) string {
 	return s.MetricsJSON(videoW, videoH)
+}
+
+func (s *Session) resetAttemptInput() {
+	s.inputPolicyMu.Lock()
+	s.inputRelease.Store(0)
+	clear(s.heldKeys)
+	clear(s.heldButtons)
+	s.mouse.Reset()
+	s.inputGamepads = 0
+	s.clearGamepadRetries()
+	s.inputPolicyMu.Unlock()
 }

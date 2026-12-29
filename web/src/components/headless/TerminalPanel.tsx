@@ -16,15 +16,17 @@ const lightANSI = {
 } satisfies ITheme;
 
 interface TerminalPanelProps {
+  tabId: number;
   active: boolean;
-  onShell: (name: string, exited: boolean) => void;
+  onShell: (id: number, name: string, exited: boolean) => void;
   connected: boolean;
   error: string;
   sendCtrl: (text: string) => boolean;
-  onPacketSubscribe: (listener: (pkt: Record<string, unknown>) => void) => () => void;
+  onPacketSubscribe: (id: string, listener: (pkt: Record<string, unknown>) => void) => () => void;
 }
 
 export default function TerminalPanel({
+  tabId,
   active,
   connected,
   error,
@@ -40,13 +42,13 @@ export default function TerminalPanel({
   const [shell, setShell] = useState("");
 
   useEffect(() => {
-    onShell(shell, !!exited);
-  }, [shell, exited, onShell]);
+    onShell(tabId, shell, !!exited);
+  }, [tabId, shell, exited, onShell]);
 
   useEffect(() => {
     const element = host.current;
     if (!connected || !element) return;
-    const id = `term_${generation}`;
+    const id = `term_${tabId}_${generation}`;
     const terminalTheme = (): ITheme => {
       const style = getComputedStyle(element);
       return {
@@ -120,7 +122,7 @@ export default function TerminalPanel({
       }
       return true;
     });
-    const unsubscribe = onPacketSubscribe((pkt) => {
+    const unsubscribe = onPacketSubscribe(id, (pkt) => {
       if (!live || pkt.id !== id) return;
       if (pkt.type === "pty.opened") {
         term.options.disableStdin = false;
@@ -154,7 +156,7 @@ export default function TerminalPanel({
       focus.current = undefined;
       term.dispose();
     };
-  }, [connected, generation, onPacketSubscribe, sendCtrl]);
+  }, [connected, generation, tabId, onPacketSubscribe, sendCtrl]);
 
   useEffect(() => {
     if (!active) return;

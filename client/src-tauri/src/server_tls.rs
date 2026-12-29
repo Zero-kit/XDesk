@@ -1,4 +1,4 @@
-use crate::config::{effective_insecure_tls, effective_server_url, HostConfig};
+use crate::config::{effective_server_url, server_pin, HostConfig};
 use native_tls::{TlsConnector, TlsStream};
 use serde::Serialize;
 use serde_json::Value;
@@ -22,7 +22,7 @@ const MAX_BRIDGE_CONNECTIONS: usize = 64;
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ServerTlsState {
     pub server_url: String,
-    pub insecure_tls: bool,
+    pub certificate_sha256: Option<String>,
     pub proxy_base_url: Option<String>,
 }
 
@@ -38,6 +38,7 @@ pub struct HttpsOrigin {
 #[derive(Clone)]
 struct BridgeTarget {
     origin: HttpsOrigin,
+    fingerprint: String,
     prefix: String,
 }
 
@@ -56,7 +57,7 @@ impl Default for BridgeInner {
 }
 
 #[derive(Default)]
-pub struct InsecureServerBridge {
+pub struct PinnedServerBridge {
     inner: Mutex<BridgeInner>,
 }
 
@@ -124,7 +125,7 @@ fn connect_tls_socket(origin: &HttpsOrigin) -> Result<TcpStream, String> {
     Ok(sock)
 }
 
-fn connect_insecure_tls(origin: &HttpsOrigin) -> Result<TlsStream<TcpStream>, String> {
+fn inspect_tls_leaf(origin: &HttpsOrigin) -> Result<TlsStream<TcpStream>, String> {
     let sock = connect_tls_socket(origin)?;
     let connector = TlsConnector::builder()
         .danger_accept_invalid_certs(true)
@@ -140,13 +141,15 @@ pub fn diagnose_https_certificate(server_url: &str) -> Result<Option<String>, St
     let origin = parse_https_origin(server_url)?;
     let connector = TlsConnector::new().map_err(|e| e.to_string())?;
     let socket = connect_tls_socket(&origin)?;
-    if connector.connect(&origin.host, socket).is_ok() {
+    if connector.connect(&origin.host, socket).is_ok()
+        && server_pin(&crate::config::load_host_config(), server_url).is_none()
+    {
         return Ok(None);
     }
 
     // Read the presented certificate only. This connection sends no HTTP request
     // or credentials and does not change which certificates the client trusts.
-    let stream = connect_insecure_tls(&origin)?;
+    let stream = inspect_tls_leaf(&origin)?;
     let certificate = stream.peer_certificate().map_err(|e| e.to_string())?;
     certificate
         .map(|cert| {
@@ -157,37 +160,57 @@ pub fn diagnose_https_certificate(server_url: &str) -> Result<Option<String>, St
         .transpose()
 }
 
-pub fn check_insecure_server_health(server_url: &str) -> Result<Value, String> {
-    use ureq::tls::{TlsConfig, TlsProvider};
+pub(crate) fn validate_pin(pin: &str) -> Result<(), String> {
+    if pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err("invalid_certificate_sha256".into())
+    }
+}
 
-    let origin = parse_https_origin(server_url)?;
-    // A fresh agent is confined to this explicit opt-in probe. Do not follow
-    // redirects, use an environment proxy, or share it with the updater.
+fn verify_leaf(der: &[u8], fingerprint: &str) -> io::Result<()> {
+    let actual = format!("{:X}", Sha256::digest(der));
+    if !actual.eq_ignore_ascii_case(fingerprint) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "certificate_changed",
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_pinned_server_health(server_url: &str, fingerprint: &str) -> Result<Value, String> {
+    if server_pin(&crate::config::load_host_config(), server_url).is_some_and(|p| p != fingerprint)
+    {
+        return Err("certificate_changed".into());
+    }
+    // A short-lived bridge shares the HTTP/WS pin check without disturbing
+    // the current login or sending a capability to a system proxy.
+    let bridge = PinnedServerBridge::default();
+    let base = bridge
+        .configure(server_url, Some(fingerprint))?
+        .ok_or("missing_pin")?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(CONNECT_TIMEOUT))
         .max_response_header_size(MAX_HTTP_HEAD_BYTES)
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .disable_verification(true)
-                .build(),
-        )
         .build()
         .into();
     let start = Instant::now();
     let response = agent
-        .get(format!("{}/api/health", origin.normalized_url))
+        .get(format!("{base}/api/health"))
         .header("Accept", "application/json")
         .call()
         .map_err(|_| "connection_failed")?;
+    if response.status().as_u16() == 502 {
+        return Err("connection_failed".into());
+    }
     parse_health_response(response, start)
 }
 
-fn parse_health_response(
+pub(crate) fn parse_health_response(
     response: ureq::http::Response<ureq::Body>,
     start: Instant,
 ) -> Result<Value, String> {
@@ -206,7 +229,7 @@ fn parse_health_response(
             .get("version")
             .and_then(Value::as_str)
             .is_some_and(|v| !v.trim().is_empty())
-        && value.get("initialized").and_then(Value::as_bool).is_some()
+        && value.get("initialized").is_none_or(Value::is_boolean)
         && value
             .get("registration_open")
             .and_then(Value::as_bool)
@@ -223,21 +246,26 @@ fn parse_health_response(
     Ok(value)
 }
 
-impl InsecureServerBridge {
-    pub fn configure(&self, server_url: &str, insecure: bool) -> Result<Option<String>, String> {
+impl PinnedServerBridge {
+    pub fn configure(
+        &self,
+        server_url: &str,
+        fingerprint: Option<&str>,
+    ) -> Result<Option<String>, String> {
         let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        if !insecure {
+        let Some(fingerprint) = fingerprint else {
             inner
                 .target
                 .send_if_modified(|target| target.take().is_some());
             return Ok(None);
-        }
+        };
+        validate_pin(fingerprint)?;
         let origin = parse_https_origin(server_url)?;
         let existing = inner
             .target
             .borrow()
             .as_ref()
-            .filter(|target| target.origin == origin)
+            .filter(|target| target.origin == origin && target.fingerprint == fingerprint)
             .cloned();
         let target = match existing {
             Some(target) => target,
@@ -247,6 +275,7 @@ impl InsecureServerBridge {
                 let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
                 BridgeTarget {
                     origin,
+                    fingerprint: fingerprint.to_owned(),
                     prefix: format!("/_xdesk_tls/{key}"),
                 }
             }
@@ -283,11 +312,14 @@ impl InsecureServerBridge {
 
     pub fn state_for(&self, cfg: &HostConfig) -> ServerTlsState {
         let server_url = effective_server_url(cfg);
-        let insecure_tls = effective_insecure_tls(cfg, &server_url);
-        let proxy_base_url = self.configure(&server_url, insecure_tls).ok().flatten();
+        let certificate_sha256 = server_pin(cfg, &server_url);
+        let proxy_base_url = self
+            .configure(&server_url, certificate_sha256.as_deref())
+            .ok()
+            .flatten();
         ServerTlsState {
             server_url,
-            insecure_tls,
+            certificate_sha256,
             proxy_base_url,
         }
     }
@@ -362,8 +394,9 @@ async fn serve_bridge(listener: TcpListener, mut target: watch::Receiver<Option<
 }
 
 async fn connect_bridge_tls(
-    origin: &HttpsOrigin,
+    target: &BridgeTarget,
 ) -> io::Result<tokio_native_tls::TlsStream<AsyncStream>> {
+    let origin = &target.origin;
     let socket = timeout(
         CONNECT_TIMEOUT,
         AsyncStream::connect((origin.host.as_str(), origin.port)),
@@ -375,12 +408,24 @@ async fn connect_bridge_tls(
         .danger_accept_invalid_hostnames(true)
         .build()
         .map_err(io::Error::other)?;
-    timeout(
+    let stream = timeout(
         IO_TIMEOUT,
         tokio_native_tls::TlsConnector::from(connector).connect(&origin.host, socket),
     )
     .await?
-    .map_err(io::Error::other)
+    .map_err(io::Error::other)?;
+    // Inspect this exact TLS connection before forwarding even the first byte
+    // of the HTTP request, including a WebSocket upgrade or bearer token.
+    let certificate = stream
+        .get_ref()
+        .peer_certificate()
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other("missing_peer_certificate"))?;
+    verify_leaf(
+        &certificate.to_der().map_err(io::Error::other)?,
+        &target.fingerprint,
+    )?;
+    Ok(stream)
 }
 
 async fn reject(client: &mut AsyncStream, status: &'static str) {
@@ -432,7 +477,7 @@ async fn handle_bridge_connection(
         reject(&mut client, "400 Bad Request").await;
         return Ok(());
     }
-    let mut upstream = match connect_bridge_tls(&target.origin).await {
+    let mut upstream = match connect_bridge_tls(&target).await {
         Ok(stream) => stream,
         Err(_) => {
             reject(&mut client, "502 Bad Gateway").await;
@@ -500,6 +545,7 @@ mod tests {
                 crate::local_http::LocalRequest::read(&mut request.as_bytes(), 4096).unwrap();
             let target = BridgeTarget {
                 origin: parse_https_origin("https://desk.home:8443").unwrap(),
+                fingerprint: "AB".repeat(32),
                 prefix: "/_bridge/key".into(),
             };
             let (result, is_ws) = rewrite_http_head(&parsed.head, &target).unwrap();
@@ -528,6 +574,17 @@ mod tests {
     }
 
     #[test]
+    fn pin_must_match_the_complete_leaf() {
+        let der = b"test certificate bytes";
+        let digest = format!("{:x}", Sha256::digest(der));
+        assert!(verify_leaf(der, &digest).is_ok());
+        assert!(verify_leaf(b"other certificate", &digest).is_err());
+        assert!(verify_leaf(der, &digest[1..]).is_err());
+        assert!(validate_pin(&"z".repeat(64)).is_err());
+        assert!(validate_pin(&digest).is_ok());
+    }
+
+    #[test]
     fn health_response_is_bounded_and_validated() {
         fn parse(code: u16, body: &[u8]) -> Result<Value, String> {
             let response = ureq::http::Response::builder()
@@ -539,6 +596,10 @@ mod tests {
         let valid =
             br#"{"status":"ok","version":"test","initialized":true,"registration_open":false}"#;
         assert!(parse(200, valid).unwrap()["rttMs"].is_number());
+        let private = br#"{"status":"ok","version":"test","registration_open":false}"#;
+        assert!(parse(200, private).unwrap().get("initialized").is_none());
+        let malformed = br#"{"status":"ok","version":"test","registration_open":false,"initialized":"false"}"#;
+        assert_eq!(parse(200, malformed).unwrap_err(), "invalid_health_response");
         assert_eq!(parse(302, valid).unwrap_err(), "health_http_302");
         assert_eq!(parse(503, valid).unwrap_err(), "health_http_503");
         assert_eq!(parse(200, b"{}").unwrap_err(), "invalid_health_response");
@@ -567,14 +628,14 @@ mod tests {
             reply
         }
 
-        let bridge = InsecureServerBridge::default();
+        let bridge = PinnedServerBridge::default();
         let first = bridge
-            .configure("https://localhost:1/base", true)
+            .configure("https://localhost:1/base", Some(&"12".repeat(32)))
             .unwrap()
             .unwrap();
         assert_eq!(
             bridge
-                .configure("https://localhost:1/base", true)
+                .configure("https://localhost:1/base", Some(&"12".repeat(32)))
                 .unwrap()
                 .as_deref(),
             Some(first.as_str())
@@ -586,10 +647,10 @@ mod tests {
         ] {
             assert!(request(&old, path).await.starts_with("HTTP/1.1 404"));
         }
-        bridge.configure("https://localhost:1/base", false).unwrap();
+        bridge.configure("https://localhost:1/base", None).unwrap();
         let new = tauri::Url::parse(
             &bridge
-                .configure("https://localhost:1/base", true)
+                .configure("https://localhost:1/base", Some(&"12".repeat(32)))
                 .unwrap()
                 .unwrap(),
         )

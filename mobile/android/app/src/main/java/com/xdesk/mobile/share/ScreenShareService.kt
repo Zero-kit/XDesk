@@ -1,5 +1,7 @@
 package com.xdesk.mobile.share
 
+import com.xdesk.mobile.data.AuthSession
+import com.xdesk.mobile.data.generateEndpointKey
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.Manifest
@@ -201,7 +203,7 @@ class ScreenShareService : Service() {
                         stopSelfResult(startId)
                         return@post
                     }
-                    startSharing(startId, resultCode, resultData, session.serverUrl, session.token, deviceId, deviceName, prefCodec, shareAudio, profile)
+                    startSharing(startId, resultCode, resultData, session, deviceId, deviceName, prefCodec, shareAudio, profile)
                 }
             }
         }
@@ -380,8 +382,7 @@ class ScreenShareService : Service() {
         startId: Int,
         resultCode: Int,
         resultData: Intent,
-        serverUrl: String,
-        token: String,
+        session: AuthSession,
         deviceId: String,
         deviceName: String,
         prefCodec: String,
@@ -464,8 +465,11 @@ class ScreenShareService : Service() {
                 }
             }
             val cfg = ScreenHostConfig().apply {
-                setServerURL(serverUrl)
-                setToken(token)
+                setServerURL(session.serverUrl)
+                setToken(session.token)
+                // A fresh key is valid only for this authorized view-only capture.
+                setEndpointKey(generateEndpointKey())
+                setAccountAccess(true)
                 setDeviceID(deviceId)
                 setDeviceName(deviceName)
                 setOS("Android ${Build.VERSION.RELEASE}")
@@ -479,8 +483,6 @@ class ScreenShareService : Service() {
                 setAudioEnabled(playback != null)
             }
 
-            val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
-            Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
             val host = Mobilecore.newScreenHost(
                 cfg,
                 object : ScreenHostListener {

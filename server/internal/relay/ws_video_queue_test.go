@@ -4,10 +4,17 @@ import (
 	"bytes"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 )
+
+// Classify test access units at the sender boundary.
+func (p *relayPeer) enqueue(kind int, data []byte, sender *relayPeer) bool {
+	lane, flags := relaywire.Class(data)
+	return p.enqueueClass(kind, data, sender, lane, flags)
+}
 
 func testVideoPeer() *relayPeer {
 	return &relayPeer{
@@ -97,7 +104,7 @@ func TestRelayVideoExpiryRequestsRecovery(t *testing.T) {
 	if !p.writeMsg(expired) || len(p.videoCh) != 0 || p.queued.Load() != 0 || len(sender.hiCh) != 1 {
 		t.Fatal("expired chain was not discarded and refreshed")
 	}
-	if msg := <-sender.hiCh; !bytes.Equal(msg.data, []byte("\x03"+`{"type":"keyframe.req","relay_congested":true}`)) {
+	if msg := <-sender.hiCh; !bytes.Equal(msg.data, []byte{relaywire.Feedback, byte(stream.RelayCongested)}) {
 		t.Fatal("missing downstream queue congestion feedback")
 	}
 }

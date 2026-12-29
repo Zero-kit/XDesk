@@ -154,7 +154,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 	if size := <-pcm; size != 0 {
 		t.Fatal("audio was not flushed")
 	}
-	sess.audio.packet(raw[:n])
+	sess.audio.Packet(raw[:n])
 	if len(pcm) != 0 {
 		t.Fatal("muted audio reached player")
 	}
@@ -232,6 +232,30 @@ func TestStreamStateFollowsHost(t *testing.T) {
 	}
 }
 
+func TestStreamMetricsExposesStageLatencies(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	now := time.Unix(3000, 0)
+	w := &s.attempt.Load().watch
+	w.packet(now)
+	w.show(now.Add(18 * time.Millisecond))
+
+	s.handleControlText([]byte(`{"type":"stream.metrics","video_send_kbps":4200,"encode_p50_ms":4.2,"encode_p95_ms":9.5,"queue_p50_ms":0.8,"queue_p95_ms":2.1,"send_p50_ms":1.5,"send_p95_ms":6.3,"keyframe_count":2,"keyframe_avg_kb":120.5,"keyframe_max_kb":180.0}`))
+	m := s.MetricsData(1920, 1080)
+	if m.VideoSendKbps != 4200 || m.HostEncodeP50Ms != 4.2 || m.HostEncodeP95Ms != 9.5 ||
+		m.HostQueueP50Ms != 0.8 || m.HostQueueP95Ms != 2.1 ||
+		m.HostSendP50Ms != 1.5 || m.HostSendP95Ms != 6.3 ||
+		m.KeyframeCount != 2 || m.KeyframeAvgKB != 120.5 || m.KeyframeMaxKB != 180.0 ||
+		m.DecodePresentP50Ms != 18.0 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+
+	s.handleControlText([]byte(`{"type":"stream.state"}`))
+	m = s.MetricsData(1920, 1080)
+	if m.HostEncodeP50Ms != 0 || m.KeyframeCount != 0 || m.VideoSendKbps != -1 {
+		t.Fatalf("stale stage metrics after stream reset: %+v", m)
+	}
+}
+
 func TestReconnectRejectsOldCallbacks(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{OnDisplay: func(string) {}})
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -296,8 +320,8 @@ func TestDisplayTabsFollowHostConfirmation(t *testing.T) {
 func TestDisplayOperationCompletionMatchesRequest(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{})
 	refreshes := 0
-	op := &displayOperation{id: "2", kind: "display.mode", refresh: func() { refreshes++ }}
-	s.displayOperation.Store(op)
+	s.displayOps.Begin("display.mode", nil).Finish()
+	s.displayOps.Begin("display.mode", func() { refreshes++ })
 	s.handleControlText([]byte(`{"type":"display.operation_done","id":"1"}`))
 	if s.displayBusy() == "" || refreshes != 0 {
 		t.Fatal("an earlier completion cleared the current operation")
@@ -316,14 +340,5 @@ func TestDisplayRemovalDoesNotStartInViewOnly(t *testing.T) {
 		t.Fatal("view-only removal changed the display UI")
 	}) || s.DisplayOperationPending() {
 		t.Fatal("view-only removal started an operation")
-	}
-}
-
-func TestHiddenDisplayStateIsPrunedAfterRemoval(t *testing.T) {
-	stopped := map[uint32]bool{2: true, 3: true}
-	detached := map[uint32]bool{3: true, 4: true}
-	pruneHiddenDisplays([]DisplayTab{{ID: 1}, {ID: 2}, {ID: 4}}, stopped, detached)
-	if !reflect.DeepEqual(stopped, map[uint32]bool{2: true}) || !reflect.DeepEqual(detached, map[uint32]bool{4: true}) {
-		t.Fatalf("stopped=%v detached=%v", stopped, detached)
 	}
 }

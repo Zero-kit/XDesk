@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
 
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
@@ -18,9 +23,10 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 
 	var req struct {
-		AuthToken string `json:"auth_token"`
-		Opus      bool   `json:"opus_datagrams"`
-		Audio     bool   `json:"audio_enabled"`
+		AuthToken    string                    `json:"auth_token"`
+		Opus         bool                      `json:"opus_datagrams"`
+		Audio        bool                      `json:"audio_enabled"`
+		Capabilities stream.StreamCapabilities `json:"capabilities"`
 		videoPreferences
 	}
 	_ = json.Unmarshal(env.Payload, &req)
@@ -30,7 +36,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 
 	// Signaling preloads ICE. Retry a failed lookup in parallel with setup:
 	// waiting for /api/ice here can exhaust the viewer's QUIC answer budget.
-	a.ice.prefetch(a.cfg.ServerURL, a.token)
+	a.ice.Prefetch(a.cfg.ServerURL, a.token)
 	cert, certHash, err := qstream.GeneratePinnedCert()
 	if err != nil {
 		log.Printf("[quic] cert gen failed: %v", err)
@@ -43,7 +49,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	stunServers := iceconfig.STUNAddresses(a.ice.snapshot())
+	stunServers := iceconfig.STUNAddresses(a.ice.Snapshot())
 	endpoints := qstream.DiscoverEndpoints(udpConn, stunServers)
 
 	tr := &quic.Transport{Conn: udpConn}
@@ -68,11 +74,18 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		cleanup()
 		return
 	}
+	negotiated := stream.NegotiateCapabilities(stream.StreamCapabilities{
+		ProtocolVersion: stream.StreamProtocolVersion,
+		PerFrameQUIC:    os.Getenv("XDESK_QUIC_PER_FRAME") == "1",
+		Chroma444Decode: true,
+		HDR10Decode:     true,
+	}, req.Capabilities)
 	ansPayload, _ := json.Marshal(map[string]any{
 		"endpoints":      endpoints,
 		"cert_sha256":    certHash,
 		"auth_token":     req.AuthToken,
 		"opus_datagrams": req.Opus,
+		"capabilities":   negotiated,
 	})
 	if !a.sendWS(signalingEnvelope{
 		Type:      "quic.answer",
@@ -94,7 +107,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		cancel:             cancel,
 		rootCtx:            sessCtx,
 		quicClose:          cleanup,
-		abr:                newHostABR(a.cfg.BitrateKbps),
+		abr:                adaptation.New(a.cfg.BitrateKbps),
 	}
 	ps.probing.Store(env.Candidate)
 
@@ -136,7 +149,8 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	ps.quicConn = hc
-	if !baselineRecovery {
+	hc.SetPerFrameStream(negotiated.PerFrameQUIC)
+	if !capture.BaselineRecovery {
 		hc.SetKeyframeRetry(ps.requestKeyframe)
 	}
 	hc.SetOnCongestion(func(needIDR bool) {

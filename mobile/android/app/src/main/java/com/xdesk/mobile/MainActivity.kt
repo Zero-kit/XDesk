@@ -324,7 +324,7 @@ class MainActivity : ComponentActivity() {
                     if (current == null) {
                         LoginScreen(
                             initialServerUrl = prefsStore.getServerUrl(),
-                            initialInsecureTlsUrl = prefsStore.getInsecureTlsServer(),
+                            initialPin = prefsStore.getServerPin(),
                             themeMode = themeMode,
                             onThemeModeChange = { next ->
                                 themeMode = next
@@ -332,15 +332,10 @@ class MainActivity : ComponentActivity() {
                             },
                             api = api,
                             lanAction = lanAction,
-                            onServerUrlChange = { next, insecureTls ->
-                                val prevInsecure = prefsStore.getInsecureTlsServer()
-                                val nextInsecure = next.takeIf { insecureTls && it.startsWith("https://") }.orEmpty()
-                                if (session?.serverUrl != next || prevInsecure != nextInsecure) session = null
-                                prefsStore.setServerUrl(next, insecureTls)
-                                com.xdesk.core.mobilecore.Mobilecore.setInsecureServerTLS(
-                                    nextInsecure,
-                                    nextInsecure.isNotEmpty(),
-                                )
+                            onServerUrlChange = { next, pin ->
+                                val changed = session?.serverUrl != next || prefsStore.getServerPin() != pin
+                                prefsStore.setServerUrl(next, pin)
+                                if (changed) session = null
                             },
                             onLoginSuccess = { s ->
                                 prefsStore.saveSession(s)

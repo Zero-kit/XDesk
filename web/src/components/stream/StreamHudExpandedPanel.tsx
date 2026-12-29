@@ -19,6 +19,7 @@ import { primaryShortcut } from "../../lib/platform";
 import { ControllerPreferences, FPS_CAPS, isFpsCap, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
 import type { QuickTool } from "../../lib/toolWindow";
+import type { RemoteTools } from "../../lib/remoteTools";
 import type { RemoteDisplay } from "../../lib/displayWindows";
 import { SegmentedControl } from "../ui";
 
@@ -26,6 +27,7 @@ interface StreamHudExpandedPanelProps {
   session: {
     viewOnly: boolean;
     fixedProfile: boolean;
+    tools: RemoteTools;
     connState: "connecting" | "connected" | "error";
     showMetrics: boolean;
     fileInputRef: RefObject<HTMLInputElement>;
@@ -53,7 +55,6 @@ interface StreamHudExpandedPanelProps {
   quality: {
     chroma444: boolean;
     chromaPending: boolean;
-    transportModePref: ControllerPreferences["transportMode"];
     activeDisplay?: RemoteDisplay;
     applied: {
       quality: ControllerPreferences["quality"] | null;
@@ -61,7 +62,6 @@ interface StreamHudExpandedPanelProps {
       bitrate: number;
     } | null;
     onToggleChroma444: () => void;
-    onTransportPrefChange: (next: ControllerPreferences["transportMode"]) => void;
     onQualityChange: (q: ControllerPreferences["quality"]) => void;
     onFpsCapChange: (f: ControllerPreferences["fpsCap"]) => void;
   };
@@ -80,6 +80,7 @@ export function StreamHudExpandedPanel({
   session: {
     viewOnly,
     fixedProfile,
+    tools,
     connState,
     showMetrics,
     fileInputRef,
@@ -107,11 +108,9 @@ export function StreamHudExpandedPanel({
   quality: {
     chroma444,
     chromaPending,
-    transportModePref,
     activeDisplay,
     applied,
     onToggleChroma444,
-    onTransportPrefChange,
     onQualityChange,
     onFpsCapChange,
   },
@@ -161,34 +160,36 @@ export function StreamHudExpandedPanel({
               <ClipboardType className="w-3.5 h-3.5" />
               <span>{tr("typeText")}</span>
             </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  onSendFiles(e.target.files);
-                  onCloseExpanded();
-                  e.target.value = "";
-                }
-              }}
-            />
-            <button
-              type="button"
-              disabled={connState !== "connected"}
-              data-tip={tr("sendFilesHint", MAX_TRANSFER_FILE_MB)}
-              onClick={() => fileInputRef.current?.click()}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                connState !== "connected"
-                  ? "text-muted-foreground  opacity-50 cursor-not-allowed"
-                  : "hover:bg-muted  text-card-foreground "
-              }`}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>{tr("sendFiles")}</span>
-            </button>
-            {(["files", "terminal"] as const).map((tool) => (
+            {tools.files && <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onSendFiles(e.target.files);
+                    onCloseExpanded();
+                    e.target.value = "";
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={connState !== "connected"}
+                data-tip={tr("sendFilesHint", MAX_TRANSFER_FILE_MB)}
+                onClick={() => fileInputRef.current?.click()}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                  connState !== "connected"
+                    ? "text-muted-foreground  opacity-50 cursor-not-allowed"
+                    : "hover:bg-muted  text-card-foreground "
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{tr("sendFiles")}</span>
+              </button>
+            </>}
+            {(["files", "terminal"] as const).filter(tool => tools[tool]).map((tool) => (
               <button
                 key={tool}
                 type="button"
@@ -332,19 +333,6 @@ export function StreamHudExpandedPanel({
         )}
       </div>
       <div className="hud-options pt-2 border-t border-border/60">
-        <div className="flex items-center gap-2">
-          {tr("connectLabel")}
-          <SegmentedControl
-            ariaLabel={tr("connectionMode")}
-            value={transportModePref}
-            onChange={onTransportPrefChange}
-            options={[
-              { value: "auto", label: tr("autoLabel") },
-              { value: "turn", label: "TURN" },
-              { value: "ws-relay", label: tr("wsRelay") },
-            ]}
-          />
-        </div>
         {!viewOnly && (
           <div className="flex items-center gap-2">
             {tr("mouse")}

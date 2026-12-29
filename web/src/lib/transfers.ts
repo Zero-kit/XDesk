@@ -17,6 +17,7 @@ export type Task = {
   name: string;
   total: number;
   bytes: number;
+  hashed?: number;
   speed: number;
   state: "queued" | "transferring" | "confirming" | "completed" | "failed" | "cancelled";
   error?: string;
@@ -247,6 +248,8 @@ export class Transfers {
     const size = file.size;
     if (!size || size > MAX_TRANSFER_FILE_BYTES) return this.finish(t, "failed", tr("invalidFileSize", MAX_TRANSFER_FILE_MB));
     const hash = sha256.create();
+    t.hashed = 0;
+    this.changed();
     for (let pos = 0; pos < size; pos += FILE_READ_BYTES) {
       if (this.current !== t) return;
       // Bound a stalled read while allowing preparation to continue as long as it makes progress.
@@ -256,7 +259,14 @@ export class Transfers {
       if (this.current !== t) return;
       if (data.length !== end - pos) throw new Error("File length changed while reading");
       hash.update(data);
+      t.hashed = end;
+      if (performance.now() - this.last >= 100) {
+        this.last = performance.now();
+        this.changed();
+      }
     }
+    t.hashed = undefined;
+    this.started = performance.now();
     this.progress(t, 0);
     const meta = { id: t.id, name: file.name, size, dir, sha256: bytesToHex(hash.digest()) };
     let offset = 0;

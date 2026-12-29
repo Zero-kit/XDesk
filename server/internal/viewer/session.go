@@ -1,27 +1,36 @@
 package viewer
 
 import (
+	"xdesk/server/internal/endpointkey"
+	cursorimg "xdesk/server/internal/viewer/cursor"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/audio"
+	"xdesk/server/internal/viewer/clipboard"
+	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/display"
+	"xdesk/server/internal/viewer/inputqueue"
+	"xdesk/server/internal/viewer/recovery"
+	"xdesk/server/internal/viewer/relayqueue"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 )
 
 type Config struct {
+	EndpointKey         string
 	WaitForPresentation bool
 	NativeFileClipboard bool
 	ParallelDirect      bool
@@ -53,22 +62,8 @@ type Config struct {
 	FPSCap              int
 }
 
-type DisplayMode = displayprotocol.Mode
-
-type DisplayTab struct {
-	Modes       []DisplayMode `json:"modes"`
-	Width       int           `json:"width"`
-	Height      int           `json:"height"`
-	RefreshRate int           `json:"refresh_rate"`
-	Main        bool          `json:"is_main"`
-	Virtual     bool          `json:"is_virtual"`
-	Managed     bool          `json:"managed"`
-	Removable   bool          `json:"removable"`
-	NameEN      string        `json:"name_en,omitempty"`
-	ID          uint32        `json:"id"`
-	Name        string        `json:"name"`
-	Active      bool          `json:"active"`
-}
+type DisplayMode = display.Mode
+type DisplayTab = display.Tab
 
 type Callbacks struct {
 	OnDisplays                func([]DisplayTab)
@@ -106,29 +101,28 @@ type signalingMsg struct {
 }
 
 type Session struct {
-	cfg                  Config
-	cb                   Callbacks
-	attempt              atomic.Pointer[attempt]
-	displayOperation     atomic.Pointer[displayOperation]
-	nextDisplayOperation atomic.Uint64
-	handover             *nativeHandover
-	candidateFor         string
-	probeReady           func() // signals that control and input can accompany the first video frame
-	probeHDR10           bool   // Do not replace an active HDR stream with an SDR-only RTC candidate.
-	probeCodec           string // initial codec for seamless handover, guarded by prefsMu
-	upload               atomic.Pointer[fileUpload]
-	mainDisplay          atomic.Bool
-	activeDisplayKnown   atomic.Bool
-	canSendCAD           atomic.Bool
-	fixedShare           atomic.Bool
-	clipboardMode        atomic.Uint32
-	privacyMode          atomic.Bool
-	privacyPending       atomic.Pointer[privacyRequest]
-	status               statusPublisher
-	decoderRefresh       decoderRefresh
-	preferenceWrites     nativePreferenceWrites
-	initialRelayTried    atomic.Bool
-	promotedDirect       atomic.Bool
+	cfg                Config
+	cb                 Callbacks
+	attempt            atomic.Pointer[attempt]
+	displayOps         display.Operations
+	handover           *nativeHandover
+	candidateFor       string
+	probeReady         func() // signals that control and input can accompany the first video frame
+	probeHDR10         bool   // Do not replace an active HDR stream with an SDR-only RTC candidate.
+	probeCodec         string // initial codec for seamless handover, guarded by prefsMu
+	upload             atomic.Pointer[fileUpload]
+	mainDisplay        atomic.Bool
+	activeDisplayKnown atomic.Bool
+	canSendCAD         atomic.Bool
+	fixedShare         atomic.Bool
+	clipboard          clipboard.State
+	privacyMode        atomic.Bool
+	privacyPending     atomic.Pointer[privacyRequest]
+	status             statusPublisher
+	decoderRefresh     decoderRefresh
+	preferenceWrites   desktop.Preferences
+	initialRelayTried  atomic.Bool
+	promotedDirect     atomic.Bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -142,7 +136,7 @@ type Session struct {
 	ctrlDC  *webrtc.DataChannel
 
 	relayMu sync.Mutex
-	relayWS *relayWriter
+	relayWS *relayqueue.Writer
 
 	quicMu      sync.Mutex
 	quicClient  *qstream.ClientConn
@@ -161,6 +155,7 @@ type Session struct {
 	hostEncoderKbps int
 	hostRate        av1HostRate // latest independent capture/send sample, guarded by modeMu
 	hostSendKbps    int
+	hostStage       hostStageMetrics
 	pipeline        string
 	lastPongAt      time.Time
 	lastRTTMs       int64
@@ -172,7 +167,7 @@ type Session struct {
 	rttHistory      []int
 	pingAt          time.Time
 	pingSequence    int64 // retained across route resets to reject late replies
-	gapBudget       gapBudget
+	gapBudget       recovery.GapBudget
 	wsRelaySince    time.Time
 	connected       atomic.Bool
 	gotFirstFrame   atomic.Bool
@@ -199,9 +194,6 @@ type Session struct {
 	heldButtons     map[int]bool
 	chroma444       atomic.Bool
 	cmdCtrlSwap     atomic.Bool
-	clipImgAsm      stream.ClipboardImageAssembler
-	fileClipboard   *stream.ClipboardLink
-	fileClipboardMu sync.Mutex
 
 	nextDisplay     atomic.Uint32
 	videoSSRC       atomic.Uint32
@@ -221,7 +213,7 @@ type Session struct {
 	inputSent     atomic.Int64
 	rxCount       atomic.Int64
 
-	audio          audioPlayback
+	audio          audio.Playback
 	prefsMu        sync.Mutex
 	quality        string
 	ceilingQuality string
@@ -230,13 +222,11 @@ type Session struct {
 	abrGoodStreak  int
 	abrLastSwitch  time.Time
 
-	mouse       mouseMotion
+	mouse       inputqueue.Motion
 	mouseWake   chan struct{}
 	reconnectCh chan struct{}
 
-	cursorCacheMu sync.Mutex
-	cursorCache   map[string]cachedCursorImg
-	cursorOrder   []string
+	cursorCache cursorimg.Cache
 
 	uploadGate chan struct{}
 
@@ -246,7 +236,7 @@ type Session struct {
 }
 
 func randomSessionID() string {
-	var b [8]byte
+	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return "v_" + hex.EncodeToString(b[:])
 }
@@ -260,7 +250,6 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		mediaBytes:    new(atomic.Uint64),
 		hdr10Rejected: new(atomic.Bool),
 		av1:           new(av1Capability),
-		audio:         audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
 		cb:            cb,
 
 		transportMode:   "p2p",
@@ -282,7 +271,7 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 	s.remoteOS = strings.ToLower(strings.TrimSpace(cfg.DeviceOS))
 	s.fixedShare.Store(IsMobileShare(s.remoteOS))
 	s.viewOnly.Store(cfg.ViewOnly || s.fixedShare.Load())
-	s.clipboardMode.Store(parseClipboardMode(cfg.ClipboardMode))
+	s.clipboard.Set(clipboard.Parse(cfg.ClipboardMode))
 	s.cmdCtrlSwap.Store(cfg.CmdCtrlSwap)
 	s.chroma444.Store(cfg.Chroma444 && !s.fixedShare.Load())
 	s.preferH264.Store(!s.fixedShare.Load() && strings.EqualFold(strings.TrimSpace(cfg.Codec), "h264"))
@@ -300,8 +289,8 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 				}
 			}
 		}
-		s.audio.play = s.cb.OnPCM
 	}
+	s.audio.Configure(cfg.AudioEnabled, s.cb.OnPCM)
 	if s.cb.OnStatus != nil {
 		s.status.deliver = s.cb.OnStatus
 		s.cb.OnStatus = func(msg string) { s.publishStatus(msg, 0) }
@@ -337,6 +326,17 @@ func (s *Session) run() error {
 	if s.closing.Load() || s.ctx.Err() != nil {
 		return nil
 	}
+	if !endpointkey.Valid(s.cfg.EndpointKey) {
+		err := &sessionRejection{
+			message: Localized("设备验证未完成，请从设备列表重新连接", "Device verification incomplete. Reconnect from My devices."),
+			cause:   endpointkey.ErrPairing,
+		}
+		s.cancel()
+		if s.cb.OnError != nil {
+			s.cb.OnError(err.Error())
+		}
+		return err
+	}
 	defer s.stopRumble()
 	go s.mouseMoveLoop()
 	go s.statsLoop()
@@ -356,15 +356,27 @@ func (s *Session) run() error {
 		if s.closing.Load() {
 			return nil
 		}
-		if errors.Is(err, stream.ErrProtocolMismatch) || errors.Is(err, errHostDisconnected) {
-			s.resetAttempt()
+		// The root owns terminal notifications, including a promoted direct
+		// route. Its standby may already have closed its signaling socket.
+		rejection, _ := err.(*sessionRejection)
+		if rejection == nil {
+			rejection = s.waitNativeDirect()
+		}
+		if rejection != nil {
 			s.cancel()
-			return err
+			s.resetAttempt()
+			notify := s.cb.OnError
+			if s.handover != nil {
+				notify = s.handover.original.OnError
+			}
+			if notify != nil {
+				s.status.stop()
+				notify(rejection.Error())
+			} else {
+				s.status.finish(rejection.Error())
+			}
+			return rejection
 		}
-		if s.ctx.Err() != nil {
-			return nil
-		}
-		s.waitNativeDirect()
 		if s.ctx.Err() != nil {
 			return nil
 		}
@@ -397,7 +409,7 @@ func (s *Session) resetAttempt() {
 	s.connected.Store(false)
 	s.stopRumble()
 	s.stopUpload()
-	s.stopFileClipboard()
+	s.clipboard.Reset()
 	s.clearPrivacyRequest()
 	s.privacyMode.Store(false)
 	s.canSendCAD.Store(false)
@@ -405,49 +417,18 @@ func (s *Session) resetAttempt() {
 	s.activeDisplayKnown.Store(false)
 	s.nextDisplay.Store(0)
 	s.videoSSRC.Store(0)
-	s.audio.reset()
+	s.audio.Reset()
 	s.clearQUICTimer()
 	s.clearP2PTimer()
 
-	s.wsMu.Lock()
-	if s.ws != nil {
-		_ = s.ws.Close()
-		s.ws = nil
-	}
-	s.wsMu.Unlock()
+	s.closeTransports()
 
-	s.pcMu.Lock()
-	pc := s.pc
-	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
-	s.earlyICE, s.remoteDescReady = nil, false
-	s.pcMu.Unlock()
-	if pc != nil {
-		_ = pc.Close()
-	}
-
-	s.closeRelay()
-
-	s.quicMu.Lock()
-	if s.quicClient != nil {
-		s.quicClient.Close()
-		s.quicClient = nil
-	}
-	s.quicMu.Unlock()
-
-	s.finishDisplayOperation(s.displayOperation.Load())
-	s.inputPolicyMu.Lock()
-	s.inputRelease.Store(0)
-	clear(s.heldKeys)
-	clear(s.heldButtons)
-	s.mouse.reset()
-	s.inputGamepads = 0
-	s.clearGamepadRetries()
-	s.inputPolicyMu.Unlock()
+	s.displayOps.Cancel()
+	s.resetAttemptInput()
 	s.gotFirstFrame.Store(false)
 	s.frameCounter.Store(0)
 
-	s.audio.received.Store(0)
-	s.audio.missing.Store(0)
+	s.audio.ResetCounters()
 	if s.cb.OnDisplay != nil {
 		s.cb.OnDisplay("")
 	}
@@ -464,31 +445,10 @@ func (s *Session) resetAttempt() {
 	s.inputOpen.Store(false)
 	s.ctrlOpen.Store(false)
 
-	s.modeMu.Lock()
-	s.transportMode = "p2p"
-	s.remoteIP = ""
-	s.activeCodec = ""
-	s.hdr10Active.Store(false)
-	s.codecRejected.Store(false)
-	s.hostAudioFailed, s.pipeline = false, ""
-	s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps = 0, 0, -1
-	s.hostFPS, s.directICE = 0, false
-	s.hostRate = av1HostRate{}
-	s.lastPongAt = time.Time{}
-	s.lastFPS, s.lastBitrateKbps = -1, -1
-	s.fpsHistory, s.rttHistory = nil, nil
-	s.lastModeLabel, s.lastModeID = "", ""
-	s.lastRTTMs = -1
-	s.pingAt = time.Time{}
-	s.gapBudget = gapBudget{}
-	s.wsRelaySince = time.Time{}
-	s.modeMu.Unlock()
+	s.resetRouteMetrics()
 	s.configureMouse()
 
-	s.cursorCacheMu.Lock()
-	s.cursorCache = nil
-	s.cursorOrder = nil
-	s.cursorCacheMu.Unlock()
+	s.cursorCache.Reset()
 
 	s.prefsMu.Lock()
 	s.quality = s.ceilingQuality
@@ -514,13 +474,10 @@ func (s *Session) runAttempt() error {
 
 	wsURL := stream.ControllerSignalURL(s.cfg.ServerURL)
 	conn, err := stream.DialSignaling(s.ctx, wsURL, s.cfg.Token)
-	if errors.Is(err, stream.ErrProtocolMismatch) {
-		if s.cb.OnError != nil {
-			s.cb.OnError(Localized("信令握手异常，请检查服务地址并同步更新各端", "Invalid signaling handshake. Check the server address and update all devices"))
-		}
-		return err
-	}
 	if err != nil {
+		if rejection := dialRejection(err); rejection != nil {
+			return rejection
+		}
 		return fmt.Errorf(Localized("信令连接失败: %w", "Signaling connection failed: %w"), err)
 	}
 	s.wsMu.Lock()
@@ -574,6 +531,13 @@ func (s *Session) runAttempt() error {
 		if msg.SessionID != "" && msg.SessionID != a.id {
 			continue
 		}
+		if msg.Type == "rtc.answer" || msg.Type == "quic.answer" {
+			payload, err := endpointkey.Open(s.cfg.EndpointKey, a.id, msg.Type, msg.Payload)
+			if err != nil {
+				continue
+			}
+			msg.Payload = payload
+		}
 		switch msg.Type {
 		case "quic.answer":
 			go s.handleQUICAnswer(a, msg.Payload)
@@ -581,32 +545,23 @@ func (s *Session) runAttempt() error {
 			s.handleAnswer(msg.Payload)
 		case "rtc.ice":
 			s.handleICE(msg.Payload)
+		case "protocol.error":
+			return protocolRejection()
 		case "host.disconnect":
 			if msg.From == s.cfg.DeviceID {
-				if s.cb.OnError != nil {
-					s.cb.OnError(errHostDisconnected.Error())
-				}
-				return errHostDisconnected
+				return signalRejection(msg.Type)
 			}
 		case "rtc.error":
 			s.clearQUICTimer()
 			s.clearP2PTimer()
-			switch msg.Error {
-			case "host_remote_control_disabled":
-				s.reconnectAttempt(a, Localized("目标设备未开启被控权限，正在重试...", "Remote access disabled. Retrying…"))
-				return nil
-			case "target_offline":
-				s.reconnectAttempt(a, Localized("设备离线，等待重新上线...", "Waiting for device to come online…"))
-				return nil
-			default:
-				s.reconnectAttempt(a, Localized("连接异常 (", "Connection error (")+msg.Error+Localized(")，正在自动重连...", "). Reconnecting…"))
-				return nil
+			if rejected := signalRejection(msg.Error); rejected != nil {
+				return rejected
 			}
+			s.reconnectAttempt(a, Localized("设备离线，正在重试。请确认远端已开机、联网并运行 XDesk。", "Device offline. Retrying. Check that it is on, online and running XDesk."))
+			return nil
 		}
 	}
 }
-
-var errHostDisconnected = errors.New("remote device ended the session")
 
 // Let teardown continue in the background if a transport stalls.
 func waitForShutdown(timeout time.Duration, fn func()) {
@@ -639,19 +594,19 @@ func (s *Session) Close() {
 		defer fallback.Stop()
 	}
 	s.clearPrivacyRequest()
-	s.audio.set(false)
+	s.audio.Set(false)
 	s.clearQUICTimer()
 	s.clearP2PTimer()
-	s.stopFileClipboard()
+	s.clipboard.Reset()
 	upload := s.stopUpload()
-	s.finishDisplayOperation(s.displayOperation.Load())
+	s.displayOps.Cancel()
 	var activeUpload *fileUpload
 	if active != s {
 		active.clearPrivacyRequest()
 		active.status.stop()
-		active.stopFileClipboard()
+		active.clipboard.Reset()
 		activeUpload = active.stopUpload()
-		active.finishDisplayOperation(active.displayOperation.Load())
+		active.displayOps.Cancel()
 	}
 	waitForShutdown(100*time.Millisecond, func() {
 		s.closeInput()
@@ -671,34 +626,11 @@ func (s *Session) Close() {
 	if cancel != nil {
 		cancel()
 	}
-	s.wsMu.Lock()
-	if s.ws != nil {
-		_ = s.ws.Close()
-		s.ws = nil
-	}
-	s.wsMu.Unlock()
-
-	s.pcMu.Lock()
-	pc := s.pc
-	s.pc, s.inputDC, s.ctrlDC = nil, nil, nil
-	s.earlyICE, s.remoteDescReady = nil, false
-	s.pcMu.Unlock()
-	if pc != nil {
-		_ = pc.Close()
-	}
-
-	s.closeRelay()
-
-	s.quicMu.Lock()
-	if s.quicClient != nil {
-		s.quicClient.Close()
-		s.quicClient = nil
-	}
-	s.quicMu.Unlock()
+	s.closeTransports()
 	s.modeMu.Lock()
 	s.connected.Store(false)
 	s.modeMu.Unlock()
-	s.preferenceWrites.drain()
+	s.preferenceWrites.Drain()
 }
 
 func (s *Session) fetchICEServers() []webrtc.ICEServer {
@@ -757,6 +689,13 @@ func (s *Session) RemoteOS() string {
 }
 
 func (s *Session) sendSignaling(msg signalingMsg) {
+	if msg.Type == "rtc.offer" || msg.Type == "quic.offer" {
+		payload, err := endpointkey.Seal(s.cfg.EndpointKey, msg.SessionID, msg.Type, msg.Payload)
+		if err != nil {
+			return
+		}
+		msg.Payload = payload
+	}
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	if s.ws != nil && msg.SessionID == s.attempt.Load().id {

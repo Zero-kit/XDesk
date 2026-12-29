@@ -148,10 +148,10 @@ test("relay only reports painted frames and closes retired frames", t => {
   decoders[0].output(frame(1));
   decoders[0].output(frame(2));
   assert.deepEqual(closed, [1]);
-  assert.deepEqual(events, []);
+  assert.deepEqual(events, ["decoded", "decoded"]);
   raf();
   assert.deepEqual(drawn, [2]);
-  assert.deepEqual(events, ["presented"]);
+  assert.deepEqual(events, ["decoded", "decoded", "presented"]);
   assert.equal(canvas.width, 1920);
   video.push(key(3));
   decoders[0].output(frame(3));
@@ -159,7 +159,7 @@ test("relay only reports painted frames and closes retired frames", t => {
   decoders[1].error();
   raf();
   assert.deepEqual(drawn, [2]);
-  assert.deepEqual(events, ["presented", "codec.failed", "keyframe.req"]);
+  assert.deepEqual(events, ["decoded", "decoded", "presented", "decoded", "codec.failed", "keyframe.req"]);
   video.push(key(1));
   decoders[2].output(frame(5));
   assert.deepEqual(closed, [1, 3, 4], "the last presented frame is retained for screenshots");

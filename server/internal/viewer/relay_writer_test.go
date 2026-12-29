@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/relayqueue"
 )
 
 // Stall the writer before it can inspect its first payload. Test progress
@@ -39,7 +40,7 @@ func stallRelay(t *testing.T, s *Session) *stalledRelay {
 	conn := &stalledRelay{started: make(chan struct{}), resume: make(chan struct{}), closed: make(chan struct{})}
 	s.transportMode = "ws-relay"
 	s.connected.Store(true)
-	s.relayWS = newRelayWriter(conn, &s.inputSent)
+	s.relayWS = relayqueue.New(conn, &s.inputSent)
 	t.Cleanup(s.closeRelay)
 	return conn
 }
@@ -70,9 +71,9 @@ func TestRelayStalledWritePreservesInputAndReleaseOrder(t *testing.T) {
 	awaitRelaySignal(t, conn.started)
 	awaitRelaySignal(t, returned)
 	close(conn.resume)
-	s.relayWS.stop()
-	awaitRelaySignal(t, s.relayWS.done)
-	if len(conn.packets) != 8 || s.inputSent.Load() != 8 || s.relayWS.bytes.Load() != 0 {
+	s.relayWS.Stop()
+	awaitRelaySignal(t, s.relayWS.Done())
+	if len(conn.packets) != 8 || s.inputSent.Load() != 8 || s.relayWS.PendingBytes() != 0 {
 		t.Fatalf("expected 8 writes, got %d", len(conn.packets))
 	}
 	if packet := conn.packets[0]; packet[0] != 4 || [5]byte(packet[1:]) != stream.EncodeMouseWheel(-120, 0) {
@@ -97,20 +98,20 @@ func TestRelaySaturationRetiresOnlyTheBlockedRoute(t *testing.T) {
 	w := s.relayWS
 	s.SendKey(0x11, true)
 	awaitRelaySignal(t, conn.started)
-	for range relayPendingFrames {
+	for range relayqueue.MaxFrames {
 		s.SendMouseWheel(120)
 	}
 	s.SendKey(0x11, false)
 	awaitRelaySignal(t, conn.closed)
-	awaitRelaySignal(t, w.done)
-	if w.send(3, []byte("late")) {
+	awaitRelaySignal(t, w.Done())
+	if w.Send(3, []byte("late")) {
 		t.Fatal("retired route accepted a stale control")
 	}
 	replacement := stallRelay(t, s)
 	close(replacement.resume)
 	s.SendKey(0x41, true)
 	s.drainRelay()
-	awaitRelaySignal(t, s.relayWS.done)
+	awaitRelaySignal(t, s.relayWS.Done())
 	if len(replacement.packets) != 1 {
 		t.Fatalf("queued input crossed reconnect: %d packets", len(replacement.packets))
 	}
@@ -136,9 +137,9 @@ func TestRelayBlockedHoverOnlySupersedesConsecutivePositions(t *testing.T) {
 	send(1003)
 	s.SendKey(0x41, false)
 	close(conn.resume)
-	s.relayWS.stop()
-	awaitRelaySignal(t, s.relayWS.done)
-	if len(conn.packets) != 7 || s.inputSent.Load() != 7 || s.relayWS.bytes.Load() != 0 {
+	s.relayWS.Stop()
+	awaitRelaySignal(t, s.relayWS.Done())
+	if len(conn.packets) != 7 || s.inputSent.Load() != 7 || s.relayWS.PendingBytes() != 0 {
 		t.Fatalf("stale hover queue or dropped input: got %d writes", len(conn.packets))
 	}
 	for i, seq := range map[int]uint32{0: 1, 1: 1000, 3: 1002, 5: 1003} {
@@ -182,7 +183,7 @@ func TestCloseReleasesHeldInputOnActiveRoute(t *testing.T) {
 				// A promoted session owns its own transport until its worker exits.
 				active.drainRelay()
 			}
-			awaitRelaySignal(t, writer.done)
+			awaitRelaySignal(t, writer.Done())
 			if len(conn.packets) != 6 {
 				t.Fatalf("expected three presses and three releases, got %d packets", len(conn.packets))
 			}
@@ -196,7 +197,7 @@ func TestCloseReleasesHeldInputOnActiveRoute(t *testing.T) {
 					t.Fatalf("unexpected %s release: %q", want, packet)
 				}
 			}
-			if len(active.heldKeys) != 0 || len(active.heldButtons) != 0 || active.inputGamepads != 0 || active.mouse.pending {
+			if len(active.heldKeys) != 0 || len(active.heldButtons) != 0 || active.inputGamepads != 0 || pendingMotion(active) {
 				t.Fatal("pending input survived close")
 			}
 		})

@@ -5,6 +5,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -27,6 +28,7 @@ type recoveryStream struct {
 
 func (*recoveryStream) SetWriteDeadline(time.Time) error { return nil }
 func (*recoveryStream) CancelWrite(quic.StreamErrorCode) {}
+func (*recoveryStream) Close() error                     { return nil }
 func (s *recoveryStream) Write(p []byte) (int, error) {
 	if s.fail {
 		return 0, os.ErrDeadlineExceeded
@@ -111,68 +113,70 @@ func TestVideoWriteFeedbackHysteresis(t *testing.T) {
 }
 
 func TestRecoveryRetryAfterSuppressedRequest(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	conn := &recoveryConn{fail: true}
-	h := &HostConn{ctx: ctx, cancel: cancel, conn: conn}
-	defer h.Close()
-	congestion := make(chan bool, 8)
-	retries := make(chan struct{}, 8)
-	h.SetOnCongestion(func(need bool) { congestion <- need })
-	h.SetKeyframeRetry(func() { retries <- struct{}{} })
-	var first atomic.Bool
-	write := func(key bool) {
-		t.Helper()
-		if err := h.WriteTrackedVideo([]byte{1}, CodecH264, key, time.Second/120, &first); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		conn := &recoveryConn{fail: true}
+		h := &HostConn{ctx: ctx, cancel: cancel, conn: conn}
+		defer h.Close()
+		congestion := make(chan bool, 8)
+		retries := make(chan struct{}, 8)
+		h.SetOnCongestion(func(need bool) { congestion <- need })
+		h.SetKeyframeRetry(func() { retries <- struct{}{} })
+		var first atomic.Bool
+		write := func(key bool) {
+			t.Helper()
+			if err := h.WriteTrackedVideo([]byte{1}, CodecH264, key, time.Second/120, &first); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	write(true)
-	select {
-	case need := <-congestion:
-		if !need {
-			t.Fatal("missing initial request")
+		write(true)
+		select {
+		case need := <-congestion:
+			if !need {
+				t.Fatal("missing initial request")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no congestion callback")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("no congestion callback")
-	}
-	// Drop the initial request as if rate limited. No capture frames arrive.
-	select {
-	case <-retries:
-	case <-time.After(2 * time.Second):
-		t.Fatal("idle stream failed to retry")
-	}
-	write(false)
-	if h.VideoSent() != 0 || h.VideoBytesSent() != 0 {
-		t.Fatal("failed keyframe or suppressed delta counted as sent")
-	}
-	write(true)
-	select {
-	case need := <-congestion:
-		if need {
-			t.Fatal("failure restarted request budget")
+		// Drop the initial request as if rate limited. No capture frames arrive.
+		select {
+		case <-retries:
+		case <-time.After(2 * time.Second):
+			t.Fatal("idle stream failed to retry")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("second failure was not reported")
-	}
-	if first.Load() {
-		t.Fatal("write timeout or dropped delta confirmed migration")
-	}
-	conn.fail = false
-	write(true)
-	if !first.Load() {
-		t.Fatal("successful keyframe did not confirm migration")
-	}
-	if got := h.VideoBytesSent(); got != 1 {
-		t.Fatalf("sent %d bytes, want only the one-byte keyframe payload", got)
-	}
-	h.retryIDR(1)
-	s := h.VideoRecovery()
-	if s.Waits != 1 || s.Retries != 1 || s.Recovered != 1 || s.Waiting != 0 || s.LastRecovery < 500*time.Millisecond || s.Generated != 3 || s.Sent != 1 || h.VideoSent() != 1 {
-		t.Fatalf("%+v", s)
-	}
-	if len(congestion) != 0 || len(retries) != 0 {
-		t.Fatal("unexpected callback after success")
-	}
+		write(false)
+		if h.VideoSent() != 0 || h.VideoBytesSent() != 0 {
+			t.Fatal("failed keyframe or suppressed delta counted as sent")
+		}
+		write(true)
+		select {
+		case need := <-congestion:
+			if need {
+				t.Fatal("failure restarted request budget")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("second failure was not reported")
+		}
+		if first.Load() {
+			t.Fatal("write timeout or dropped delta confirmed migration")
+		}
+		conn.fail = false
+		write(true)
+		if !first.Load() {
+			t.Fatal("successful keyframe did not confirm migration")
+		}
+		if got := h.VideoBytesSent(); got != 1 {
+			t.Fatalf("sent %d bytes, want only the one-byte keyframe payload", got)
+		}
+		h.retryIDR(1)
+		s := h.VideoRecovery()
+		if s.Waits != 1 || s.Retries != 1 || s.Recovered != 1 || s.Waiting != 0 || s.LastRecovery < 500*time.Millisecond || s.Generated != 3 || s.Sent != 1 || h.VideoSent() != 1 {
+			t.Fatalf("%+v", s)
+		}
+		if len(congestion) != 0 || len(retries) != 0 {
+			t.Fatal("unexpected callback after success")
+		}
+	})
 }
 
 func TestRecoveryBoundAndClose(t *testing.T) {
@@ -203,5 +207,63 @@ func TestRecoveryBoundAndClose(t *testing.T) {
 	h.retryIDR(2)
 	if len(requests) != 3 || h.VideoRecovery().Waiting != 0 {
 		t.Fatal("stale or closed retry")
+	}
+}
+
+func TestVideoWriteGradientCongestion(t *testing.T) {
+	const period = time.Second / 60 // ~16.67ms budget
+	h := HostConn{onCongestion: func(bool) {}, onHealthy: func() {}}
+	at := time.Unix(200, 0)
+
+	// Oscillating overruns (22ms, 8ms, 24ms, 8ms, ...) never hit slowWriteStreak == 3,
+	// yet should trigger early congestion once >= 8 samples span >= 250ms.
+	triggered := 0
+	for i := range 20 {
+		d := 8 * time.Millisecond
+		if i%2 == 0 {
+			d = 22 * time.Millisecond
+		}
+		slow, _ := h.videoFeedbackLocked(false, period, at, at.Add(d))
+		if slow != nil {
+			triggered++
+		}
+		at = at.Add(max(period, d))
+	}
+	if triggered == 0 {
+		t.Fatal("oscillating overruns failed to trigger gradient congestion")
+	}
+
+	// Steady fast writes must stay healthy and never trigger congestion.
+	healthy := HostConn{onCongestion: func(bool) {}, onHealthy: func() {}}
+	at = time.Unix(300, 0)
+	healthyTicks := 0
+	for range 30 {
+		slow, ok := healthy.videoFeedbackLocked(false, period, at, at.Add(3*time.Millisecond))
+		if slow != nil {
+			t.Fatal("steady fast writes falsely triggered congestion")
+		}
+		if ok != nil {
+			healthyTicks++
+		}
+		at = at.Add(period)
+	}
+	if healthyTicks == 0 {
+		t.Fatal("expected at least one healthy callback for steady fast writes")
+	}
+}
+
+func TestVideoWriteLatencyRecorded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &HostConn{ctx: ctx, cancel: cancel, conn: &recoveryConn{}}
+	defer h.Close()
+
+	for i := range 5 {
+		if err := h.WriteTrackedVideo([]byte{1, 2, 3}, CodecH264, i == 0, time.Second/60, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lat := h.WriteLatency()
+	if lat.Count != 5 {
+		t.Fatalf("write latency count = %d, want 5", lat.Count)
 	}
 }

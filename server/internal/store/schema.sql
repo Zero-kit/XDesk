@@ -65,7 +65,7 @@ CREATE TABLE audit_logs (
 );
 CREATE INDEX idx_audit_logs_user_time ON audit_logs(user_id, created_at DESC);
 
-INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'false');
 
 CREATE TABLE device_update_tasks (
 	id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
@@ -132,4 +132,21 @@ CREATE TRIGGER detach_device_touch_layouts BEFORE DELETE ON devices
 BEGIN
  UPDATE user_touch_layouts SET selected = 0, rev = rev + 1, updated_at = unixepoch()
  WHERE device_id = OLD.id;
+END;
+
+CREATE TABLE user_totp (
+ user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ sealed TEXT NOT NULL,
+ last_step INTEGER NOT NULL,
+ recovery TEXT NOT NULL
+);
+
+CREATE TABLE host_grants (
+ id TEXT PRIMARY KEY,
+ device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE
+);
+CREATE TRIGGER revoke_disabled_host AFTER UPDATE OF allow_remote_control ON devices
+ WHEN NEW.allow_remote_control = 0
+BEGIN
+ DELETE FROM host_grants WHERE device_id = NEW.id;
 END;

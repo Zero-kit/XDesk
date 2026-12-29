@@ -1,21 +1,9 @@
 // Requires the production CSS and the same Playwright setup as tooltip-ui.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
-const fixture = await build({
-  bundle: true,
-  write: false,
-  jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: {
-    resolveDir: process.cwd(),
-    loader: "jsx",
-    contents: `
+const css = productionCSS();
+const fixture = await buildFixture(`
       import { createRoot } from "react-dom/client";
       import { ActiveForwards } from "./src/components/ActiveForwards";
       import { DeviceDetailsDialog } from "./src/components/devices/DeviceDialog";
@@ -49,16 +37,20 @@ const fixture = await build({
         update: <UpdateModal update={{ showUpdate: true, channel: "preview", setShowUpdate() {},
           updateInfo: { currentVersion: "0.6.3", latestVersion: "0.6.4", releaseUrl: "https://example.test", notes: long, hasUpdate: true },
           handleSilentUpdate() {} }} />,
+        rebuild: <UpdateModal update={{ showUpdate: true, channel: "preview", updating: true, setShowUpdate() {},
+          updateProgress: { stage: "downloading", downloaded: 50, total: 100 },
+          updateInfo: { currentVersion: "0.6.4-dev.3", latestVersion: "0.6.4-dev.3", hasUpdate: true, isRebuild: true,
+            currentBuildId: "52528238397-2", latestBuildId: "52528238397-4", releaseUrl: "https://example.test",
+            notes: "## Changes\\n**Before upgrading** Save a backup.\\n\\n- <em>First</em>\\n- Second\\n\\nVerified-From: v0.6.4-dev.2" },
+          handleSilentUpdate() {} }} />,
         forwards: <header id="wrapped-toolbar" style={{position:"relative", height:96}}>
           <ActiveForwards devices={[]} status={{ rules, error: "offline", refresh: async () => {} }} />
           <button style={{position:"absolute", right:0, bottom:0}}>Wrapped action</button>
         </header>,
       }[kind]);
-    `,
-  },
-});
+    `);
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", viewport: { width: 360, height: 240 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);
@@ -106,9 +98,27 @@ try {
     assert.ok(await dialog.evaluate(el => Array.from(el.children).some(child =>
       getComputedStyle(child).overflowY === "auto" && child.scrollHeight > child.clientHeight
     )), kind + " body must be independently scrollable");
+    if (kind === "update") {
+      assert.equal(await dialog.getByText("v0.6.3", { exact: true }).count(), 1);
+      assert.equal(await dialog.getByText("v0.6.4", { exact: true }).count(), 1);
+    }
     await page.evaluate(() => window.show("none"));
     await dialog.waitFor({ state: "detached" });
   }
+  await page.evaluate(() => window.show("rebuild"));
+  const progress = dialog.getByRole("progressbar");
+  await progress.waitFor();
+  assert.equal(await dialog.getByText("v0.6.4-dev.3", { exact: true }).count(), 1);
+  assert.match(await dialog.innerText(), /52528238397-2[\s\S]+52528238397-4/);
+  assert.deepEqual(await dialog.locator("section h3").allTextContents(), ["Changes"]);
+  assert.equal(await dialog.locator("strong").innerText(), "Before upgrading");
+  assert.deepEqual(await dialog.getByRole("listitem").allTextContents(), ["<em>First</em>", "Second"]);
+  assert.doesNotMatch(await dialog.innerText(), /Verified-From/);
+  assert.equal(await progress.getAttribute("aria-valuenow"), "50");
+  assert.ok(await progress.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  assert.ok(await dialog.evaluate(el => [...el.children].every(child => child.scrollWidth <= child.clientWidth)));
+  await page.evaluate(() => window.show("none"));
+  await dialog.waitFor({ state: "detached" });
   await page.evaluate(() => window.show("forwards"));
   await page.getByRole("button", { name: /Port forwarding/ }).click();
   await dialog.waitFor();

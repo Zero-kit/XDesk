@@ -1,6 +1,7 @@
+import { displayVersion } from "../lib/semver";
 import { UpdateDownload } from "../components/UpdateDownload";
 import { sessionClient } from "../lib/sessionDisplay";
-import { passwordTooLong } from "../lib/password";
+import { passwordError } from "../lib/password";
 import { locale, tr } from "../i18n/index.ts";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import React, { useEffect, useId, useRef, useState } from "react";
@@ -46,6 +47,7 @@ import { APP_VERSION } from "../lib/product";
 
 interface LoginPageProps {
   mode: ClientMode;
+  hostAllowed: boolean;
   health: HealthInfo | null;
   theme: ThemeMode;
   onThemeChange: (t: ThemeMode) => void;
@@ -53,11 +55,12 @@ interface LoginPageProps {
   checkingHealth: boolean;
   onRetry: () => void;
   onServerUrlChange: (health: HealthInfo) => void;
-  onSuccess: (user: User, sessionId: string) => void;
+  onSuccess: (user: User, sessionId: string, address?: string) => void;
 }
 
 export function LoginPage({
   mode,
+  hostAllowed,
   health,
   theme,
   onThemeChange,
@@ -67,9 +70,14 @@ export function LoginPage({
   onServerUrlChange,
   onSuccess,
 }: LoginPageProps) {
-  const isFirstSetup = health?.initialized === false;
+  const [setupRequested, setSetupRequested] = useState(false);
+  const [setupToken, setSetupToken] = useState("");
+  const serverVersion = displayVersion(health?.version);
+  const legacySetup = health?.initialized === false;
+  const isFirstSetup = legacySetup || (setupRequested && health?.registration_open === false);
   const [isRegister, setIsRegister] = useState(false);
   const [setupStep, setSetupStep] = useState<1 | 2>(1);
+  const setupAddress = useRef<string>();
   const [pendingAuth, setPendingAuth] = useState<{ user: User; sessionId: string } | null>(null);
   const [setupAdminCfg, setSetupAdminCfg] = useState<AdminSettings | null>(null);
   const [publicHostDraft, setPublicHostDraft] = useState("");
@@ -78,6 +86,7 @@ export function LoginPage({
   const [savingSetup, setSavingSetup] = useState(false);
 
   const [username, setUsername] = useState("");
+  const [factor, setFactor] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
   const passwordId = useId();
@@ -110,6 +119,10 @@ export function LoginPage({
 
   useEffect(() => {
     if (!health?.registration_open) setIsRegister(false);
+    if (health?.registration_open) {
+      setSetupRequested(false);
+      setSetupToken("");
+    }
   }, [health]);
 
   const handleCheckUpdate = async () => {
@@ -161,8 +174,9 @@ export function LoginPage({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading || serverEditorOpen || !health) return;
-    if (passwordTooLong(password)) {
-      setError(tr("passwordTooLong"));
+    const issue = passwordError(password, isFirstSetup || isRegister);
+    if (issue) {
+      setError(tr(issue));
       return;
     }
     onLoginIntent();
@@ -180,8 +194,8 @@ export function LoginPage({
       }
       const registering = isFirstSetup || isRegister;
       const res = registering
-        ? await register(username, password, deviceName, clientInfo)
-        : await login(username, password, deviceName, clientInfo);
+        ? await register(username, password, deviceName, clientInfo, isFirstSetup && !legacySetup ? setupToken.trim() : undefined)
+        : await login(username, password, deviceName, clientInfo, factor?.trim());
       if (!res?.token || !res.session_id || !res.user?.id) {
         setError(tr("serverUnexpectedResponse"));
         return;
@@ -189,6 +203,8 @@ export function LoginPage({
       setStoredToken(res.token);
 
       if (registering && res.user.is_admin) {
+        setSetupToken("");
+        setPassword("");
         try {
           const adm = await fetchAdminSettings();
           setSetupAdminCfg(adm);
@@ -204,7 +220,9 @@ export function LoginPage({
 
       onSuccess(res.user, res.session_id);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : tr("serverUnreachable"));
+      if (err instanceof ApiError && (err.code === "factor_required" || err.code === "invalid_factor")) setFactor("");
+      setError(err instanceof ApiError && err.code === "registration_closed" && isFirstSetup
+        ? tr("setupUnavailable") : err instanceof ApiError ? err.message : tr("serverUnreachable"));
     } finally {
       setLoading(false);
     }
@@ -216,12 +234,12 @@ export function LoginPage({
     setError("");
     setSavingSetup(true);
     try {
-      await patchAdminSettings({
-        public_host: publicHostDraft,
-        turn_public_port: turnPortDraft,
-        registration_open: !closeRegAfterSetup,
-      });
-      onSuccess(pendingAuth.user, pendingAuth.sessionId);
+      const patch: Parameters<typeof patchAdminSettings>[0] = {};
+      if (publicHostDraft !== (setupAdminCfg?.public_host || "")) patch.public_host = publicHostDraft;
+      if (turnPortDraft !== (setupAdminCfg?.turn_public_port || "")) patch.turn_public_port = turnPortDraft;
+      if (Boolean(setupAdminCfg?.registration_open) !== !closeRegAfterSetup) patch.registration_open = !closeRegAfterSetup;
+      if (Object.keys(patch).length) await patchAdminSettings(patch);
+      onSuccess(pendingAuth.user, pendingAuth.sessionId, setupAddress.current);
     } catch (err) {
       setError(err instanceof Error ? err.message : tr("saveFailed"));
     } finally {
@@ -318,9 +336,12 @@ export function LoginPage({
               onRetry={onRetry}
               onVerified={(result, changed) => {
                 if (changed) {
+                  setFactor(null);
                   setPassword("");
                   setPasswordVisible(false);
                   setIsRegister(false);
+                  setSetupRequested(false);
+                  setSetupToken("");
                 }
                 onServerUrlChange(result);
               }}
@@ -355,11 +376,10 @@ export function LoginPage({
                   id={passwordId}
                   type={passwordVisible ? "text" : "password"}
                   required
-                  minLength={6}
                   autoComplete={isFirstSetup || isRegister ? "new-password" : "current-password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={tr("atLeast6Characters")}
+                  placeholder={tr(isFirstSetup || isRegister ? "atLeast15Characters" : "password")}
                   className="h-10 pr-11 text-[14px] [&::-ms-reveal]:hidden"
                 />
                 <Button
@@ -377,12 +397,21 @@ export function LoginPage({
               </div>
             </div>
 
+            {isFirstSetup && !legacySetup && <label className="grid gap-1.5 text-[13px] font-medium">
+              {tr("setupToken")}
+              <Input required type="password" autoComplete="off" value={setupToken} placeholder={tr("setupTokenTip")}
+                onChange={e => setSetupToken(e.target.value)} className="h-10 text-[14px]" />
+            </label>}
+            {factor !== null && !isRegister && !isFirstSetup && <label className="grid gap-1 text-sm">{tr("factorCode")}
+              <Input autoFocus required autoComplete="one-time-code" value={factor} onChange={e => setFactor(e.target.value)} />
+            </label>}
             {error && (
               <div role="alert" className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text text-[12px] animate-panel-enter">
                 {error}
               </div>
             )}
 
+            {hostAllowed && <p className="text-xs leading-relaxed text-muted-foreground">{tr("hostSignInNotice")}</p>}
             <Button type="submit" variant="primary" size="md" disabled={loading || serverEditorOpen || !health} className="mt-1 h-10 w-full text-[14px]">
               {loading ? (
                 tr("processing")
@@ -401,6 +430,7 @@ export function LoginPage({
         ) : (
           <SetupNetworkStep
             serverUrl={getServerBaseUrl()}
+            onAddress={address => { setupAddress.current = address; }}
             adminCfg={setupAdminCfg}
             publicHost={publicHostDraft}
             turnPublicPort={turnPortDraft}
@@ -410,9 +440,23 @@ export function LoginPage({
             onPublicHostChange={setPublicHostDraft}
             onTurnPortChange={setTurnPortDraft}
             onCloseRegChange={setCloseRegAfterSetup}
-            onSkip={() => pendingAuth && onSuccess(pendingAuth.user, pendingAuth.sessionId)}
+            onSkip={() => pendingAuth && onSuccess(pendingAuth.user, pendingAuth.sessionId, setupAddress.current)}
             onSubmit={handleCompleteSetup}
           />
+        )}
+
+        {setupStep === 1 && !legacySetup && !serverEditorOpen && health?.registration_open === false && (
+          <button type="button" disabled={loading}
+            className="text-center text-[12px] text-muted-foreground hover:text-card-foreground underline underline-offset-4"
+            onClick={() => {
+              setError("");
+              setFactor(null);
+              setPassword("");
+              setSetupToken("");
+              setSetupRequested(!setupRequested);
+            }}>
+            {isFirstSetup ? tr("alreadyRegisteredSignIn") : tr("initialAdmin")}
+          </button>
         )}
 
         {!showWizard && !serverEditorOpen && health?.registration_open && (
@@ -421,6 +465,7 @@ export function LoginPage({
               type="button"
               onClick={() => {
                 setError("");
+                setFactor(null);
                 setIsRegister((v) => !v);
               }}
               className="hover:text-card-foreground underline underline-offset-4"
@@ -451,7 +496,7 @@ export function LoginPage({
                           : updateProgress && updateProgress.pct >= 0
                             ? tr("downloadPercent", updateProgress.pct)
                             : tr("downloadBusy")
-                      : tr("updateTo", updateInfo.latestVersion)}
+                      : updateInfo.isRebuild ? tr("newBuildUpdate") : tr("updateTo", updateInfo.latestVersion)}
                   </button>
                 ) : (
                   <button
@@ -476,10 +521,10 @@ export function LoginPage({
                 <p role="status">{updateHint}</p>
               )}
             </div>
-          ) : health?.version ? (
+          ) : serverVersion ? (
             <div className="pt-3 border-t border-border flex items-center justify-between text-[12px] text-muted-foreground">
-              <span className="font-mono tabular-nums">{tr("serverV")}{health.version}</span>
-              {health?.version !== APP_VERSION && (
+              <span className="font-mono tabular-nums">{tr("serverV")}{serverVersion}</span>
+              {serverVersion !== APP_VERSION && (
                 <span className="font-mono text-[11px] tabular-nums">Web v{APP_VERSION}</span>
               )}
             </div>

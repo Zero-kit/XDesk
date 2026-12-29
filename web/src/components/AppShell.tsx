@@ -1,3 +1,4 @@
+import { displayVersion } from "../lib/semver";
 import { copyText } from "../lib/copyText";
 import type { HostStatus } from "../lib/hostStatus";
 import { UpdateDownload } from "./UpdateDownload";
@@ -8,6 +9,8 @@ import { tr } from "../i18n/index.ts";
 import React, { useEffect, useRef, useState } from "react";
 import {
   CircleHelp,
+  CircleUserRound,
+  LayoutGrid,
   ChevronRight,
   ClipboardList,
   Download,
@@ -36,6 +39,7 @@ export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "guid
 const versionLinkClass = "rounded-sm font-mono text-[11px] text-muted-foreground  tabular-nums hover:text-card-foreground hover:underline ";
 interface AppShellProps {
   mode: ClientMode;
+  onShowTools?: () => void;
   activeTab: NavTab;
   onTabChange: (tab: NavTab, section?: "about") => void;
   theme: ThemeMode;
@@ -52,6 +56,7 @@ interface AppShellProps {
 
 export function AppShell({
   mode,
+  onShowTools,
   activeTab,
   onTabChange,
   theme,
@@ -74,7 +79,9 @@ export function AppShell({
     onTabChange("account", "about");
   }
 
+  const compact = Boolean(onShowTools);
   useEffect(() => {
+    if (compact) return;
     const onKeyDown = (e: KeyboardEvent) => {
       // Radix owns Escape, including cancellation of IME composition.
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.shiftKey ||
@@ -86,7 +93,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cmdOpen]);
+  }, [cmdOpen, compact]);
 
   const navItems: { id: NavTab; shortLabel: string; label: string; icon: React.ReactNode; desktopOnly?: boolean }[] = [
     { id: "devices", label: tr("myDevices"), shortLabel: tr("navDevices"), icon: <Monitor className="w-[18px] h-[18px]" /> },
@@ -98,15 +105,16 @@ export function AppShell({
 
   const visibleNav = navItems.filter((n) => (mode === "desktop" ? true : !n.desktopOnly));
   const currentTitle = activeTab === "guide" ? tr("usageGuide") : visibleNav.find((n) => n.id === activeTab)?.label || tr("myDevices");
-  const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
+  const serverVersion = displayVersion(health?.version);
   const searchShortcut = primaryShortcut("K");
   const mac = isMacDesktop(mode);
   const onlineCount = React.useMemo(() => devices.reduce((n, d) => n + Number(isDeviceOnline(d)), 0), [devices]);
   const serverUrl = getServerBaseUrl();
-  const serverInfo = [
-    health?.version && `v${health.version}`,
-    health?.rttMs != null && `${health.rttMs}ms`,
-  ].filter(Boolean).join(" · ");
+  const latency = health?.rttMs;
+  const latencyLabel = typeof latency === "number" && Number.isFinite(latency) && latency >= 0
+    ? `${Math.round(latency)} ms` : "";
+  const serverInfo = [tr(health ? "serverOnline" : "serverOffline"), serverVersion && `v${serverVersion}`, latencyLabel]
+    .filter(Boolean).join(" · ");
   const serverHost = (() => {
     try {
       return new URL(serverUrl).host;
@@ -129,6 +137,37 @@ export function AppShell({
     window.clearTimeout(copyTimer.current);
     copyTimer.current = window.setTimeout(() => setCopyHint(""), 2000);
   };
+
+  const refreshNotice = mode === "web" && serverVersion && compareSemver(serverVersion, APP_VERSION) > 0 && (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-sm">
+      <span>{tr("guideServerUpdated", serverVersion)}</span>
+      <Button variant="primary" onClick={() => window.location.reload()}>{tr("refresh")}</Button>
+    </div>
+  );
+
+  if (onShowTools) return (
+    <div className="flex min-h-dvh flex-col bg-background text-foreground">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-7 sm:py-4">
+        <div className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <XDeskLogo />XDesk
+        </div>
+        <nav aria-label={tr("mainNavigation")} className="ml-auto flex items-center gap-1 sm:gap-2">
+          <Button variant="ghost" className="px-2" onClick={onShowTools}>
+            <LayoutGrid className="size-4" aria-hidden />{tr("firstAllTools")}
+          </Button>
+          <LanguageSelect />
+          <Button variant="ghost" aria-label={tr("accountSecurity")} data-tip={tr("accountSecurity")}
+            className="size-8 px-0" onClick={() => onTabChange("account")}>
+            <CircleUserRound className="size-5" aria-hidden />
+          </Button>
+        </nav>
+      </header>
+      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-5 pb-6 sm:pb-16">
+        {refreshNotice}
+        {children}
+      </main>
+    </div>
+  );
 
   return (
     <div className={`md:h-dvh md:overflow-hidden min-h-dvh flex flex-col bg-background text-foreground ${mode === "desktop" ? "desktop-shell select-none" : ""}`}>
@@ -160,10 +199,10 @@ export function AppShell({
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
                   className="md:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted border border-border font-mono text-[11px] text-muted-foreground tabular-nums"
-                  data-tip={health ? [tr("serverOnline"), serverInfo].filter(Boolean).join(" · ") : tr("serverOffline")}
+                  data-tip={serverInfo}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${health ? "bg-online" : "bg-muted-foreground"}`} />
-                  {health?.version ? `v${health.version}` : "—"}
+                  {serverVersion ? `v${serverVersion}` : "—"}
                 </span>
                 {mode === "web" && (
                   <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted border border-border text-muted-foreground font-medium">
@@ -212,16 +251,13 @@ export function AppShell({
           {/* Bottom Compact Status Card */}
           <div className="hidden md:flex rounded-lg bg-muted border border-border p-2.5 flex-col gap-1.5">
             <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5"
+                data-tip={serverVersion ? serverInfo : undefined}>
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-secondary-foreground">
                   <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-muted-foreground"}`} />
                   {health ? tr("serverOnline") : tr("serverOffline")}
                 </span>
-                {serverInfo && (
-                  <span className="truncate text-[11px] tabular-nums text-muted-foreground" data-tip={serverInfo} data-tip-truncate>
-                    {serverInfo}
-                  </span>
-                )}
+                {latencyLabel && <span className="text-[11px] tabular-nums text-muted-foreground">{latencyLabel}</span>}
               </div>
               <div className="grid text-[11px] leading-snug">
                 <button
@@ -351,8 +387,8 @@ export function AppShell({
                   aria-label={`Web v${APP_VERSION} · ${tr("aboutXDesk")}`}
                   className={`${versionLinkClass} truncate`}
                   data-tip={
-                    versionMismatch && health?.version
-                      ? tr("cachedVersionMismatch", health.version, APP_VERSION)
+                    serverVersion && serverVersion !== APP_VERSION
+                      ? tr("cachedVersionMismatch", serverVersion, APP_VERSION)
                       : tr("aboutXDesk")
                   }
                 >
@@ -438,12 +474,7 @@ export function AppShell({
 
           <div className="flex-1 md:overflow-y-auto">
             <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
-              {mode === "web" && health?.version && compareSemver(health.version.replace(/^v/, ""), APP_VERSION) > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-sm">
-                  <span>{tr("guideServerUpdated", health.version.replace(/^v/, ""))}</span>
-                  <Button variant="primary" onClick={() => window.location.reload()}>{tr("refresh")}</Button>
-                </div>
-              )}
+              {refreshNotice}
               <UpdateChannelContext.Provider value={mode === "desktop"
                 ? { channel, disabled: checkingUpdate || updating || !policies?.local || policies.local.update_channel_locked, select: selectUpdateChannel }
                 : null}>

@@ -1,5 +1,6 @@
 package com.xdesk.mobile.data
 
+import com.github.zafarkhaja.semver.Version
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -51,8 +52,10 @@ private val sha256DigestPattern = Regex("""^sha256:([a-fA-F0-9]{64})$""")
 
 private fun MessageDigest.hexDigest(): String = digest().joinToString("") { "%02x".format(it) }
 
-internal fun File.matchesApkSha256(expectedHex: String): Boolean {
-    if (!isFile) return false
+internal fun File.matchesApkSha256(expectedHex: String): Boolean = apkSha256() == expectedHex
+
+internal fun File.apkSha256(): String? {
+    if (!isFile) return null
     return try {
         val sha256 = MessageDigest.getInstance("SHA-256")
         inputStream().use { input ->
@@ -63,9 +66,9 @@ internal fun File.matchesApkSha256(expectedHex: String): Boolean {
                 size = input.read(buffer)
             }
         }
-        sha256.hexDigest() == expectedHex
+        sha256.hexDigest()
     } catch (_: IOException) {
-        false
+        null
     }
 }
 
@@ -92,7 +95,7 @@ internal fun resolveAndroidUpdate(
     installedVersion: String,
     installedBuildCode: Int,
 ): AppUpdateInfo? {
-    if (!releaseTag.matches(tag) || buildCode == null || buildCode <= 0) return null
+    if (!isReleaseTag(tag) || buildCode == null || buildCode <= 0) return null
     val base = "https://github.com/${BuildConfig.GITHUB_REPO}/releases"
     val name = "XDesk-android-$tag.apk"
     val uploaded = assets.filter { it.state == "uploaded" }
@@ -114,7 +117,7 @@ internal fun resolveAndroidUpdate(
     val latest = normalizeVersion(tag)
     val current = normalizeVersion(installedVersion)
     return AppUpdateInfo(
-        hasUpdate = compareSemver(latest, current) >= 0 && buildCode > installedBuildCode,
+        hasUpdate = (compareSemver(latest, current) ?: return null) >= 0 && buildCode > installedBuildCode,
         currentVersion = current,
         latestVersion = latest,
         latestBuildCode = buildCode,
@@ -125,45 +128,12 @@ internal fun resolveAndroidUpdate(
     )
 }
 
-private fun normalizeVersion(v: String): String = v.trim().removePrefix("v").removePrefix("V")
+private fun normalizeVersion(v: String): String = v.trim().replaceFirst(Regex("^[vV]"), "")
 
-internal fun compareSemver(a: String, b: String): Int {
-    fun splitVersion(v: String): Pair<List<Int>, List<String>> {
-        val clean = normalizeVersion(v).substringBefore("+")
-        val dash = clean.indexOf('-')
-        val coreStr = if (dash >= 0) clean.substring(0, dash) else clean
-        val preStr = if (dash >= 0) clean.substring(dash + 1) else ""
-        val core = coreStr.split(".").map { it.toIntOrNull() ?: 0 }
-        val pre = if (preStr.isNotEmpty()) preStr.split(".") else emptyList()
-        return core to pre
-    }
-    val (pa, preA) = splitVersion(a)
-    val (pb, preB) = splitVersion(b)
-    val len = maxOf(pa.size, pb.size, 3)
-    for (i in 0 until len) {
-        val va = pa.getOrElse(i) { 0 }
-        val vb = pb.getOrElse(i) { 0 }
-        if (va > vb) return 1
-        if (va < vb) return -1
-    }
-    if (preA.isEmpty() && preB.isEmpty()) return 0
-    if (preA.isEmpty()) return 1
-    if (preB.isEmpty()) return -1
-    val preLen = maxOf(preA.size, preB.size)
-    for (i in 0 until preLen) {
-        val ia = preA.getOrNull(i) ?: return -1
-        val ib = preB.getOrNull(i) ?: return 1
-        if (ia == ib) continue
-        val na = ia.toIntOrNull()
-        val nb = ib.toIntOrNull()
-        return when {
-            na != null && nb != null -> na.compareTo(nb)
-            na != null -> -1
-            nb != null -> 1
-            else -> ia.compareTo(ib)
-        }
-    }
-    return 0
+internal fun compareSemver(a: String, b: String): Int? {
+    val left = Version.tryParse(normalizeVersion(a)).orElse(null) ?: return null
+    val right = Version.tryParse(normalizeVersion(b)).orElse(null) ?: return null
+    return left.compareToIgnoreBuildMetadata(right).compareTo(0)
 }
 
 enum class UpdateChannel { Stable, Preview }
@@ -172,12 +142,13 @@ fun getUpdateChannel(context: Context): UpdateChannel =
     if (context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).getBoolean("preview", false))
         UpdateChannel.Preview else UpdateChannel.Stable
 
-private val releaseTag = Regex("""v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""")
+private fun isReleaseTag(tag: String) =
+    tag.startsWith("v") && '+' !in tag && Version.isValid(tag.drop(1))
 
 internal fun newestPublishedTag(tags: List<Pair<String, Boolean>>): String? = tags.asSequence()
-    .filter { (tag, draft) -> !draft && releaseTag.matches(tag) }
+    .filter { (tag, draft) -> !draft && isReleaseTag(tag) }
     .map { it.first }
-    .maxWithOrNull(::compareSemver)
+    .maxWithOrNull { a, b -> requireNotNull(compareSemver(a, b)) }
 
 private fun manifestCacheKey(channel: UpdateChannel) = "manifest:${channel.wireName()}"
 
@@ -186,7 +157,7 @@ internal fun cachedUpdateVersions(context: Context, channel: UpdateChannel): Lis
     return runCatching {
         val releases = parseApiObject(prefs.getString(manifestCacheKey(channel), null).orEmpty()).getValue("releases").jsonArray
         releases.map { it.jsonObject.string("tag_name") }
-            .filter { releaseTag.matches(it) && (channel == UpdateChannel.Preview || '-' !in it) }
+            .filter { isReleaseTag(it) && (channel == UpdateChannel.Preview || '-' !in it) }
     }.getOrDefault(emptyList())
 }
 
@@ -280,6 +251,9 @@ class AppUpdater(context: Context) {
                 sha256DigestPattern.matches(fresh.apkDigest)) { msgText(R.string.check_failed) }
         }
         confirmCandidate()
+        // Authenticate the expected digest before accepting a cached or newly
+        // downloaded APK. Both paths separately hash the actual file bytes.
+        withContext(Dispatchers.IO) { verifyApkSignature(candidate) }
         val file = downloadApk(context, candidate.downloadUrl, candidate.latestVersion, candidate.apkDigest, onVerifying, onProgress).getOrThrow()
         withContext(Dispatchers.IO) {
             val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
@@ -293,6 +267,21 @@ class AppUpdater(context: Context) {
         }
         check(getUpdateChannel(context) == channel) { msgText(R.string.check_failed) }
         file
+    }
+
+    private fun verifyApkSignature(candidate: AppUpdateInfo) {
+        val failure = msgText(R.string.update_signature_invalid)
+        check(BuildConfig.UPDATE_PUBLIC_KEY.isNotEmpty()) { failure }
+        val signature = openApkDownload(candidate.downloadUrl + ".ed25519").use { resp ->
+            check(resp.isSuccessful) { failure }
+            val source = resp.body?.source() ?: error(failure)
+            check(!source.request(128)) { failure }
+            source.readUtf8()
+        }
+        check(com.xdesk.core.mobilecore.Mobilecore.verifyApkSignature(
+            BuildConfig.UPDATE_PUBLIC_KEY, "v${candidate.latestVersion}", candidate.assetName,
+            candidate.latestBuildCode.toLong(), candidate.apkDigest.removePrefix("sha256:"), signature
+        )) { failure }
     }
 
     private fun openApkDownload(downloadUrl: String): Response {

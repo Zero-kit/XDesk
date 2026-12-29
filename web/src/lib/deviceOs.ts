@@ -34,7 +34,7 @@ export function isMobileOs(os = "") {
   return /android|ios|iphone|ipad/i.test(os);
 }
 
-export function isMacOs(os = "") {
+function isMacOs(os = "") {
   return /mac|darwin/i.test(os);
 }
 

@@ -3,6 +3,8 @@
 package viewer
 
 import (
+	cursorimg "xdesk/server/internal/viewer/cursor"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -53,7 +55,7 @@ func buildWinCursorFromPNG(pngBase64 string, hotX, hotY int) uintptr {
 	}
 	winCursorCacheMu.Unlock()
 
-	rgba := decodeCursorBitmap(pngBase64)
+	rgba := cursorimg.DecodeBitmap(pngBase64)
 	if rgba == nil {
 		return 0
 	}

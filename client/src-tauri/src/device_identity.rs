@@ -1,8 +1,9 @@
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Serialize)]
 pub struct LocalDeviceIdentity {
@@ -84,6 +85,10 @@ fn load_account_identity(
     scope: &str,
     replace: bool,
 ) -> io::Result<LocalDeviceIdentity> {
+    load_or_create(&identity_path(path, scope)?, replace)
+}
+
+fn identity_path(path: &Path, scope: &str) -> io::Result<PathBuf> {
     if scope.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -91,8 +96,63 @@ fn load_account_identity(
         ));
     }
     let digest = Sha256::digest(scope.as_bytes());
-    let scoped = path.with_file_name(format!("local_device_identity-{digest:x}.json"));
-    load_or_create(&scoped, replace)
+    Ok(path.with_file_name(format!("local_device_identity-{digest:x}.json")))
+}
+
+pub(crate) fn owns_local_device(path: &Path, scope: &str, device: &str) -> bool {
+    identity_path(path, scope)
+        .and_then(|path| read_identity(&path))
+        .is_ok_and(|identity| identity.id == device)
+}
+
+// The service authenticates the grant. Read its target here to prevent a
+// different login or local device from inheriting a previous native approval.
+pub(crate) fn approved_account_scope<'a>(
+    cfg: &'a crate::config::HostConfig,
+    server: &str,
+    device: &str,
+    token: &str,
+) -> Result<&'a str, String> {
+    let scope = cfg
+        .account_access_scope
+        .as_deref()
+        .ok_or("host_credential_required")?;
+    if !cfg.allow_remote_control
+        || !cfg.hosting_role()
+        || server != crate::config::effective_server_url(cfg)
+        || !matches_approval(&crate::config::config_path(), scope, server, device, token)
+    {
+        return Err("host_credential_required".into());
+    }
+    Ok(scope)
+}
+
+fn matches_approval(path: &Path, scope: &str, server: &str, device: &str, token: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Grant {
+        sub: String,
+        device: String,
+        grant: String,
+    }
+    let mut fields = token.split('.');
+    let (Some("xdh1"), Some(payload), Some(signature), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    let Some(grant) = URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Grant>(&bytes).ok())
+    else {
+        return false;
+    };
+    !signature.is_empty()
+        && !grant.sub.is_empty()
+        && grant.grant.starts_with("hostgrant_")
+        && grant.device == device
+        && serde_json::to_string(&[server, &grant.sub]).is_ok_and(|s| s == scope)
+        && owns_local_device(path, scope, device)
 }
 
 #[cfg(test)]
@@ -116,6 +176,48 @@ mod tests {
         fs::write(&path, "{").unwrap();
         assert!(load_or_create(&path, false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    }
+
+    #[test]
+    fn automatic_access_requires_the_approved_server_account_and_existing_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host_config.json");
+        let scope = r#"["https://office.test","a"]"#;
+        let server = "https://office.test";
+        let id = load_account_identity(&path, scope, false).unwrap().id;
+        let token = |user: &str, device: &str| {
+            let body = serde_json::json!({"sub":user,"device":device,"grant":"hostgrant_test"});
+            format!(
+                "xdh1.{}.signature",
+                URL_SAFE_NO_PAD.encode(body.to_string())
+            )
+        };
+        let good = token("a", &id);
+        let matches =
+            |server: &str, id: &str, token: &str| matches_approval(&path, scope, server, id, token);
+        assert!(matches(server, &id, &good));
+        assert!(!matches("https://other.test", &id, &good));
+        assert!(!matches(server, &id, &token("b", &id)));
+        assert!(!matches(server, &id, &token("a", "other")));
+        assert!(!matches(server, "other", &token("a", "other")));
+        assert!(!matches(server, &id, "xdh1.bad.payload"));
+        let identity = identity_path(&path, scope).unwrap();
+        fs::remove_file(&identity).unwrap();
+        assert!(!matches(server, &id, &good));
+        assert!(!identity.exists());
+    }
+
+    #[test]
+    fn legacy_or_disabled_hosts_do_not_grant_automatic_access() {
+        let mut cfg = crate::config::HostConfig {
+            allow_remote_control: true,
+            ..Default::default()
+        };
+        assert!(approved_account_scope(&cfg, "host", "device", "token").is_err());
+        cfg.account_access_scope = Some("invalid".into());
+        assert!(approved_account_scope(&cfg, "host", "device", "token").is_err());
+        cfg.allow_remote_control = false;
+        assert!(approved_account_scope(&cfg, "host", "device", "token").is_err());
     }
 
     #[test]

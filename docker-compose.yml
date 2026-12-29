@@ -1,30 +1,38 @@
 services:
   xdesk-server:
-    # 可取消下一行注释直接拉取 GitHub Actions 构建的多架构镜像（替代本地 build）：
-    # image: ghcr.io/zero-kit/xdesk-server:latest
+    # 预构建镜像部署时移除 build，用客户端版本号（去掉 v）替换 VERSION。
+    # image: ghcr.io/zero-kit/xdesk-server:VERSION
     build:
       context: .
       dockerfile: server/Dockerfile
+      args:
+        XDESK_REVISION: "${XDESK_REVISION:-}"
     container_name: xdesk-server
     restart: unless-stopped
     # Linux VPS 上也可取消下一行注释直接走 host 网络，彻底免配端口映射：
     # network_mode: host
     ports:
       - "${XDESK_PORT:-8080}:8080/tcp"
-      - "${XDESK_PORT:-8080}:8080/udp"
-      - "49152-49252:49152-49252/udp"
     environment:
+      # 默认单 TCP。需要内置 STUN/TURN 时同时加载 docker-compose.standard.yml。
+      - XDESK_DISABLE_TURN=true
       - XDESK_ADDR=:8080
       - XDESK_DB_PATH=/app/data/xdesk.db
+      # 可选。在 .env 设置 XDESK_INSTALLERS_DIR=/app/data/installers 后，仅公开校验通过的同版桌面安装包。
+      - XDESK_INSTALLERS_DIR=${XDESK_INSTALLERS_DIR:-}
       # 默认同端口提供 HTTP、HTTPS、WS 和 WSS。首次启动会在数据卷中离线生成自签名证书。
       # 如需使用自己的证书，打开下面两项和下方只读挂载。
       # - XDESK_TLS_CERT=/app/tls/fullchain.pem
       # - XDESK_TLS_KEY=/app/tls/privkey.pem
       # 自签名和外部证书均可关闭明文入口。
       # - XDESK_HTTPS_ONLY=true
+      # Set privately before first startup to avoid printing a setup token.
+      - XDESK_SETUP_TOKEN=${XDESK_SETUP_TOKEN:-}
       - XDESK_JWT_SECRET=${XDESK_JWT_SECRET:-}
+      # 默认禁止 TURN 向私网和 CGNAT 目标转发。仅在可信内网确需此功能时设为 false。
+      - XDESK_TURN_DENY_PRIVATE=${XDESK_TURN_DENY_PRIVATE:-true}
       # 指定外部域名或 IP，可将它加入自动证书，并让内置 TURN 解析 Relay IP。
-      # - XDESK_PUBLIC_HOST=desk.example.com
+      - XDESK_PUBLIC_HOST=${XDESK_PUBLIC_HOST:-}
       # 仅在套用 Nginx HTTPS 443 反代、或容器外 UDP 映射端口与 HTTP 端口不同步时设置：
       # - XDESK_TURN_PUBLIC_PORT=18080
       # - XDESK_TURN_MIN_PORT=49152

@@ -98,34 +98,9 @@ func registerWinShadcnMenuClass() {
 	})
 }
 
-func paintWinShadcnMenu(hwnd uintptr) {
-	var ps paintStruct
-	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	if hdc == 0 {
-		return
-	}
-	defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-
-	var rc winRect
-	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	w := rc.Right - rc.Left
-	h := rc.Bottom - rc.Top
-	if w <= 0 || h <= 0 {
-		return
-	}
-
-	dpi := winDPI(hwnd)
+func drawWinShadcnMenu(hwnd, memDC uintptr, rc winRect, dpi int32) {
+	w, h := rc.Right-rc.Left, rc.Bottom-rc.Top
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
-
-	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
-	bmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
-	oldBmp, _, _ := procSelectObject.Call(memDC, bmp)
-	defer func() {
-		procSelectObject.Call(memDC, oldBmp)
-		procDeleteObject.Call(bmp)
-		procDeleteDC.Call(memDC)
-	}()
-
 	pal := curWinPalette()
 	cBg := pal.MenuBg
 	cBorder := pal.MenuBorder
@@ -221,10 +196,6 @@ func paintWinShadcnMenu(hwnd uintptr) {
 		y := offset * (h - thumbH) / maxOffset
 		fillWinChromeRect(memDC, winRect{Left: w - sc(4), Top: y, Right: w - sc(2), Bottom: y + thumbH}, cMuted)
 	}
-	if !endWinChrome(memDC, hwnd) {
-		return
-	}
-	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
 }
 
 func (state *winShadcnMenuState) key(key uintptr) {
@@ -267,7 +238,7 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		procSetCursor.Call(cur)
 		return 1
 	case wmPaint:
-		paintWinShadcnMenu(hwnd)
+		paintWinPopup(hwnd, drawWinShadcnMenu)
 		return 0
 	case wmMouseMove:
 		x := int32(int16(lParam & 0xFFFF))

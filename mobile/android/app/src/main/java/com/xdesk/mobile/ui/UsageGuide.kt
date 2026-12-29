@@ -109,6 +109,7 @@ internal fun UsageGuideDialog(api: XDeskApi, serverUrl: String, health: HealthIn
                 },
                 fontSize = 12.sp,
             )
+            Text(msgText(R.string.guide_account_access), color = colors.muted, fontSize = 12.sp)
             Text(msgText(R.string.guide_transport), color = colors.muted, fontSize = 12.sp)
             ZincButton(onClick = { refresh++ }, enabled = !checking, variant = ZincButtonVariant.Outline) {
                 Text(msgText(R.string.refresh))

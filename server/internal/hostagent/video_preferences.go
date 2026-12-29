@@ -3,23 +3,13 @@ package hostagent
 import (
 	"encoding/json"
 
+	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/controlwire"
 	"xdesk/server/internal/stream"
 )
 
-type videoPreferences struct {
-	ABREnabled     *bool  `json:"abr_enabled"`
-	RemoteCursor   *bool  `json:"remote_cursor"`
-	CursorOverlay  *bool  `json:"cursor_overlay"`
-	HDR10          *bool  `json:"hdr10"`
-	Chroma444      *bool  `json:"chroma_444"`
-	WSHEVC         *bool  `json:"ws_hevc"`
-	Quality        string `json:"quality"`
-	Codec          string `json:"codec"`
-	AutoAV1        bool   `json:"auto_av1"`
-	FPSCap         int    `json:"fps_cap"`
-	VideoLimitKbps int    `json:"video_limit_kbps"`
-	BitrateKbps    int    `json:"bitrate_kbps"`
-}
+type videoPreferences = controlwire.VideoPreferences
 
 // ws_hevc also advertises HEVC support for AV1 fallback over QUIC.
 // Missing means the route default, explicit false always vetoes HEVC.
@@ -79,11 +69,11 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 	var hz int
 	for fpsEffectivelyChanged && ps.applied.FPS > 0 {
 		if ps.background {
-			fpsEffectivelyChanged = ps.applied.FPS != backgroundFPS
+			fpsEffectivelyChanged = ps.applied.FPS != capture.BackgroundFPS
 			break
 		}
 		if queried && displayID == ps.activeDisplayID && generation == ps.capDone {
-			fpsEffectivelyChanged = captureFPS(newFPS, hz) != ps.applied.FPS
+			fpsEffectivelyChanged = capture.FPS(newFPS, hz) != ps.applied.FPS
 			break
 		}
 		displayID, generation = ps.activeDisplayID, ps.capDone
@@ -109,7 +99,7 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 		quality = ""
 		direct, relay := stream.PresetBitrate(preset), stream.RelayBitrateCap(preset)
 		if pkt.VideoLimitKbps > 0 {
-			limit := min(50000, max(abrFloorKbps, pkt.VideoLimitKbps))
+			limit := min(50000, max(adaptation.FloorKbps, pkt.VideoLimitKbps))
 			newBitrate = min(newBitrate, limit)
 			direct, relay = min(direct, limit), min(relay, limit)
 		}
@@ -156,8 +146,8 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 	// A viewer acknowledging our AV1 fallback can keep the live encoder.
 	// Further changes to HDR, chroma, cursor and frame rate still apply.
 	if curCodec == codecAV1 && ps.applied.AV1Fallback && ps.applied.FPS > 0 &&
-		(newCodec == "" || newCodec == ps.applied.encodedCodec) &&
-		(ps.applied.encodedCodec != codecHEVC || hevc) {
+		(newCodec == "" || newCodec == ps.applied.EncodedCodec) &&
+		(ps.applied.EncodedCodec != codecHEVC || hevc) {
 		ps.targetCodec, ps.autoAV1 = newCodec, false
 		ps.applied.AV1Fallback = false
 		codecChanged, hevcChanged = false, false
@@ -171,7 +161,7 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 				newBitrate > ps.targetBitrateKbps {
 				startKbps = min(ps.targetBitrateKbps, ps.applied.Bitrate)
 			}
-			ps.abr.setCeiling(newBitrate, startKbps)
+			ps.abr.SetCeilingFrom(newBitrate, startKbps)
 		}
 		if pkt.ABREnabled != nil {
 			_, restoreBitrate = ps.abr.SetEnabled(*pkt.ABREnabled)
@@ -191,10 +181,10 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 		ps.targetBitrateKbps = newBitrate
 		ps.applied.Quality = quality
 		ps.applied.Bitrate = newBitrate
-		if ps.abr != nil && (restoreBitrate || newBitrate >= abrFloorKbps) {
+		if ps.abr != nil && (restoreBitrate || newBitrate >= adaptation.FloorKbps) {
 			ps.applied.Bitrate = ps.abr.Current()
 		}
-		sendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)
+		capture.SendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)
 		ps.capLock.Unlock()
 		a.publishCaptureState(ps, nil)
 		return false

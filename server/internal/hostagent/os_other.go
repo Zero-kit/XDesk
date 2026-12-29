@@ -71,25 +71,6 @@ func LockWorkstation() error {
 // X11 has no additional cursor tracking state to clear after targeted releases.
 func ResetInputState() {}
 
-func muteOutput() (restoreMute, error) {
-	sink, err := audioCommand("pactl", "get-default-sink")
-	if err != nil || sink == "" {
-		return nil, fmt.Errorf("pactl default sink unavailable: %v", err)
-	}
-	state, err := audioCommand("pactl", "get-sink-mute", sink)
-	if err != nil {
-		return nil, err
-	}
-	return muteCommand(state, "Mute: yes", "Mute: no", recordedMute(privacyUndo{Kind: "pulse-audio", Target: sink}, func(on bool) error {
-		flag := "0"
-		if on {
-			flag = "1"
-		}
-		_, err := audioCommand("pactl", "set-sink-mute", sink, flag)
-		return err
-	}))
-}
-
 func displayGPU() string { return "" }
 
 func xDisplay() DisplayInfo {

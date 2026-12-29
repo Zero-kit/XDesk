@@ -4,6 +4,8 @@
 
 本文说明 XDesk 共用配置、多端本地构建、macOS 虚拟手柄发行签名、回归测试以及 GitHub Actions 自动打包流程。
 
+本轮整改范围、回归结果与待测设备见 [v0.6.4 验收记录](v0.6.4-acceptance.md)。
+
 ## 本地构建
 
 ### 版本和共用设置
@@ -23,7 +25,18 @@ Windows MSI 的 `ProductVersion` 为 `主版本.次版本.Android 构建号`，�
 
 ### 桌面安装包
 
-分别在 `web` 和 `client` 目录运行 `npm ci`，再从 `client` 运行 `npx --no-install tauri build`。Tauri 调用 [build-desktop.mjs](../scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。CI 从 [config/windows-ffmpeg.json](../config/windows-ffmpeg.json) 读取月度归档和 SHA-256，校验后解压。上游月度归档保留两年。桌面构建复用同一提交的 Web 产物。
+分别在 `web` 和 `client` 目录运行 `npm ci`，再从 `client` 运行 `npx --no-install tauri build`。Tauri 调用 [build-desktop.mjs](../scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。桌面构建复用同一提交的 Web 产物。
+
+[FFmpeg 上游留存策略](https://github.com/FFmpeg-Builds/FFmpeg-Builds#release-retention-policy)只保留最近 14 个日构建，每个月最后一次构建保留两年。[当前固定版本](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)列出了所需的 Windows x64 LGPL 静态包。需要长期复现旧版本时，提前将原始 ZIP 归档到受控镜像。
+
+Windows CI 在 [config/windows-ffmpeg.json](../config/windows-ffmpeg.json) 固定 LGPL 归档的标签、文件名和 SHA-256。默认从 `https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download` 下载。在 GitHub Actions 仓库变量中设置 `XDESK_WINDOWS_FFMPEG_MIRROR` 可优先访问自托管镜像。填写不含凭据、查询或片段的 HTTPS 目录前缀，例如 `https://mirror.example.org/ffmpeg`，按 `<前缀>/<tag>/<asset>` 存放与上游完全相同的 ZIP 文件。发布前可使用相同的环境变量运行 [下载脚本](../scripts/fetch-windows-ffmpeg.py)。
+
+```powershell
+$env:XDESK_WINDOWS_FFMPEG_MIRROR = "https://mirror.example.org/ffmpeg"
+python scripts/fetch-windows-ffmpeg.py "$env:TEMP\ffmpeg-win64.zip"
+```
+
+镜像地址无效、下载失败或摘要不符时，构建会发出警告并回退到上游。每个来源都必须通过仓库固定摘要校验，且重定向仅允许 HTTPS。上游也失败则终止构建。Windows runner 解压前再核对 ZIP 摘要，并在打包前检查 `gfxcapture` 的显示器、光标和帧率选项。更新归档时同步审查标签、文件名和通过可信渠道确认的摘要，镜像本身不提供校验依据。
 
 ### macOS 客户端构建
 
@@ -34,7 +47,9 @@ Windows MSI 的 `ProductVersion` 为 `主版本.次版本.Android 构建号`，�
 bash scripts/build-macos-app.sh
 ```
 
-脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。脚本会自动查找本地签名证书，找不到时使用临时签名。
+脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。未指定签名身份时使用临时签名。客户端不会创建或信任本地签名证书。
+
+macOS 构建会在 Cargo 编译前后[核对 Web 构建目录](../scripts/check-desktop-assets.py)，并检查客户端程序是否包含每个资源的路径，包括延迟加载的页面。不要在同一工作树并行启动 Vite 生产构建。若打包因目录变化失败，等待 Web 构建结束后重新运行脚本。旧应用会保留到新应用完成验证。
 
 本地打包会先清理暂存应用的扩展属性，再依次签名 Host、Viewer、客户端主程序和外层应用。重新签名时保留各可执行文件已有的 entitlements，签名验证通过后替换 `bin/XDesk.app`。受限虚拟 HID 权限通过下方专用流程签发。参见 [Apple 签名指南](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)和[扩展属性清理说明](https://developer.apple.com/library/archive/qa/qa1940/_index.html)。
 
@@ -74,11 +89,13 @@ Linux 下的 Portal 与 GStreamer 控制握手测试使用本地 Unix 套接字�
 python3 scripts/sync-config.py --check
 bash scripts/sync-icons.sh --check
 python3 scripts/test-sync-config.py
+python3 scripts/test-windows-ffmpeg.py
+python3 scripts/test-release-policy.py
 python3 scripts/test-upload-release-assets.py
 python3 scripts/sync-motion.py --check
 python3 scripts/check-i18n.py
 (cd web && npm ci && npm run typecheck && npm test && npm run build)
-(cd server && go vet ./... && go test -race -timeout=90s ./...)
+(cd server && go vet ./... && go test -race -timeout=180s ./...)
 (cd client/src-tauri && cargo test --locked --tests)
 ```
 
@@ -96,14 +113,41 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](../.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。准备正式版时必须查到标签提交在 `main` 上的 CI 运行记录。CI 运行期间可以构建草稿，只有 CI 成功后才能公开。若推送标签时 CI 记录尚未出现，可在记录出现后重跑发布工作流。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](engineering-standards.md#4-运维升级与构建产物红线)。
+日常开发在 `feature` 按功能提交并运行 CI。预览验收时，在 `dev` 用 `git merge --no-ff --no-commit feature` 归集已验证的改动，提交后立即在 `feature` 执行 `git merge --ff-only dev`。详见[三分支流转](engineering-standards.md)。推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](../.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。准备正式版时必须查到标签提交在 `main` 上的 CI 运行记录。CI 运行期间可以构建草稿，只有 CI 成功后才能公开。若推送标签时 CI 记录尚未出现，可在记录出现后重跑发布工作流。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](engineering-standards.md#4-运维升级与构建产物红线)。
+
+准备正式版时，将预览标签、提交 SHA、实际测试包摘要、CI 链接与验收结果放在同一份可追溯记录中。记录变更涉及的平台、版本迁移、硬件与网络环境、复现命令和未通过或尚未执行的项目。将预览验收后补充的证据保存在对应的验收工单或构建产物中，正式晋升期间改动仓库文档也会触发文件树差异检查。若预览之后改了构建脚本、FFmpeg 固定配置或功能实现，重新发布并验收同版本线的下一个预览。
 
 发布资产逐件上传，单件失败后按 5、10、20 秒退避，最多尝试四次。每次上传前再次确认 Release 仍为草稿，避免对公开版本执行覆盖上传。上传重试可用 `python3 scripts/test-upload-release-assets.py` 本地验证。
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
 
-「账号 → 关于 XDesk」提供当前版本、项目源码和内置更新记录。正式构建仅展示正式版记录，预览构建同时展示预览版记录。准备新版本时，在 [config/release-history.json](../config/release-history.json) 补上对应的中文更新内容与英文摘要。
+「账号 → 关于 XDesk」提供当前版本、构建标识、项目源码和内置更新记录。更新比较仍使用共享版本和渠道规则。Web 与桌面构建显示源码修订、构建时间和可用的 CI 构建号。Android 展示安装的 APK 的 SHA-256 与构建号。Go 服务端通过 `--version`、启动日志和健康接口提供二进制 SHA-256、源码修订与数据库目标结构。无 Git 元数据时修订为 `unknown`。发布镜像由流水线传入提交号，本地干净检出可运行 `XDESK_REVISION=$(git rev-parse HEAD) docker compose build xdesk-server`。独立构建以实际产物摘要为准。
+
+正式构建仅展示正式版记录，预览构建同时展示预览版记录。准备新版本时，在 [config/release-history.json](../config/release-history.json) 补上对应的中文更新内容与英文摘要。
 
 - **服务端**（[.github/workflows/release-server.yml](../.github/workflows/release-server.yml)）构建多架构 Docker 镜像，以及 Linux（amd64、arm64）、macOS（arm64）和 Windows（amd64）服务端程序。
 - **Android**（[.github/workflows/build-android.yml](../.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。`dev` 和版本标签需要正式签名，手动构建可在签名密钥缺失时生成调试 APK。需要覆盖安装时请保持签名一致。
 - **三端桌面客户端**（[.github/workflows/build-client.yml](../.github/workflows/build-client.yml)）构建 Windows（`.exe`/`.msi`，内置 `xdesk-host.exe`、`xdesk-viewer.exe` 与 LGPL `ffmpeg.exe`）、macOS（`.dmg`）与 Linux（`.deb`/`.AppImage`，内置 `xdesk-host` 与 `xdesk-viewer`）安装包，推送版本标签时上传至 GitHub Release。
+
+### 官网、安装包与发布契约
+
+- **静态官网**：通过预生成的稳定版和预览版清单展示下载。清单请求使用可取消的 8 秒超时。文档按纯文本呈现部署片段，复制优先使用浏览器剪贴板接口，接口失败后尝试兼容复制。
+- **Windows MSI**：先停止本安装目录关联的服务和进程，再移除旧包并安装文件。停服状态由 Windows Installer 的提交与回滚动作恢复。MSI 按前三段产品版本比较，第三段使用跨预览版与正式版递增的 Android 构建号。
+- **CI 与发布门禁**：Go CI 检查全部服务端发布目标、无 CGO sidecar 和 Windows GPU 诊断工具；Tauri Rust CI 覆盖 Linux、Windows 和 macOS。发布校验读取所有资产页，公开更新说明过滤内部发布 trailer。
+- **macOS 签名与授权**：本地 macOS 打包分别签名内置程序，最后签外层应用。受限虚拟 HID 权限由独立的授权版打包流程处理。
+
+### 本机 HTTPS 账号回归
+
+在安装 Go、Web 依赖和 Playwright Chromium 后，从 `web` 运行 `npm run build && node tests/https-account.mjs`。脚本在临时目录构建本机服务端，使用独立 SQLite 数据库、回环地址和自签名证书，关闭 TURN。浏览器检查 CSP、音频模块、首次注册、刷新后会话恢复、TOTP 绑定、恢复码登录和停用。升级检查沿用 Go 实际返回的 CSP 和登录会话，测试拦截同源版本请求并返回固定数据。另从 `server` 运行 `go test ./cmd/xdesk-server -run TestBrowserReleaseCatalog` 复验接口鉴权和版本筛选。两项测试均不依赖线上发布清单。测试退出后清理临时服务与数据。
+
+## 安装包下载复测
+
+安装 Go、Web 依赖和 Playwright Chromium 后，从仓库根目录运行下列命令。请替换示例文件路径，保留与本次版本对应的原文件名。先完成桌面端打包，再运行测试。
+
+```bash
+cd web
+npm run build
+XDESK_TEST_DMG=/path/to/XDesk_0.6.4-dev.3_aarch64.dmg node tests/https-installers.mjs
+```
+
+[脚本](../web/tests/https-installers.mjs)把文件复制到临时目录，创建对应版本的 SHA-256 清单并构建本机 HTTPS 服务。先从管理员窗口检查分享入口，再用独立的未登录窗口下载，核对文件名和摘要。移除临时副本后核对页面和旧链接。原始文件不变。未设置 `XDESK_TEST_DMG` 时使用测试字节，适用于 CI。两种方式均不运行安装程序。正式放行前另需在目标系统验证签名、安装、启动、授权和重启恢复。

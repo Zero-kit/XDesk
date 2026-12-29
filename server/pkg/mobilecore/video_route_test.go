@@ -60,6 +60,7 @@ func TestMobileVideoNegotiation(t *testing.T) {
 			cfg := tc.cfg
 			cfg.ServerURL, cfg.DeviceID, cfg.DeviceOS = srv.URL, "host", "windows amd64"
 			cfg.TransportMode = "ws-relay"
+			cfg.SetEndpointKey(mobilePairingKey)
 			s := NewSession(&cfg, nil)
 			s.Start()
 			defer s.Close()

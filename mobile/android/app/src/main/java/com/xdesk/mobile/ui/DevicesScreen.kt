@@ -103,6 +103,19 @@ fun DevicesScreen(
     val gridState = rememberLazyGridState()
     var guideOpen by remember { mutableStateOf(false) }
     if (guideOpen) UsageGuideDialog(api, session.serverUrl, health) { guideOpen = false }
+    // The compact header shortcut has no room for the audience notice
+    // displayed alongside the other two screen-sharing controls.
+    var confirmSharing by remember(session, shareState.sharing) { mutableStateOf(false) }
+    if (confirmSharing) {
+        ZincDialog(
+            title = msgText(R.string.screen_sharing_view_only),
+            confirmText = msgText(R.string.start_sharing),
+            onDismiss = { confirmSharing = false },
+            onConfirm = { confirmSharing = false; onStartScreenShare() },
+        ) {
+            Text(msgText(R.string.screen_sharing_help), color = XDeskColors.text, fontSize = 13.sp)
+        }
+    }
 
     // Dialog states
     var renameTarget by remember { mutableStateOf<DeviceItem?>(null) }
@@ -184,7 +197,7 @@ fun DevicesScreen(
         if (serverVersion.isBlank()) emptyList()
         else devices.filter { d ->
             d.canManageDesktop(localDeviceId) && d.id in eligible &&
-                d.version.isNotBlank() && compareSemver(serverVersion, d.version) > 0
+                d.version.isNotBlank() && (compareSemver(serverVersion, d.version) ?: -1) > 0
         }
     }
     suspend fun scheduleQuickUpdate(id: String): RemoteUpdateTask? {
@@ -287,7 +300,7 @@ fun DevicesScreen(
                         active = shareState.sharing,
                         showLabel = showShareLabel,
                     ) {
-                        if (shareState.sharing) onStopScreenShare() else onStartScreenShare()
+                        if (shareState.sharing) onStopScreenShare() else confirmSharing = true
                     }
                     DeviceHeaderAction(Icons.Default.Refresh, msgText(R.string.refresh)) { refresh() }
                 }
@@ -483,6 +496,7 @@ fun DevicesScreen(
                                     shareState = shareState,
                                     onConnect = { onConnect(dev, false) },
                                     onViewOnly = { onConnect(dev, true) },
+                                    onLogout = onLogout,
                                     onStartScreenShare = onStartScreenShare,
                                     onStopScreenShare = onStopScreenShare,
                                     onRename = {

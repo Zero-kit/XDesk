@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AVFoundation -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework ImageIO -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
+#cgo LDFLAGS: -framework AVFoundation -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework ImageIO -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -19,6 +19,10 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/audio"
+	"xdesk/server/internal/viewer/decoder"
+	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/display"
 )
 
 var (
@@ -100,30 +104,14 @@ func xdeskViewerOnPrefs(quality *C.char, fps C.int) {
 	}
 }
 
-//export xdeskViewerOnTransportMode
-func xdeskViewerOnTransportMode(mode *C.char) {
-	s := currentMacViewerSession()
-	if s != nil {
-		go s.SetTransportMode(C.GoString(mode))
-	}
-}
-
-func SetNativeTransportMode(mode string) {
-	m := C.CString(mode)
-	defer C.free(unsafe.Pointer(m))
-	C.xdesk_viewer_set_transport_mode(m)
-}
-
 func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
 	q, p := C.CString(quality), C.CString(pipeline)
 	defer C.free(unsafe.Pointer(q))
 	defer C.free(unsafe.Pointer(p))
 	C.xdesk_viewer_stream_state(q, C.int(fps), C.int(bitrate), p)
 }
-func renderNativeDisplays(tabs []DisplayTab) {
-	macViewTabs.Lock()
-	pruneHiddenDisplays(tabs, macViewTabs.stopped, macViewTabs.detached)
-	macViewTabs.Unlock()
+func renderNativeDisplays(view display.View) {
+	tabs := view.Tabs
 	type segment struct {
 		ID        uint32        `json:"id"`
 		Label     string        `json:"label"`
@@ -147,16 +135,16 @@ func renderNativeDisplays(tabs []DisplayTab) {
 	segments := make([]segment, len(tabs))
 	for i, t := range tabs {
 		label := t.Name
-		if mark := t.marker(); mark != "" {
+		if mark := t.Marker(); mark != "" {
 			label = mark + " " + label
 		}
-		segments[i] = segment{ID: t.ID, Label: label, Tip: t.tooltip(), Active: t.Active,
-			Hidden: macDisplayHidden(t.ID) && !t.Active, Managed: control && t.Managed,
-			Removable: control && t.Managed && t.Virtual && t.Removable && len(tabs) > 1,
+		segments[i] = segment{ID: t.ID, Label: label, Tip: t.Tooltip(displayLabels()), Active: t.Active,
+			Hidden: view.Hidden(t.ID) && !t.Active, Managed: control && t.Managed,
+			Removable: control && t.CanRemove(len(tabs)),
 			Name:      t.Name, Width: t.Width, Height: t.Height, Hz: t.RefreshRate, Main: t.Main, Modes: t.Modes}
 	}
-	canAdd := control && s.RemoteOS() == "windows" && canAddManagedDisplay(tabs)
-	presets, supported := extensionModeChoices(tabs)
+	canAdd := control && s.RemoteOS() == "windows" && display.CanAdd(tabs)
+	presets, supported := display.ExtensionChoices(tabs)
 	data, _ := json.Marshal(map[string]any{"displays": segments, "canAdd": canAdd, "creationPresets": presets, "creationModes": supported, "busy": s.displayBusy()})
 	n := C.CString(string(data))
 	defer C.free(unsafe.Pointer(n))
@@ -342,7 +330,7 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	// Only a complete random access unit can supersede queued references.
 	// Bound the scan on ordinary slices. Larger headers just skip this optimization.
 	var independent C.int
-	if config != nil || (codec != "AV1" && decoderReady(data[:min(len(data), 4096)], codec)) {
+	if config != nil || (codec != "AV1" && decoder.Ready(data[:min(len(data), 4096)], codec)) {
 		independent = 1
 	}
 	C.xdesk_viewer_enqueue_frame(id, independent, (*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), C.int(format),
@@ -409,7 +397,7 @@ func xdeskViewerResetMouseMotion() {
 	uiMu.RLock()
 	defer uiMu.RUnlock()
 	if uiSession != nil {
-		uiSession.routed().mouse.reset()
+		uiSession.routed().mouse.Reset()
 	}
 }
 
@@ -450,11 +438,10 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	clipboardLabels := C.CString(string(labels))
 	defer C.free(unsafe.Pointer(clipboardLabels))
 	audio := C.int(0)
-	if s.audio.on() {
+	if s.audio.On() {
 		audio = 1
 	}
-	SetNativeTransportMode(s.cfg.TransportMode)
-	if st, ok := loadViewerWindowState(); ok {
+	if st, ok := desktop.LoadWindow(); ok {
 		hasPos := C.int(0)
 		if st.HasPos {
 			hasPos = 1
@@ -465,10 +452,10 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 		}
 		C.xdesk_viewer_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
 	}
-	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	initialTheme, _ := desktop.ParseTheme(os.Getenv("XDESK_THEME"))
 	themeContext, stopTheme := context.WithCancel(context.Background())
 	defer stopTheme()
-	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
+	go desktop.WatchTheme(themeContext, initialTheme, func(theme desktop.Theme) {
 		C.xdesk_viewer_refresh_theme(C.int(theme))
 	})
 	defer context.AfterFunc(ctx, func() { C.xdesk_viewer_close() })()
@@ -477,7 +464,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 
 //export xdeskViewerSaveWindowState
 func xdeskViewerSaveWindowState(x, y, w, h, maximized C.int) {
-	saveViewerWindowState(viewerWindowState{
+	desktop.SaveWindow(desktop.WindowState{
 		X:         int(x),
 		Y:         int(y),
 		Width:     int(w),
@@ -509,7 +496,7 @@ func xdeskViewerSetViewOnly(on C.int) {
 	s := currentMacViewerSession()
 	if s != nil {
 		s.SetViewOnly(on != 0)
-		refreshMacDisplays()
+		nativeSelection.Refresh()
 	}
 }
 
@@ -538,19 +525,13 @@ func xdeskViewerOnMouseMode(mode C.int) {
 	}
 }
 
-func PlayNativePCM(pcm []int16) {
-	if len(pcm) == 0 {
-		C.xdesk_viewer_pcm(nil, 0)
-		return
-	}
-	C.xdesk_viewer_pcm((*C.int16_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)/2))
-}
+func PlayNativePCM(pcm []int16) { audio.PlayPCM(pcm) }
 
 //export xdeskViewerSelectDisplay
 func xdeskViewerSelectDisplay(id C.uint32_t) {
 	s := currentMacViewerSession()
 	if s != nil {
-		setMacDisplayViewing(s, uint32(id), false, false)
+		nativeSelection.Restore(uint32(id), s.SelectDisplay)
 	}
 }
 
@@ -644,7 +625,7 @@ func xdeskViewerOpenDisplay(id C.uint32_t) {
 //export xdeskViewerCycleDisplay
 func xdeskViewerCycleDisplay() C.int {
 	s := currentMacViewerSession()
-	if cycleMacDisplay(s) {
+	if cycleNativeDisplay(s) {
 		return 1
 	}
 	return 0
@@ -654,7 +635,7 @@ func xdeskViewerCycleDisplay() C.int {
 func xdeskViewerStopViewing(id C.uint32_t) {
 	s := currentMacViewerSession()
 	if s != nil {
-		setMacDisplayViewing(s, uint32(id), true, false)
+		nativeSelection.Hide(uint32(id), false, s.SelectDisplay)
 	}
 }
 
@@ -667,14 +648,12 @@ func xdeskViewerDisplayCommand(command C.int, id C.uint32_t, width, height, hz C
 	kinds := map[C.int]string{0: "display.extend", 1: "display.mode", 2: "display.remove"}
 	if kind := kinds[command]; kind != "" {
 		if command == 2 {
-			nativeSelection.mu.Lock()
-			allowed := canRemoveManagedDisplay(nativeSelection.confirmed, uint32(id))
-			nativeSelection.mu.Unlock()
+			allowed := display.CanRemove(nativeSelection.Confirmed(), uint32(id))
 			if !allowed {
 				return
 			}
 		}
 		mode := DisplayMode{Width: int(width), Height: int(height), RefreshRate: int(hz)}
-		s.requestDisplayOperation(kind, uint32(id), mode, refreshMacDisplays)
+		s.requestDisplayOperation(kind, uint32(id), mode, nativeSelection.Refresh)
 	}
 }

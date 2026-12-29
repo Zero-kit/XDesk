@@ -22,9 +22,24 @@ pub fn baked_server_url() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopRole {
+    Pending,
+    Controller,
+    Host,
+    Both,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
+    // Missing on earlier installations. A role alone cannot authorize hosting.
+    #[serde(default)]
+    pub desktop_role: Option<DesktopRole>,
     pub allow_remote_control: bool,
+    // Local approval is bound to the [server URL, user ID] used for device identity.
+    #[serde(default)]
+    pub account_access_scope: Option<String>,
     pub show_host_sessions: bool,
     pub auto_start: bool,
     pub allow_terminal: bool,
@@ -42,14 +57,19 @@ pub struct HostConfig {
     pub encoder: String,
     pub input_injection: String,
     pub custom_server_url: Option<String>,
-    #[serde(default)]
+    // Read pre-pinning config files without carrying their bypass forward.
+    #[serde(default, skip_serializing)]
     pub insecure_tls_url: Option<String>,
+    #[serde(default)]
+    pub server_tls_pins: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for HostConfig {
     fn default() -> Self {
         Self {
+            desktop_role: Some(DesktopRole::Pending),
             allow_remote_control: product::ALLOW_REMOTE_CONTROL,
+            account_access_scope: None,
             show_host_sessions: true,
             auto_start: product::AUTO_START,
             allow_terminal: product::ALLOW_TERMINAL,
@@ -67,19 +87,72 @@ impl Default for HostConfig {
             input_injection: product::INPUT_INJECTION.to_string(),
             custom_server_url: None,
             insecure_tls_url: None,
+            server_tls_pins: Default::default(),
         }
     }
 }
 
-pub fn effective_insecure_tls(cfg: &HostConfig, server_url: &str) -> bool {
-    let clean_server = normalize_server_url(server_url);
-    if !clean_server.starts_with("https://") {
-        return false;
+impl HostConfig {
+    pub(crate) fn hosting_role(&self) -> bool {
+        matches!(
+            self.desktop_role,
+            Some(DesktopRole::Host | DesktopRole::Both)
+        )
     }
-    cfg.insecure_tls_url
-        .as_deref()
-        .map(normalize_server_url)
-        .is_some_and(|allowed| allowed == clean_server)
+
+    // Only the account-specific permission can survive an upgrade. Older
+    // installations must make a local choice before any host can start.
+    fn restore_role(&mut self) {
+        if self.desktop_role == Some(DesktopRole::Controller) && !self.allow_remote_control {
+            self.account_access_scope = None;
+            return;
+        }
+        if self.hosting_role()
+            && self
+                .account_access_scope
+                .as_deref()
+                .is_some_and(|scope| account_owner(scope, &effective_server_url(self)).is_some())
+        {
+            return;
+        }
+        self.desktop_role = Some(DesktopRole::Pending);
+        self.allow_remote_control = false;
+    }
+}
+
+pub(crate) fn account_owner(scope: &str, server: &str) -> Option<String> {
+    let [origin, user]: [String; 2] = serde_json::from_str(scope).ok()?;
+    (origin == server
+        && !user.trim().is_empty()
+        && !user.contains(char::is_control)
+        && serde_json::to_string(&[&origin, &user]).ok()? == scope)
+        .then_some(user)
+}
+
+pub fn server_pin(cfg: &HostConfig, server_url: &str) -> Option<String> {
+    let origin = crate::server_tls::parse_https_origin(server_url).ok()?;
+    cfg.server_tls_pins.get(&origin.host_header).cloned()
+}
+
+pub fn save_server(
+    cfg: &mut HostConfig,
+    custom: Option<String>,
+    pin: Option<String>,
+) -> Result<(), String> {
+    let server = custom.clone().unwrap_or_else(baked_server_url);
+    if let Some(expected) = server_pin(cfg, &server) {
+        if pin.as_ref() != Some(&expected) {
+            return Err("certificate_changed".into());
+        }
+    } else if let Some(pin) = pin {
+        let origin = crate::server_tls::parse_https_origin(&server)?;
+        crate::server_tls::validate_pin(&pin)?;
+        cfg.server_tls_pins.insert(origin.host_header, pin);
+    }
+    cfg.insecure_tls_url = None;
+    cfg.custom_server_url = custom;
+    cfg.restore_role();
+    Ok(())
 }
 
 pub fn effective_server_url(cfg: &HostConfig) -> String {
@@ -107,7 +180,8 @@ pub fn load_host_config() -> HostConfig {
 fn load_host_config_at(path: &std::path::Path) -> HostConfig {
     match fs::read_to_string(path) {
         Ok(raw) => {
-            if let Ok(cfg) = serde_json::from_str::<HostConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<HostConfig>(&raw) {
+                cfg.restore_role();
                 return cfg;
             }
         }
@@ -127,10 +201,19 @@ fn load_host_config_at(path: &std::path::Path) -> HostConfig {
 }
 
 pub fn edit_host_config(edit: impl FnOnce(&mut HostConfig)) -> Result<HostConfig, String> {
+    try_edit_host_config(|cfg| {
+        edit(cfg);
+        Ok(())
+    })
+}
+
+pub fn try_edit_host_config(
+    edit: impl FnOnce(&mut HostConfig) -> Result<(), String>,
+) -> Result<HostConfig, String> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = WRITE.lock().map_err(|e| e.to_string())?;
     let mut config = load_host_config();
-    edit(&mut config);
+    edit(&mut config)?;
     save_host_config(&config)?;
     Ok(config)
 }
@@ -153,7 +236,10 @@ fn write_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
 }
 
 pub(crate) fn is_silent_argument(arg: &str) -> bool {
-    matches!(arg, "--autostart" | "--login-autostart" | "--silent" | "--minimized")
+    matches!(
+        arg,
+        "--autostart" | "--login-autostart" | "--silent" | "--minimized"
+    )
 }
 
 pub fn is_silent_launch() -> bool {
@@ -285,7 +371,12 @@ fn apply_auto_start(enabled: bool) -> Result<(), String> {
     let result = std::process::Command::new(
         PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
     )
-    .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("windows_autostart.ps1")])
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        include_str!("windows_autostart.ps1"),
+    ])
     .env("XDESK_STARTUP_EXE", exe)
     .env("XDESK_STARTUP_ENABLED", if enabled { "1" } else { "0" })
     .creation_flags(0x08000000)
@@ -415,18 +506,130 @@ mod host_config_tests {
     }
 
     #[test]
+    fn new_desktops_wait_for_an_explicit_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let defaults = super::load_host_config_at(&dir.path().join("host_config.json"));
+        assert_eq!(defaults.desktop_role, Some(super::DesktopRole::Pending));
+        assert!(!defaults.allow_remote_control && defaults.show_host_sessions);
+        assert!(defaults.account_access_scope.is_none());
+        assert!(!defaults.allow_terminal);
+        assert!(defaults.disable_files && !defaults.port_forward.enabled);
+        assert!(!defaults.auto_start && !defaults.virtual_display);
+    }
+
+    #[test]
+    fn saved_account_and_controller_choices_survive_reload() {
+        use super::DesktopRole::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host_config.json");
+        for (role, allowed) in [
+            (Host, true),
+            (Both, true),
+            (Host, false),
+            (Controller, false),
+        ] {
+            let saved = HostConfig {
+                account_access_scope: (role != Controller)
+                    .then(|| r#"["https://desktop.test","one"]"#.into()),
+                custom_server_url: Some("https://desktop.test".into()),
+                desktop_role: Some(role),
+                allow_remote_control: allowed,
+                ..HostConfig::default()
+            };
+            std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert_eq!(super::load_host_config_at(&path), saved);
+        }
+    }
+
+    #[test]
+    fn upgrading_an_unbound_host_requires_a_new_choice() {
+        use super::DesktopRole::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host_config.json");
+        let mut saved = serde_json::to_value(HostConfig {
+            custom_server_url: Some("https://desktop.test".into()),
+            ..HostConfig::default()
+        })
+        .unwrap();
+        saved.as_object_mut().unwrap().remove("desktop_role");
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("account_access_scope");
+        for role in [
+            None,
+            Some(Host),
+            Some(Both),
+            Some(Pending),
+            Some(Controller),
+        ] {
+            if let Some(r) = &role {
+                saved["desktop_role"] = serde_json::to_value(r).unwrap();
+            }
+            for allowed in [true, false] {
+                if !allowed && role == Some(Controller) {
+                    continue;
+                }
+                saved["allow_remote_control"] = allowed.into();
+                std::fs::write(&path, saved.to_string()).unwrap();
+                let loaded = super::load_host_config_at(&path);
+                assert_eq!(loaded.desktop_role, Some(Pending));
+                assert!(!loaded.allow_remote_control);
+                assert!(loaded.account_access_scope.is_none());
+                assert_eq!(super::effective_server_url(&loaded), "https://desktop.test");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_or_changed_account_binding_pauses_hosting() {
+        use super::DesktopRole::*;
+        let mut config = HostConfig {
+            custom_server_url: Some("https://desktop.test".into()),
+            account_access_scope: Some(r#"["https://desktop.test","alice"]"#.into()),
+            desktop_role: Some(Both),
+            allow_remote_control: true,
+            ..Default::default()
+        };
+        config.restore_role();
+        assert_eq!(config.desktop_role, Some(Both));
+        assert!(config.allow_remote_control);
+        let mut no_role = config.clone();
+        no_role.desktop_role = None;
+        no_role.restore_role();
+        assert_eq!(no_role.desktop_role, Some(Pending));
+        assert!(!no_role.allow_remote_control);
+        for scope in [
+            "",
+            "null",
+            r#"["https://desktop.test",""]"#,
+            r#"["https://other.test","alice"]"#,
+        ] {
+            let mut candidate = config.clone();
+            candidate.account_access_scope = Some(scope.into());
+            candidate.restore_role();
+            assert!(!candidate.allow_remote_control);
+            assert_eq!(candidate.desktop_role, Some(Pending));
+        }
+        super::save_server(&mut config, Some("https://other.test".into()), None).unwrap();
+        assert!(!config.allow_remote_control);
+        assert_eq!(config.desktop_role, Some(Pending));
+    }
+
+    #[test]
     fn incomplete_or_unknown_host_settings_do_not_enable_access() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("host_config.json");
-        assert_eq!(super::load_host_config_at(&path), HostConfig::default());
         let mut saved = serde_json::to_value(HostConfig::default()).unwrap();
-        saved["allow_terminal"] = false.into();
-        std::fs::write(&path, saved.to_string()).unwrap();
-        assert!(!super::load_host_config_at(&path).allow_terminal);
         saved["obsolete"] = true.into();
-        assert!(serde_json::from_value::<HostConfig>(saved.clone()).is_err());
+        std::fs::write(&path, saved.to_string()).unwrap();
+        assert!(!super::load_host_config_at(&path).allow_remote_control);
         saved.as_object_mut().unwrap().remove("obsolete");
-        for key in ["allow_terminal", "virtual_display_hz"] {
+        for key in [
+            "allow_remote_control",
+            "allow_terminal",
+            "virtual_display_hz",
+        ] {
             let mut partial = saved.clone();
             partial.as_object_mut().unwrap().remove(key);
             std::fs::write(&path, partial.to_string()).unwrap();
@@ -437,26 +640,39 @@ mod host_config_tests {
     }
 
     #[test]
-    fn server_url_normalization_matches_origin_and_preserves_path_case() {
-        let cfg = HostConfig {
-            insecure_tls_url: Some("HTTPS://DESK.HOME:443/App/".into()),
+    fn pins_are_scoped_to_https_host_and_port_and_never_replaced_implicitly() {
+        let mut cfg = HostConfig {
+            insecure_tls_url: Some("https://desk.home/App".into()),
             ..HostConfig::default()
         };
+        let address = "https://desk.home/App";
         assert_eq!(
             super::normalize_server_url("  HTTPS://DESK.HOME:443/App/  "),
-            "https://desk.home/App"
+            address
         );
-        assert!(super::effective_insecure_tls(&cfg, "https://desk.home/App"));
-        assert!(!super::effective_insecure_tls(&cfg, "https://desk.home/app"));
-        assert!(!super::effective_insecure_tls(&cfg, "http://desk.home/App"));
-
-        let ipv6_cfg = HostConfig {
-            insecure_tls_url: Some("https://[FD00:0000::1]:8443/".into()),
-            ..HostConfig::default()
+        assert_eq!(super::server_pin(&cfg, address), None);
+        let pin = "3A".repeat(32);
+        let set = |cfg: &mut HostConfig, val: Option<String>| {
+            super::save_server(cfg, Some(address.into()), val)
         };
-        assert!(super::effective_insecure_tls(
-            &ipv6_cfg,
-            "https://[fd00::1]:8443"
-        ));
+        assert!(set(&mut cfg, Some("bad".into())).is_err());
+        set(&mut cfg, Some(pin.clone())).unwrap();
+        let ipv6 = "https://[FD00:0000::1]:8443/";
+        super::save_server(&mut cfg, Some(ipv6.into()), Some("5B".repeat(32))).unwrap();
+        let mut cfg: HostConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            super::server_pin(&cfg, "HTTPS://DESK.HOME:443/app"),
+            Some(pin.clone())
+        );
+        assert_eq!(super::server_pin(&cfg, "http://desk.home/App"), None);
+        assert_eq!(super::server_pin(&cfg, "https://desk.home:8443/App"), None);
+        assert_eq!(
+            super::server_pin(&cfg, "https://[fd00::1]:8443"),
+            Some("5B".repeat(32))
+        );
+        assert!(set(&mut cfg, Some("41".repeat(32))).is_err());
+        assert!(set(&mut cfg, None).is_err());
+        assert_eq!(super::server_pin(&cfg, address), Some(pin));
     }
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
@@ -15,7 +16,7 @@ import (
 
 func TestIdleSignalingClosesOnTokenExpiration(t *testing.T) {
 	app, server := setupTestServer(t)
-	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"username": "expiry-fixture", "password": "test-password"})
+	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken, "username": "expiry-fixture", "password": "test-password-fixture"})
 	if code != http.StatusOK {
 		t.Fatalf("register: %d", code)
 	}
@@ -54,7 +55,7 @@ func TestDesktopRelayUsesLiveSignalingRoute(t *testing.T) {
 func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *websocket.Dialer) {
 	t.Helper()
 	r := startDesktopRelay(t, hostURL, controllerURL, dialer)
-	status, _ := doJSON(t, "PATCH", hostURL+"/api/devices/relay-fixture-host", r.hostToken, map[string]bool{"allow_remote_control": false})
+	status, _ := doJSON(t, "PATCH", hostURL+"/api/devices/relay-fixture-host", r.controllerToken, map[string]bool{"allow_remote_control": false})
 	if status != http.StatusOK {
 		t.Fatalf("disable remote control: %d", status)
 	}
@@ -63,8 +64,8 @@ func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *w
 
 type desktopRelayFixture struct {
 	hostSignal, controllerSignal *websocket.Conn
-	host, controller             *websocket.Conn
-	hostToken, controllerToken   string
+	host, controller             *relaywire.Conn
+	controllerToken              string
 	user, parent                 string
 }
 
@@ -78,11 +79,16 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 		}
 		return data
 	}
-	credentials := map[string]string{"username": "relay-fixture", "password": "test-password"}
+	credentials := map[string]string{"username": "relay-fixture", "password": "test-password-fixture"}
+	credentials["setup_token"] = testSetupToken
 	account := request("POST", "/api/auth/register", "", credentials)
-	hostToken := account["token"].(string)
+	delete(credentials, "setup_token")
+	owner := account["token"].(string)
 	controllerToken := request("POST", "/api/auth/login", "", credentials)["token"].(string)
-	request("POST", "/api/devices/register", hostToken, map[string]string{"id": "relay-fixture-host", "name": "Relay fixture"})
+	request("POST", "/api/devices/register", owner, map[string]string{"id": "relay-fixture-host", "name": "Relay fixture"})
+	hostToken := fixtureHostCredential(t, hostURL, owner, "relay-fixture-host")
+	request("POST", "/api/devices/register", owner, map[string]string{"id": "unrelated-host"})
+	otherHost := fixtureHostCredential(t, hostURL, owner, "unrelated-host")
 	base := "ws" + strings.TrimPrefix(hostURL, "http")
 	dial := func(endpoint, token string) *websocket.Conn {
 		t.Helper()
@@ -131,8 +137,21 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 			break
 		}
 	}
-	requireForbidden(controllerToken)
+	requireForbidden(otherHost)
 	host := dial(route+"host", hostToken)
+	hostCh := make(chan *relaywire.Conn, 1)
+	go func() {
+		c, _ := relaywire.Connect(t.Context(), host, "desktop-fixture", true, relayTestPairingKey)
+		hostCh <- c
+	}()
+	receiver, err := relaywire.Connect(t.Context(), controller, "desktop-fixture", false, relayTestPairingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := <-hostCh
+	if sender == nil {
+		t.Fatal("host handshake")
+	}
 	// One live connection must preserve codec and dynamic range flags,
 	// including the transition back to SDR.
 	for _, frame := range [][]byte{
@@ -141,20 +160,20 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 		{1, 3 | stream.RelayFlagHDR10, 0, 0, 0, 2, 0, 0, 1, 0x26, 1, 0x80},
 		{1, 1, 0, 0, 0, 3, 0, 0, 1, 0x65, 0x80},
 	} {
-		if err := host.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+		if err := sender.WriteMessage(websocket.BinaryMessage, frame); err != nil {
 			t.Fatal(err)
 		}
-		if _, got, err := controller.ReadMessage(); err != nil || string(got) != string(frame) {
+		if _, got, err := receiver.ReadMessage(); err != nil || string(got) != string(frame) {
 			t.Fatalf("authorized relay did not forward the fixture: %v %v", got, err)
 		}
 	}
 	return desktopRelayFixture{
-		hostSignal: hostSignal, controllerSignal: controllerSignal, host: host, controller: controller,
-		hostToken: hostToken, controllerToken: controllerToken, user: account["user"].(map[string]any)["id"].(string), parent: parent,
+		hostSignal: hostSignal, controllerSignal: controllerSignal, host: sender, controller: receiver,
+		controllerToken: controllerToken, user: account["user"].(map[string]any)["id"].(string), parent: parent,
 	}
 }
 
-func requireRelayClosed(t *testing.T, controller *websocket.Conn) {
+func requireRelayClosed(t *testing.T, controller *relaywire.Conn) {
 	t.Helper()
 	_ = controller.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err := controller.ReadMessage(); err == nil {
@@ -256,7 +275,7 @@ func TestPrivateDesktopRelayHandover(t *testing.T) {
 
 func TestSignalingRequiresExactlyOneRole(t *testing.T) {
 	_, server := setupTestServer(t)
-	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"username": "protocol-check", "password": "test-password"})
+	code, account := doJSON(t, "POST", server.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken, "username": "protocol-check", "password": "test-password-fixture"})
 	if code != http.StatusOK {
 		t.Fatalf("register: %d", code)
 	}
@@ -275,3 +294,5 @@ func TestSignalingRequiresExactlyOneRole(t *testing.T) {
 		}
 	}
 }
+
+const relayTestPairingKey = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"

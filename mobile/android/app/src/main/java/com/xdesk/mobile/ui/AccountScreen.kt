@@ -528,7 +528,7 @@ fun AccountScreen(
             Text(msgText(R.string.sign_out), fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
 
-        ZincCard { AboutContent() }
+        ZincCard { AboutContent(health) }
 
         Spacer(Modifier.height(8.dp))
     }
@@ -546,10 +546,6 @@ fun AccountScreen(
             confirmEnabled = !savingPwd,
             dismissEnabled = !savingPwd,
             onConfirm = {
-                if (newPwd.length < 6) {
-                    pwdErr = msgText(R.string.password_too_short)
-                    return@ZincDialog
-                }
                 savingPwd = true
                 pwdErr = ""
                 scope.launch {
@@ -581,7 +577,7 @@ fun AccountScreen(
             ZincInput(
                 value = newPwd,
                 onValueChange = { newPwd = it },
-                label = msgText(R.string.new_password_at_least6_characters),
+                label = msgText(R.string.new_password_at_least15_characters),
                 placeholder = msgText(R.string.enter_new_password),
                 isPassword = true,
             )

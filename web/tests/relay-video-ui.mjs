@@ -1,16 +1,25 @@
 // Exercise the production worker and real WebCodecs with a local 64x32 red
 // frame. No desktop capture, camera, microphone, or external service.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { readdirSync } from "node:fs";
 import { build } from "esbuild";
 
 const assets = "../server/internal/webui/dist/assets/";
 const worker = readdirSync(assets).find(name => /^wsRelayWorker-.*\.js$/.test(name));
 assert.ok(worker, "Run npm run build before testing the video worker");
-const { chromium } = createRequire(import.meta.url)("playwright");
 const fixture = await build({
   bundle: true, write: false, format: "esm",
+  // Observe ownership of the decrypted buffer passed to the video worker.
+  // The encrypted wire and key confirmation are covered by secure-relay.test.
+  plugins: [{
+    name: "decoded-packet-fixture",
+    setup(plugin) {
+      plugin.onLoad({filter: /secureRelay\.ts$/}, () => ({
+        contents: "export class SecureRelay { constructor(url) { return new WebSocket(url); } }",
+      }));
+    },
+  }],
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), contents: `
     import { WSRelayPlayer } from "./src/lib/wsRelayPlayer";
@@ -37,12 +46,13 @@ const fixture = await build({
   ` },
 });
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.origin !== "http://localhost") return route.abort();
+    if (url.pathname === "/relay-audio.js") return route.fulfill({ path: "../server/internal/webui/dist/relay-audio.js", contentType: "text/javascript" });
     if (url.pathname === "/fixture.js") return route.fulfill({ contentType: "text/javascript", body: fixture.outputFiles[0].text });
     if (url.pathname === "/wsRelayWorker.ts") return route.fulfill({ path: assets + worker, contentType: "text/javascript" });
     if (url.pathname === "/api/auth/ws-ticket") return route.fulfill({ json: { ticket: "local" } });
@@ -54,7 +64,7 @@ try {
     window.WebSocket = class {
       static OPEN = 1;
       readyState = 1;
-      constructor() { window.socket = this; queueMicrotask(() => this.onopen()); }
+      constructor() { window.socket = this; queueMicrotask(() => { this.onopen(); this.onready(); }); }
       keyRequests = 0;
       send(packet) {
         if (packet[0] === 3 && JSON.parse(new TextDecoder().decode(packet.subarray(1))).type === "keyframe.req") {

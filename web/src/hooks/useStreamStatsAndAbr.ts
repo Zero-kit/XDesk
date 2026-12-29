@@ -1,3 +1,5 @@
+import { CompositorCounter, rtcFrameRates, type PresentationSource } from "../lib/frameRates";
+import { rtcTiming } from "../lib/rtcTiming";
 import { icePath } from "../lib/routeTelemetry";
 import type { WSRelayPlayer } from "../lib/wsRelayPlayer";
 import { MutableRefObject, useEffect, useRef } from "react";
@@ -6,24 +8,27 @@ import { receivedMediaDelta } from "../lib/mediaUsage";
 import { VideoWatch } from "../lib/videoWatch";
 
 export interface StreamStats {
+  jitterMs?: number;
+  decodeMs?: number;
+  freezes?: number;
+  frozenSeconds?: number;
   rttMs: number | null;
+  // Only presented frames feed the HUD headline and trend.
   fps: number | null;
+  presentationSource?: PresentationSource;
+  receivedFps?: number | null;
+  decodedFps?: number | null;
   videoKbps: number | null;
   audioKbps?: number | null;
   packetLoss?: number | null;
   decodeBacklog?: boolean;
+  decodeP50Ms?: number | null;
+  decodeP95Ms?: number | null;
   direct?: boolean;
   rttFresh?: boolean;
   codec: string;
   routeType?: "lan" | "p2p" | "turn" | "ws" | "";
   remoteIP?: string;
-}
-
-export interface AbrState {
-  badStreak: number;
-  goodStreak: number;
-  lastSwitchAt: number;
-  activeQuality: ControllerPreferences["quality"];
 }
 
 interface UseStreamStatsAndAbrOptions {
@@ -32,14 +37,13 @@ interface UseStreamStatsAndAbrOptions {
   fixedProfile: boolean;
   wsRelayRef: MutableRefObject<WSRelayPlayer | null>;
   checkDirectDelay: (pc: RTCPeerConnection, ms: number) => void;
+  videoRef: MutableRefObject<HTMLVideoElement | null>;
   pcRef: MutableRefObject<RTCPeerConnection | null>;
   mediaBytesRef: MutableRefObject<number>;
   watchRef: MutableRefObject<VideoWatch>;
   presented: () => void;
   onSample: (sample: StreamStats) => void;
   showMetricsRef: MutableRefObject<boolean>;
-  userCeilingQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
-  abrStateRef: MutableRefObject<AbrState>;
   requestedQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   requestedFpsRef: MutableRefObject<ControllerPreferences["fpsCap"]>;
   sendCtrl: (jsonText: string) => boolean;
@@ -47,7 +51,6 @@ interface UseStreamStatsAndAbrOptions {
     quality?: ControllerPreferences["quality"],
     fpsCap?: ControllerPreferences["fpsCap"],
   ) => boolean;
-  showToast: (msg: string, durationMs?: number) => void;
 }
 
 function formatCodec(mime?: string): string {
@@ -68,13 +71,12 @@ export function useStreamStatsAndAbr({
   wsRelayRef,
   checkDirectDelay,
   pcRef,
+  videoRef,
   mediaBytesRef,
   watchRef,
   presented,
   onSample,
   showMetricsRef,
-  userCeilingQualityRef,
-  abrStateRef,
   requestedQualityRef,
   requestedFpsRef,
   sendCtrl,
@@ -102,8 +104,10 @@ export function useStreamStatsAndAbr({
     let lastPC: RTCPeerConnection | null = null;
     let lastBytes: number | undefined;
     let lastFrames: number | undefined;
+    let previousPresented: number | undefined;
+    const compositor = new CompositorCounter();
     let lastDropped: number | undefined;
-    let lastDecodeTime: number | undefined;
+    let previousVideo: RTCInboundRtpStreamStats | undefined;
     let audioPrev: { bytes: number; ts: number } | undefined;
     let packetsPrev: { lost: number; received: number } | undefined;
     let lastTs = performance.now();
@@ -112,6 +116,8 @@ export function useStreamStatsAndAbr({
     let lastReportAt = 0;
     let baseline = true;
     const clearReadings = () => {
+      compositor.clear();
+      previousPresented = undefined;
       if (lastPC && pcRef.current && !baseline) {
         sampleRef.current({ fps: null, videoKbps: null, rttMs: null, codec: "" });
       }
@@ -151,7 +157,7 @@ export function useStreamStatsAndAbr({
       if (first) {
         audioPrev = undefined;
         packetsPrev = undefined;
-        lastDropped = lastDecodeTime = undefined;
+        lastDropped = previousVideo = undefined;
         lastPC = pc;
         baseline = false;
       }
@@ -170,6 +176,11 @@ export function useStreamStatsAndAbr({
           audioPrev = { bytes, ts };
           patch.audioKbps = audioKbps;
         } else if (stat.type === "inbound-rtp" && stat.kind === "video") {
+          if (previousVideo && (previousVideo.id !== stat.id || previousVideo.ssrc !== stat.ssrc)) {
+            lastBytes = lastFrames = lastDropped = packetsPrev = previousPresented = undefined;
+            compositor.clear();
+          }
+          Object.assign(patch, rtcTiming(stat, previousVideo));
           let packetLoss: number | null = null;
           if (typeof stat.packetsLost === "number" && typeof stat.packetsReceived === "number") {
             const lost = stat.packetsLost;
@@ -189,31 +200,38 @@ export function useStreamStatsAndAbr({
               ? ((bytes - lastBytes) * 8) / dt / 1000
               : null;
           const frames = stat.framesDecoded as number | undefined;
-          const fps =
-            !first && frames !== undefined && lastFrames !== undefined && frames >= lastFrames
-              ? Math.round((frames - lastFrames) / dt)
-              : (first && lastFrames !== undefined ? null : stat.framesPerSecond ?? null);
+          const watch = watchRef.current;
+          const ready = !watch.awaitingFirstFrame;
+          const callbackFrames = ready && stat.framesRendered == null
+            ? compositor.read(videoRef.current) : undefined;
+          const rates = rtcFrameRates(stat, previousVideo, dt, callbackFrames, previousPresented);
+          Object.assign(patch, rates);
           if (bytes !== undefined && bytes > (lastBytes ?? 0)) {
             watchRef.current.packet(performance.now());
           }
-          if (frames !== undefined && frames > (lastFrames ?? 0)) presented();
+          // The watchdog can use decoder progress on older engines that expose
+          // neither presentation counter. It never supplies the HUD's FPS.
+          const advanced = rates.presentationSource === "rendered" ? stat.framesRendered > (previousVideo?.framesRendered ?? 0)
+            : callbackFrames !== undefined ? callbackFrames > (previousPresented ?? 0)
+            : frames !== undefined && frames > (lastFrames ?? 0);
+          if (ready && advanced) presented();
+          previousPresented = callbackFrames;
           if (typeof stat.framesDropped === "number") {
             const dropped = Math.max(0, stat.framesDropped - (lastDropped ?? stat.framesDropped));
             droppedDelta += dropped;
             if (lastFrames !== undefined && frames !== undefined && frames > lastFrames &&
-                lastDecodeTime !== undefined && typeof stat.totalDecodeTime === "number") {
+                patch.decodeMs !== undefined) {
               const count = frames - lastFrames;
               // Require both sustained decoder work and actual misses.
               patch.decodeBacklog = dt <= 2 && count + dropped >= 12 && dropped >= count * 0.15 &&
-                (stat.totalDecodeTime - lastDecodeTime) * (count + dropped) > dt * count;
+                patch.decodeMs * (count + dropped) > dt * 1000;
             }
             lastDropped = stat.framesDropped;
           }
-          lastDecodeTime = stat.totalDecodeTime;
+          previousVideo = stat;
           lastFrames = frames;
           lastBytes = bytes;
           lastTs = now;
-          patch.fps = fps;
           patch.videoKbps = videoKbps;
           patch.packetLoss = packetLoss;
           if (typeof stat.codecId === "string") {
@@ -221,6 +239,11 @@ export function useStreamStatsAndAbr({
           }
         }
       });
+      if (patch.receivedFps === undefined) {
+        previousVideo = undefined;
+        previousPresented = lastFrames = lastBytes = lastDropped = packetsPrev = undefined;
+        compositor.clear();
+      }
       const path = icePath(report);
       const fresh = !!path && path.sample !== lastIceSample;
       if (path) {
@@ -242,6 +265,7 @@ export function useStreamStatsAndAbr({
     }, 1000);
     return () => {
       ++poll;
+      compositor.clear();
       document.removeEventListener("visibilitychange", onVisibility);
       clearInterval(timer);
     };
@@ -249,14 +273,6 @@ export function useStreamStatsAndAbr({
 
   useEffect(() => {
     if (connState !== "connected" || fixedProfile || abrEnabled) return;
-    const ceiling = userCeilingQualityRef.current;
-    abrStateRef.current = {
-      badStreak: 0,
-      goodStreak: 0,
-      lastSwitchAt: Date.now(),
-      activeQuality: ceiling,
-    };
-    requestedQualityRef.current = ceiling;
-    sendStreamPrefs(ceiling, requestedFpsRef.current);
+    sendStreamPrefs(requestedQualityRef.current, requestedFpsRef.current);
   }, [connState, abrEnabled, fixedProfile]);
 }

@@ -14,17 +14,20 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"github.com/quic-go/quic-go"
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/rtcmedia"
 	"xdesk/server/internal/stream"
 )
 
 func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, offer *shareOffer) {
 	var req struct {
-		AuthToken string `json:"auth_token"`
-		Opus      bool   `json:"opus_datagrams"`
-		Audio     bool   `json:"audio_enabled"`
+		AuthToken    string                    `json:"auth_token"`
+		Opus         bool                      `json:"opus_datagrams"`
+		Audio        bool                      `json:"audio_enabled"`
+		Capabilities stream.StreamCapabilities `json:"capabilities"`
 	}
 	_ = json.Unmarshal(env.Payload, &req)
 	if req.AuthToken == "" {
@@ -57,18 +60,26 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 		})
 	}
 
+	negotiated := stream.NegotiateCapabilities(stream.StreamCapabilities{
+		ProtocolVersion: stream.StreamProtocolVersion,
+	}, req.Capabilities)
 	ansPayload, _ := json.Marshal(map[string]any{
 		"endpoints":      endpoints,
 		"cert_sha256":    certHash,
 		"auth_token":     req.AuthToken,
 		"opus_datagrams": req.Opus,
+		"capabilities":   negotiated,
 	})
-	h.sendWS(hostEnvelope{
+	sealed, err := endpointkey.Seal(h.cfg.endpointKey, env.SessionID, "quic.answer", ansPayload)
+	if err != nil || !h.sendWSContext(sessCtx, hostEnvelope{
 		Type:      "quic.answer",
 		To:        env.From,
 		SessionID: env.SessionID,
-		Payload:   ansPayload,
-	})
+		Payload:   sealed,
+	}) {
+		cleanup()
+		return
+	}
 
 	cancel := offer.cancel
 	v := &shareViewer{
@@ -302,12 +313,19 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 	if err := pc.SetLocalDescription(ans); err != nil {
 		return
 	}
+	ansRaw, err := json.Marshal(ans)
+	if err != nil {
+		return
+	}
+	sealed, err := endpointkey.Seal(h.cfg.endpointKey, env.SessionID, "rtc.answer", ansRaw)
+	if err != nil {
+		return
+	}
 	attached = h.addViewer(sessCtx, v, pending)
 	if !attached {
 		return
 	}
-	ansRaw, _ := json.Marshal(ans)
-	if !signal.Answer(ansRaw) {
+	if !signal.Answer(sealed) {
 		h.removeViewer(v)
 	}
 }
@@ -340,6 +358,11 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 	if err != nil {
 		return
 	}
+	secure, err := relaywire.Connect(sessCtx, conn, "desktop/"+env.SessionID, true, h.cfg.endpointKey)
+	if err != nil {
+		conn.Close()
+		return
+	}
 	v := &shareViewer{
 		id:         env.From,
 		sessionID:  env.SessionID,
@@ -352,7 +375,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 	}
 	write := func(pkt []byte) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
-		return conn.WriteMessage(websocket.BinaryMessage, pkt)
+		return secure.WriteMessage(websocket.BinaryMessage, pkt)
 	}
 	if err := write(append([]byte{stream.RelayControl}, h.streamStateJSON()...)); err != nil {
 		v.close()
@@ -378,7 +401,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 		}
 	}()
 
-	read := stream.NewWSReader(conn)
+	read := secure.ReadMessage
 	for {
 		_, data, err := read()
 		if err != nil {

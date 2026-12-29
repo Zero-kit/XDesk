@@ -1,16 +1,9 @@
 // Run after npm run build with the same Playwright setup as i18n-layout.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const css = productionCSS();
+const fixture = await buildFixture(`
     import { createRoot } from "react-dom/client";
     import { useState } from "react";
     import { LocalHostPage } from "./src/pages/LocalHostPage";
@@ -35,6 +28,7 @@ const fixture = await build({
     window.launchTests = [];
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
       if (cmd === window.deniedAction) throw new Error("denied");
+      if (cmd === "diagnose_https_certificate" && args.url === "https://cancel.invalid") return "AB".repeat(32);
       if (cmd === "open_log_dir") return window.logsFolder;
       if (cmd === "sync_auto_start") window.startupChecks.push(args.retry);
       if (cmd === "test_launcher") {
@@ -63,7 +57,7 @@ const fixture = await build({
       window.showPalette = () => setPalette(true);
       return <>
       <LoginPage mode="desktop" health={null} checkingHealth theme="system" onLoginIntent={() => {}} onServerUrlChange={async () => {}} />
-      {hostVisible && <div className="settings-page"><LocalHostPage config={{...DEFAULT_HOST_CONFIG, auto_start:autoStart,
+      {hostVisible && <div className="settings-page"><LocalHostPage config={{...DEFAULT_HOST_CONFIG, allow_remote_control:true, auto_start:autoStart,
         launchers: [{kind:"steam", name:"Installed game", target:"456"}]}} hostState="online" winSvc={{ installed:true, running:true, supported:true }}
         onChange={next => {
           if (autoStart === next.auto_start) return;
@@ -105,9 +99,8 @@ const fixture = await build({
       root.render(<PageBoundary><RecoverablePage /></PageBoundary>);
     };
     root.render(["?web", "?video"].includes(location.search) ? <VideoSettings/> : location.search ? <Channels /> : <Fixture />);
-  ` },
-});
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  `);
+const browser = await launchBrowser();
 try {
   for (const hasTouch of [false, true]) {
     const page = await browser.newPage({
@@ -116,6 +109,7 @@ try {
     page.setDefaultTimeout(3000);
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
+      if (url.hostname === "cancel.invalid") return route.abort();
       if (url.pathname === "/api/health") return route.fulfill({ json: {
         status: "ok", initialized: true, registration_open: true, version: "fixture",
       } });
@@ -194,7 +188,10 @@ try {
     await edit.click();
     assert.ok(await address.evaluate(el => document.activeElement === el));
     await address.fill("https://cancel.invalid");
-    const label = "Skip HTTPS certificate verification";
+    assert.equal(await page.getByText("Skip HTTPS certificate verification").count(), 0);
+    const label = "I verified the fingerprint and trust this certificate";
+    assert.equal(await page.getByRole("switch", { name: label }).count(), 0);
+    await address.press("Enter");
     const toggle = page.getByRole("switch", { name: label });
     assert.equal(await toggle.getAttribute("aria-checked"), "false");
     await page.getByText(label, { exact: true }).click();
@@ -238,7 +235,7 @@ try {
     assert.equal(await page.evaluate(() => !!window.copied), false);
     await page.evaluate(() => window.deniedAction = "");
     await copyDiagnostics.click();
-    await page.getByRole("status").filter({ hasText: /Copied host\.log/ }).waitFor();
+    await page.getByRole("status").filter({ hasText: /Copied redacted diagnostics/ }).waitFor();
     await copyError.waitFor({ state: "hidden" });
     await page.setViewportSize({ width: 1100, height: 800 });
     const forward = page.getByRole("tab", { name: "Port forwarding" });
@@ -392,6 +389,16 @@ try {
       await page.addScriptTag({ content: fixture.outputFiles[0].text });
       const choose = name => page.getByRole("radio", { name }).click();
       const hdr = page.getByRole("switch", { name: /HDR10/ });
+      const advanced = page.locator("summary").filter({ hasText: "Advanced video settings" });
+      await advanced.waitFor();
+      assert.equal(await page.getByRole("radio", { name: "AV1" }).count(), 0);
+      for (const [name, limits] of [["Office", "60 FPS · 15 Mbps"], ["Slow network", "30 FPS · 2 Mbps"], ["Gaming", "120 FPS · 35 Mbps"]]) {
+        const option = page.getByRole("button", { name: new RegExp("^" + name) });
+        await option.click();
+        await advanced.getByText("Limits " + limits, {exact:true}).waitFor();
+        assert.equal(await option.getAttribute("aria-pressed"), "true");
+      }
+      await advanced.click();
       await page.getByRole("radio", { name: "AV1" }).waitFor();
       if (!hasHDR) {
         assert.equal(await hdr.count(), 0);

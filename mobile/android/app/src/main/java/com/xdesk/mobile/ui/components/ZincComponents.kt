@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.xdesk.mobile.ui.theme.BrandBackground
 import com.xdesk.mobile.ui.theme.MotionTokens
 import com.xdesk.mobile.ui.theme.XDeskColors
@@ -299,12 +300,15 @@ fun ZincDialog(
     danger: Boolean = false,
     dismissText: String = msgText(R.string.cancel),
     dismissEnabled: Boolean = true,
+    securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
+    titleIcon: ImageVector? = null,
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = XDeskColors
     Dialog(
         onDismissRequest = { if (dismissEnabled) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = securePolicy),
     ) {
         Surface(
             modifier = Modifier
@@ -319,46 +323,66 @@ fun ZincDialog(
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // Keep the actions pinned unless they would crowd out the focused field.
-                val scrollAll = with(LocalDensity.current) { maxHeight < 148.dp + 15.sp.toDp() * 5 }
+                val scrollAll = with(LocalDensity.current) {
+                    val minHeight = if (footer == null) 148.dp + 15.sp.toDp() * 6 else 200.dp + 15.sp.toDp() * 9
+                    maxHeight < minHeight
+                }
                 Column(
-                    modifier = (if (scrollAll) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = if (scrollAll) Modifier.verticalScroll(rememberScrollState()) else Modifier,
                 ) {
-                    Text(
-                        text = title,
-                        color = colors.text,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (titleIcon != null) {
+                            Icon(titleIcon, contentDescription = null, tint = colors.text, modifier = Modifier.size(19.dp))
+                        }
+                        Text(
+                            text = title, color = colors.text, fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold, lineHeight = 22.sp,
+                        )
+                    }
+                    val body = if (scrollAll) Modifier else Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
                     Column(
-                        modifier = if (scrollAll) Modifier else Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        modifier = body.padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         content = content,
                     )
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        if (dismissEnabled) {
-                            ZincButton(
-                                onClick = onDismiss,
-                                variant = ZincButtonVariant.Outline,
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text(dismissText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                        if (confirmText != null) {
-                            ZincButton(
-                                onClick = onConfirm,
-                                enabled = confirmEnabled,
-                                shape = RoundedCornerShape(8.dp),
-                                variant = if (danger) ZincButtonVariant.Danger else ZincButtonVariant.Primary,
-                            ) {
-                                Text(confirmText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (footer != null || dismissEnabled || confirmText != null) {
+                        HorizontalDivider(color = colors.border)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().background(colors.surfaceSubtle)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            footer?.invoke()
+                            if (dismissEnabled || confirmText != null) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                ) {
+                                    if (dismissEnabled) {
+                                        ZincButton(
+                                            onClick = onDismiss,
+                                            variant = ZincButtonVariant.Outline,
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text(dismissText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                    if (confirmText != null) {
+                                        ZincButton(
+                                            onClick = onConfirm,
+                                            enabled = confirmEnabled,
+                                            shape = RoundedCornerShape(8.dp),
+                                            variant = if (danger) ZincButtonVariant.Danger else ZincButtonVariant.Primary,
+                                        ) {
+                                            Text(confirmText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

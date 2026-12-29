@@ -100,10 +100,10 @@ type RelayServer struct {
 }
 
 // Start launches a lightweight embedded STUN + TURN server on UDP addr (e.g. ":3478").
-// Credentials and login sessions are checked for each authenticated TURN request.
+// Credentials and login sessions or host grants are checked for each authenticated TURN request.
 func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func() (username, password string), sessionValid func(string) bool, listeners ...net.Listener) (*RelayServer, error) {
 	if credsFn == nil || sessionValid == nil {
-		return nil, fmt.Errorf("embedded TURN requires a login session validator")
+		return nil, fmt.Errorf("embedded TURN requires a session validator")
 	}
 	if addr == "" {
 		addr = ":3478"

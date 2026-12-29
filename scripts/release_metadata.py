@@ -84,6 +84,11 @@ def check_release(release, tag, draft):
         "SHA256SUMS-windows.txt", "SHA256SUMS-macos.txt", "SHA256SUMS-linux.txt",
         f"XDesk-android-{tag}.apk",
     }
+    # Historical releases may predate signing. Every new draft must include
+    # a nonempty detached signature for each self-update package.
+    if draft:
+        suffixes = ("-setup.exe", ".msi", ".dmg", ".deb", ".appimage", ".rpm", ".apk")
+        required.update(f"{name}.ed25519" for name in names if name.lower().endswith(suffixes))
     missing = sorted(required - names)
     missing.extend(f"*{suffix}" for suffix in ("-setup.exe", ".msi", ".dmg", ".deb", ".AppImage")
                    if not any(name.endswith(suffix) for name in names))

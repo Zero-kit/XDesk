@@ -1,5 +1,5 @@
-import { MIC_CAPTURE_CODE } from "../lib/micCapture";
 import { tr } from "../i18n/index.ts";
+import { canCaptureMicrophone } from "../lib/remoteTools";
 import { useEffect, useRef, useState } from "react";
 
 interface UseMicPassthroughOptions {
@@ -100,7 +100,7 @@ export function useMicPassthrough({ connState, sendCtrl, buffered, showToast, en
       return;
     }
     if (!allowed.current) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") {
+    if (!canCaptureMicrophone()) {
       showToast(tr("microphoneUnavailable"), 3500);
       return;
     }
@@ -121,12 +121,7 @@ export function useMicPassthrough({ connState, sendCtrl, buffered, showToast, en
       req.timer = window.setTimeout(() => fail(req, tr("micRemoteTimeout")), 6000);
       const ctx = new AudioContext({ sampleRate: 16000 });
       req.ctx = ctx;
-      const url = URL.createObjectURL(new Blob([MIC_CAPTURE_CODE], { type: "application/javascript" }));
-      try {
-        await Promise.all([ctx.resume(), ctx.audioWorklet.addModule(url)]);
-      } finally {
-        URL.revokeObjectURL(url);
-      }
+      await Promise.all([ctx.resume(), ctx.audioWorklet.addModule("/mic-capture.js")]);
       if (!allowed.current || current.current !== req) return;
       req.source = ctx.createMediaStreamSource(stream);
       const processor = new AudioWorkletNode(ctx, "xdesk-mic-capture", {

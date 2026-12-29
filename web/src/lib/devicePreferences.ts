@@ -6,11 +6,11 @@ export const devicePreferencesEvent = "xdesk:device-preferences";
 type DevicePreference = { favorite?: boolean; connectedAt?: number; stream?: Partial<DeviceStreamPreferences> };
 type Preferences = Record<string, DevicePreference>;
 
-export const deviceStreamFields = {
+const deviceStreamFields = {
   quality: "stream_quality", fpsCap: "stream_fps_cap", chroma: "stream_chroma", smartMouseMode: "stream_smart_mouse",
 } as const;
 
-export function devicePatch(update: DevicePreference): PreferenceFields {
+function devicePatch(update: DevicePreference): PreferenceFields {
   const patch: PreferenceFields = {};
   if (update.favorite !== undefined) patch.favorite = update.favorite;
   if (update.connectedAt !== undefined) patch.last_connected_at = update.connectedAt;

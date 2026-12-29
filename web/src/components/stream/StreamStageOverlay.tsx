@@ -12,6 +12,8 @@ interface StreamStageOverlayProps {
   deviceName: string;
   connState: ConnState;
   connStage: string;
+  waitingForInput: boolean;
+  viewOnly: boolean;
   connError: string;
   recoveryHint?: string;
   dragOverFile: boolean;
@@ -23,8 +25,8 @@ interface StreamStageOverlayProps {
   videoRef: RefObject<HTMLVideoElement>;
   canvasRef: RefObject<HTMLCanvasElement>;
   canvasKey?: number;
-  onVideoLoadedData: () => void;
-  onRetry: () => void;
+  recovering: boolean;
+  onRetry?: () => void;
   onDisconnect: () => void;
 }
 
@@ -32,6 +34,8 @@ export function StreamStageOverlay({
   deviceName,
   connState,
   connStage,
+  waitingForInput,
+  viewOnly,
   connError,
   recoveryHint,
   dragOverFile,
@@ -43,7 +47,7 @@ export function StreamStageOverlay({
   videoRef,
   canvasRef,
   canvasKey,
-  onVideoLoadedData,
+  recovering,
   onRetry,
   onDisconnect,
 }: StreamStageOverlayProps) {
@@ -112,7 +116,6 @@ export function StreamStageOverlay({
           className={`${mediaClassName} ${transportMode === "ws-relay" ? "" : "opacity-0"}`} />
         <video
           ref={videoRef}
-          onLoadedData={transportMode === "p2p" ? onVideoLoadedData : undefined}
           autoPlay
           playsInline
           muted={transportMode === "ws-relay" || !audioOn}
@@ -154,7 +157,15 @@ export function StreamStageOverlay({
         )}
       </div>
 
-      {connState !== "connected" && (
+      {((recovering && connState === "connected") || (waitingForInput && connState === "connecting")) && (
+        <span role="status" className="pointer-events-none absolute left-1/2 top-12 w-max max-w-[90vw] -translate-x-1/2 rounded-md border border-hud-border bg-hud-surface px-3 py-1.5 text-xs text-hud-text">
+          {tr(connState === "connecting" ? "streamInputPending" : "recoveringVideo")}
+        </span>
+      )}
+      {connState === "connected" && !recovering && (
+        <span role="status" className="sr-only">{tr(viewOnly ? "streamViewReady" : "streamInputReady")}</span>
+      )}
+      {(connState === "error" || (connState === "connecting" && !waitingForInput)) && (
         <div
           className="dark absolute inset-0 z-10 flex items-center justify-center bg-stream-background p-6 cursor-default"
           onClick={(e) => e.stopPropagation()}
@@ -175,7 +186,7 @@ export function StreamStageOverlay({
               )}
             </div>
             <div className="flex flex-wrap justify-center items-center gap-2">
-              {connState === "error" && (
+              {connState === "error" && onRetry && (
                 <Button variant="primary" size="md" onClick={onRetry}>
                   <RefreshCw className="w-3.5 h-3.5" />
                   {tr("retryConnection")}

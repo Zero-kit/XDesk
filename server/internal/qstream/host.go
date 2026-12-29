@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+
+	"xdesk/server/internal/stream"
 )
 
 type HostConn struct {
@@ -28,6 +30,7 @@ type HostConn struct {
 	fecPrevData      []byte
 	streamMu         sync.Mutex
 	curStream        quic.SendStream
+	perFrameStream   atomic.Bool
 	awaitingIDR      bool
 	recovery         idrRecovery
 	videoSent        atomic.Uint64
@@ -36,6 +39,13 @@ type HostConn struct {
 	lastSlowWrite    time.Time
 	lastEarlyCongest time.Time
 	lastHealthyTick  time.Time
+	writeLatency     stream.LatencyWindow
+	ewmaWriteNs      int64
+	minWriteNs       int64
+	gradWindowStart  time.Time
+	gradSamples      int
+	gradOverruns     int
+	lastGradSample   time.Time
 
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -175,9 +185,16 @@ func (hc *HostConn) SetOnHealthy(fn func()) {
 	hc.streamMu.Unlock()
 }
 
+func (hc *HostConn) SetPerFrameStream(enabled bool) {
+	hc.perFrameStream.Store(enabled)
+}
+
 // VideoBytesSent counts encoded video payload after successful frame writes.
 // Dropped deltas, cancelled streams and QUIC framing do not contribute.
 func (hc *HostConn) VideoBytesSent() uint64 { return hc.videoBytesSent.Load() }
+
+// WriteLatency returns a rolling summary of successful QUIC video frame write durations.
+func (hc *HostConn) WriteLatency() stream.LatencySummary { return hc.writeLatency.Snapshot() }
 
 func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 	codec := byte(CodecH264)
@@ -214,7 +231,8 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fra
 	if isIDR {
 		hc.recovery.stats.Generated++
 	}
-	if hc.curStream == nil || isIDR {
+	perFrame := hc.perFrameStream.Load()
+	if hc.curStream == nil || isIDR || perFrame {
 		if hc.curStream != nil {
 			_ = hc.curStream.Close()
 			hc.curStream = nil
@@ -253,6 +271,12 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fra
 		}
 		return err
 	}
+	if perFrame {
+		_ = hc.curStream.Close()
+		hc.curStream = nil
+	}
+	writeEnd := time.Now()
+	hc.writeLatency.Record(writeEnd.Sub(writeStart))
 	hc.videoBytesSent.Add(uint64(len(annexB)))
 	hc.videoSent.Add(1)
 	if isIDR {
@@ -260,9 +284,9 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fra
 		if first != nil {
 			first.Store(true)
 		}
-		hc.endWaitLocked(time.Now(), true)
+		hc.endWaitLocked(writeEnd, true)
 	}
-	earlyCB, healthyCB := hc.videoFeedbackLocked(isIDR, framePeriod, writeStart, time.Now())
+	earlyCB, healthyCB := hc.videoFeedbackLocked(isIDR, framePeriod, writeStart, writeEnd)
 	hc.streamMu.Unlock()
 	if earlyCB != nil {
 		go earlyCB(false)
@@ -281,6 +305,35 @@ func (hc *HostConn) videoFeedbackLocked(isIDR bool, framePeriod time.Duration, s
 		budget = framePeriod
 	}
 	elapsed := now.Sub(start)
+	if !isIDR {
+		if !hc.lastGradSample.IsZero() && start.Sub(hc.lastGradSample) > 250*time.Millisecond {
+			hc.gradSamples = 0
+			hc.gradOverruns = 0
+			hc.gradWindowStart = time.Time{}
+			hc.ewmaWriteNs = 0
+			hc.minWriteNs = 0
+		}
+		hc.lastGradSample = now
+		if hc.gradWindowStart.IsZero() {
+			hc.gradWindowStart = start
+		}
+		elNs := elapsed.Nanoseconds()
+		if hc.ewmaWriteNs == 0 {
+			hc.ewmaWriteNs = elNs
+			hc.minWriteNs = elNs
+		} else {
+			hc.ewmaWriteNs = (hc.ewmaWriteNs*7 + elNs) / 8
+			if elNs < hc.minWriteNs {
+				hc.minWriteNs = elNs
+			} else {
+				hc.minWriteNs += max(int64(1), (elNs-hc.minWriteNs)/64)
+			}
+		}
+		hc.gradSamples++
+		if elapsed > budget {
+			hc.gradOverruns++
+		}
+	}
 	if !isIDR && elapsed > budget {
 		if hc.slowWriteStreak > 0 && start.Sub(hc.lastSlowWrite) >= budget/2 {
 			hc.slowWriteStreak = 0
@@ -289,12 +342,33 @@ func (hc *HostConn) videoFeedbackLocked(isIDR bool, framePeriod time.Duration, s
 		hc.slowWriteStreak++
 		if hc.slowWriteStreak >= 3 && now.Sub(hc.lastEarlyCongest) >= 1500*time.Millisecond {
 			hc.slowWriteStreak = 0
+			hc.gradSamples = 0
+			hc.gradOverruns = 0
+			hc.gradWindowStart = now
 			hc.lastEarlyCongest = now
 			return hc.onCongestion, nil
 		}
 		return nil, nil
 	}
 	hc.slowWriteStreak = 0
+	if !isIDR && hc.gradSamples >= 8 && now.Sub(hc.gradWindowStart) >= 250*time.Millisecond {
+		minRise := max(int64(6*time.Millisecond), int64(budget/2))
+		rising := hc.ewmaWriteNs > int64(budget)*3/4 && hc.ewmaWriteNs-hc.minWriteNs > minRise
+		oscillating := hc.gradOverruns*2 >= hc.gradSamples
+		if (oscillating || rising) && now.Sub(hc.lastEarlyCongest) >= 1500*time.Millisecond {
+			hc.slowWriteStreak = 0
+			hc.gradSamples = 0
+			hc.gradOverruns = 0
+			hc.gradWindowStart = now
+			hc.lastEarlyCongest = now
+			return hc.onCongestion, nil
+		}
+	}
+	if !isIDR && hc.gradSamples >= 16 {
+		hc.gradSamples = 8
+		hc.gradOverruns /= 2
+		hc.gradWindowStart = start
+	}
 	if elapsed < min(10*time.Millisecond, budget/2) &&
 		now.Sub(hc.lastEarlyCongest) >= 3*time.Second && now.Sub(hc.lastHealthyTick) >= 3*time.Second {
 		hc.lastHealthyTick = now

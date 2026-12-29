@@ -24,6 +24,9 @@ func (a *Agent) toolDenied(mode string) string {
 }
 
 func (a *Agent) permits(ps *peerSession, kind string) bool {
+	if ps.assistance() {
+		return !ps.headless && assistanceControl(kind)
+	}
 	switch kind {
 	case "pty.open", "pty.input", "pty.resize", "pty.close":
 		return ps.headless && ps.toolMode == "terminal" && a.toolDenied("terminal") == ""

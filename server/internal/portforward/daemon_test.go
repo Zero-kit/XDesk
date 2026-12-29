@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -115,6 +117,31 @@ func TestControllerPipeRemainsResponsiveDuringEnable(t *testing.T) {
 	for _, status := range controller.Status() {
 		if status.Listening || status.Enabling {
 			t.Fatalf("cancelled rule still active: %+v", status)
+		}
+	}
+}
+
+func TestForwardCannotConnectWithoutCurrentAccountApproval(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{
+		{http.StatusUnauthorized, ErrSessionExpired},
+		{http.StatusForbidden, ErrDisabled},
+		{http.StatusServiceUnavailable, ErrOffline},
+		{http.StatusUpgradeRequired, ErrProtocol},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/devices/pc/account-pairing" ||
+				r.Header.Get("Authorization") != "Bearer fixture" {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			w.WriteHeader(tc.status)
+		}))
+		_, err := NewDialer(srv.URL, "fixture")(context.Background(), Rule{Device: "pc"})
+		srv.Close()
+		if err != tc.want {
+			t.Fatalf("HTTP %d: got %v, want %v", tc.status, err, tc.want)
 		}
 	}
 }

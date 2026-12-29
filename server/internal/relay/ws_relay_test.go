@@ -7,11 +7,14 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
+
 	"xdesk/server/internal/auth"
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/store"
+	"xdesk/server/internal/stream"
 )
 
 func TestWSRelayPairingAndIsolation(t *testing.T) {
@@ -37,13 +40,24 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	_ = st.CreateSession(store.Session{ID: "ses_a", UserID: "usr_a", TokenHash: auth.HashToken(tokA), CreatedAt: now, LastSeenAt: now})
 	_ = st.CreateSession(store.Session{ID: "ses_b", UserID: "usr_b", TokenHash: auth.HashToken(tokB), CreatedAt: now, LastSeenAt: now})
 
+	if _, err := st.UpsertDevice(store.Device{ID: "dev_a", UserID: "usr_a", Name: "Host", AllowRemoteControl: true}); err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := mgr.HostCredential("usr_a", "dev_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := mgr.VerifyHostCredential(hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wsRelay := NewWSRelay(mgr)
 	roomA, roomB := make(chan struct{}), make(chan struct{})
 	wsRelay.AuthorizeDesktop = func(user, authSession, relaySession, role string) <-chan struct{} {
 		if relaySession != "rel_1" {
 			return nil
 		}
-		if user == "usr_a" && authSession == "ses_a" {
+		if user == "usr_a" && ((role == "controller" && authSession == "ses_a") || (role == "host" && authSession == grant.SessionID)) {
 			return roomA
 		}
 		if user == "usr_b" && authSession == "ses_b" && role == "controller" {
@@ -60,7 +74,7 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	hdrA := http.Header{"Authorization": {"Bearer " + tokA}}
 	hdrB := http.Header{"Authorization": {"Bearer " + tokB}}
 
-	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=host", hdrA)
+	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=host", http.Header{"Authorization": {"Bearer " + hostKey}})
 	if err != nil {
 		t.Fatalf("host dial: %v", err)
 	}
@@ -79,7 +93,25 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	}
 	defer otherConn.Close()
 
-	payload := []byte{0x01, 0x01, 0x00, 0x00, 0x00, 0x10, 0xDE, 0xAD, 0xBE, 0xEF}
+	a, _ := relaywire.New(true)
+	b, _ := relaywire.New(false)
+	ah, bh := a.Hello(), b.Hello()
+	key := endpointkey.Generate()
+	if a.Accept(bh, "desktop/rel_1", key) != nil || b.Accept(ah, "desktop/rel_1", key) != nil {
+		t.Fatal("key agreement")
+	}
+	hostProof, err := a.Proof()
+	if err != nil || b.Verify(hostProof) != nil {
+		t.Fatal("host proof")
+	}
+	controllerProof, err := b.Proof()
+	if err != nil || a.Verify(controllerProof) != nil {
+		t.Fatal("controller proof")
+	}
+	payload, err := a.Seal([]byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := hostConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
 		t.Fatalf("host write binary: %v", err)
 	}
@@ -93,7 +125,10 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected relayed payload: mt=%d got=%v", mt, got)
 	}
 
-	inputPkt := []byte{0x04, '{', '"', 't', '"', ':', '"', 'm', 'b', '"', '}'}
+	inputPkt, err := b.Seal([]byte{4, 1, 2, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := ctrlConn.WriteMessage(websocket.BinaryMessage, inputPkt); err != nil {
 		t.Fatalf("controller write input: %v", err)
 	}
@@ -111,10 +146,10 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer replacement.Close()
-	if err := replacement.WriteMessage(websocket.TextMessage, []byte("new")); err != nil {
+	if err := replacement.WriteMessage(websocket.BinaryMessage, bh); err != nil {
 		t.Fatal(err)
 	}
-	if _, got, err := hostConn.ReadMessage(); err != nil || string(got) != "new" {
+	if _, got, err := hostConn.ReadMessage(); err != nil || !bytes.Equal(got, bh) {
 		t.Fatalf("replacement input %q %v", got, err)
 	}
 	if err := hostConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {

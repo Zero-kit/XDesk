@@ -1,4 +1,4 @@
-# XDesk P2P 与传输层演进设计文档
+# XDesk P2P 与传输层架构设计
 
 > 状态：已实现 WS 优先与后台直连升级、链路回退和会话授权。物理网络、硬件编码与各平台表现以真机回归为准。
 > 更新日期：2026-12-27
@@ -33,13 +33,32 @@ Windows 日志目录为 `%USERPROFILE%\.xdesk`，macOS 为 `~/.xdesk`。对照�
 
 各端只使用一种消息格式。服务端、桌面组件、Web 和 Android 须配套升级或回滚。Web 信令从 `POST /api/auth/ws-ticket` 取票至收到 `ws.ready` 合计限时 10 秒。连接 `/ws` 时指定 `role=controller` 或 `role=host`。首条消息须为文本，类型为 `ws.ready`，并包含非空字符串 `to`。客户端完成校验后才发送心跳、发起会话或处理设备指令。端口转发结果成功时 `ok` 为真且无错误信息，失败时须提供错误信息。QUIC 通过 ALPN `xdesk-quic` 标识应用。
 
+### 端点身份认证
+
+服务器认证账号、设备凭据和权限。控制端通过[同账号连接](user-guide.md#同账号连接)自动取得目标 Host 的端点密钥。该密钥由本地随机生成的 32 字节组成，使用 `xdp1_` 前缀和无填充的 Base64URL 编码。使用 HKDF-SHA-256 和 `XDesk endpoint v1/` 下的 `signal`、`relay`、`assist` 三个标签分别派生信令、中继和协助密钥。登录凭据、设备令牌、TLS 证书指纹不能替代端点密钥。
+
+- 同账号连接须先在被控端授权。桌面端按服务器、账号和设备保存端点密钥。独立命令行 Host 每次启动重新生成密钥。Android 在每次获准共享屏幕时生成新密钥，只允许观看。Host 在认证的信令连接上声明 `account_access=1`，缺少此声明的旧 Host 会收到 HTTP 426。
+- 控制端每次从设备列表连接时生成临时 RSA-2048 密钥对，通过 `POST /api/devices/{id}/account-pairing` 提交 SPKI 公钥。服务端核对账号归属、在线 Host 的有效凭据和被控开关，通过 `account.pair.request` 向该连接转交公钥。Host 使用 RSA-OAEP 封装设备密钥，摘要与 MGF1 均使用 SHA-256，标签为 `XDesk account pairing v1/` 加设备 ID。服务端只接受原连接对本次随机请求 ID 的 `account.pair.response`，复核授权后返回密文并记录 `device.account_pair`。服务端禁止缓存或记录密钥和密文。接口不兼容、超时、拒绝和解密失败均会中止连接，控制端不会回退到旧配对记录。
+- 同账号连接依赖服务端正确验证账号并原样转交接收方的公钥。服务端失陷或账号被接管时，攻击者可能以同账号身份连接。浏览器还需信任提供页面和脚本的服务端。请仅使用可信的服务器和客户端，建议开启双因素认证。
+- WebRTC 的 SDP（含 DTLS 指纹）和 QUIC 的连接描述（含证书与令牌）在端点使用 AES-256-GCM 封装。线上的 `sealed` 字段承载随机 nonce 和密文，附加认证数据绑定消息种类及会话 ID。收到 offer 或 answer 后先验证再使用。端口转发使用独立消息种类，核对内外层规则。ICE 候选仍可见。
+- 多个获准的控制端持有同一台 Host 的密钥。认证能证明对方持有密钥，不能区分这些控制端或证明某个自然人的身份。浏览器将不可导出的 WebCrypto 密钥保存在 IndexedDB。桌面端将密钥保存在本地，须限制配置目录及备份的访问权限。Windows 系统服务使用 DPAPI，Android 使用系统密钥库保护本地数据。注销会话可以阻止后续授权，无法收回已交付的密钥副本。
+- 设备预览、唤醒和独立电源请求继续使用各自的服务端授权路径，不在下述会话加密范围内。
+
+### WS 中转的加密范围
+
+`/ws/relay` 两端通过临时 P-256 ECDH 协商密钥，在 `XDesk relay v2` 中用 HKDF-SHA-256 将 ECDH 共享值与端点密钥派生材料结合，绑定两端握手公钥、会话用途和 ID，分别生成两个方向的 AES-256-GCM 密钥。双方先验证密钥确认消息，再传输应用数据。每次重连重新协商，拒绝旧版明文帧。
+
+- 视频、音频、输入、控制、剪贴板、文件、终端和端口转发的应用载荷在端点加解密。服务器依据外层类型和丢帧提示调度。10 字节外层头包括类型、标志位和 64 位大端序号，作为附加认证数据。各队列独立计数，视频允许跳号，其他队列检查连续性。服务端可发送拥塞反馈。
+- 服务器仍负责账户鉴权、信令、路由、审计和邀请码兑换，能看到会话标识、长度、流量时间、调度信息和握手公钥。这些信息不在中转载荷加密范围内。
+- 跨账号协助只开放单次授权的 WS 桌面路由。服务端兑换路由码，端点使用含到期时间和随机数的邀请标识。Host 以独立协助密钥对该标识计算 HMAC-SHA-256，校验时限并要求本机确认。协助方仅获得该次邀请的临时密钥。邀请绑定当前在线的桌面连接，换机或重连失效。两侧各自校验登录会话或设备凭据，共用一个独立授权对象，不合并账号房间。请参阅[操作说明](user-guide.md#临时远程协助)。
+
 ### 视频协商
 
 - H.264、H.265 和 AV1 是视频编码。WebRTC 以 SDP 协商 RTP 载荷，换编码时重新协商。AV1 通过 RTP 分片传送，接收方按帧恢复带大小字段的 OBU。接入 AV1 时需要可用的序列头和关键帧。手机共享的一路编码由多个观看者共用，单个观看者无法切换它。
-- WS 中转视频标志字节中 `0x01` 表示关键帧，`0x02` 表示 HEVC，`0x04` 表示 AV1，`0x08` 表示 HDR10。QUIC 在编码字节中使用 `0x80` 标识 HDR10。只允许 HEVC 携带 HDR10，切回 SDR 时清除标记。现有字段即可承载这些标记，每帧长度不变。
+- WS 中转视频解密后的内层标志字节中 `0x01` 表示关键帧，`0x02` 表示 HEVC，`0x04` 表示 AV1，`0x08` 表示 HDR10。QUIC 在编码字节中使用 `0x80` 标识 HDR10。只允许 HEVC 携带 HDR10，切回 SDR 时清除标记。现有字段即可承载这些标记，每帧长度不变。
 - 实验性 HDR10 默认关闭。支持 HDR 显示和硬解的 Windows、macOS 或 Android 原生端可经 QUIC 或 WS 请求 `hdr10`，编码选自动或 H.265、色度为 4:2:0，并使用本地光标。Windows 主机从已开启 HDR 的屏幕采集浮点 scRGB，经 GPU 转换为 P010，输出 HEVC Main10。发送前验证首帧的有限范围、PQ 和 BT.2020 信令。WebRTC、仅观看和内嵌光标走 SDR。
 - Windows 控制端使用 Media Foundation 将 HEVC Main10 硬解为 D3D11 P010 纹理，检查查看器所在屏幕已开启 HDR 且每通道至少 10 位，通过支持 PQ 和 BT.2020 的 10 位交换链呈现。若硬解或显示失败，或窗口移至 SDR 屏幕，控制端重新请求 SDR，优先保留 H.265。同一查看器的后续切线与自动重连沿用该结果。关闭窗口并重新连接会重新检测。
-- Web 的 4:4:4 文字模式在初始 `rtc.offer.payload` 中请求 `codec=h264`、`chroma_444=true`。后续通过 `stream.prefs` 请求切换，需要改变 RTP 编码时重新协商。桌面主机在 `stream.state` 同时返回请求值 `requested_chroma_444` 和按码流确认的实际值 `chroma_444`。Web 忽略旧请求、空采集管线和错误状态，连接后最多等待 12 秒。
+- Web 的 4:4:4 文字模式在初始 `rtc.offer` 的加密描述内请求 `codec=h264`、`chroma_444=true`。后续通过 `stream.prefs` 请求切换，需要改变 RTP 编码时重新协商。桌面主机在 `stream.state` 同时返回请求值 `requested_chroma_444` 和按码流确认的实际值 `chroma_444`。Web 忽略旧请求、空采集管线和错误状态，连接后最多等待 12 秒。
 - 若主机实际输出 4:2:0，Web 取消 4:4:4 高亮并提示降级。WS 的 High 4:4:4 解码先尝试硬件，再尝试默认解码器。两者失败时请求 4:2:0。WebRTC 没有对应错误回调，收到视频数据但请求关键帧后仍未出图时，Web 在原本重启采集的恢复阶段尝试 4:2:0。没有收到数据的网络中断沿用原恢复流程。
 
 ### 控制消息
@@ -74,20 +93,20 @@ Windows 日志目录为 `%USERPROFILE%\.xdesk`，macOS 为 `~/.xdesk`。对照�
 
 ## 1. 背景与现状分析
 
-XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。下文记录设计背景和后续优化计划。
+XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。后续双轨传输与弱网恢复规划见[串流性能优化计划](stream-optimization-plan.md)。
 
 ### 1.1 已有可复用基础
 
 | 能力 | 源码位置 | 当前实现与复用价值 |
 | --- | --- | --- |
-| ICE 配置缓存 | `server/internal/hostagent/ice_cache.go` | 被控端每 5 分钟后台刷新，合法空列表也可缓存。缓存满 10 分钟或内置 TURN 凭据提前过期会触发刷新。刷新失败时过滤失效的 TURN 条目，保留 STUN。QUIC 应答无需等待刷新 |
+| ICE 配置缓存 | `server/internal/hostagent/hostnet/ice_cache.go` | 被控端每 5 分钟后台刷新，合法空列表也可缓存。缓存满 10 分钟或内置 TURN 凭据提前过期会触发刷新。刷新失败时过滤失效的 TURN 条目，保留 STUN。QUIC 应答无需等待刷新 |
 | QUIC 双栈候选与过滤 | `server/internal/qstream/qstream.go` | 保留私网 IPv4、IPv6 ULA 和全局 IPv6，发现地址和拨号时均过滤 `198.18.0.0/15` |
-| 关键帧完整性校验 | `server/internal/hostagent/native_gpu.go` | `decoderReady()` 已检查 H.264（SPS/PPS/IDR）与 H.265（VPS/SPS/PPS/IRAP），可提取至公共媒体包 |
+| 关键帧完整性校验 | `server/internal/stream/decoder_access.go` | `DecoderAccessUnitReady()` 统一检查 H.264（SPS/PPS/IDR）与 H.265（VPS/SPS/PPS/IRAP） |
 | 渲染确认与断流恢复 | `server/internal/viewer/video_watch.go` | 已有 `VideoPresented()` 渲染确认与关键帧/采集重启恢复机制 |
 | WS 退避探测 | `server/internal/viewer/native_handover.go` | `probeNativeDirect()` 在保留中转的同时建立候选连接，失败后从 8 秒开始指数退避，最长 128 秒 |
-| 硬件编码共享池 | `server/internal/hostagent/capture_pool.go` | 已有 `gpuPool` / `gpuGroup` / `gpuSubscriber` 跨会话共享输出基础 |
+| 硬件编码共享池 | `server/internal/hostagent/capture/capture_pool.go` | 已有 `capture.Pool` / `gpuGroup` / `gpuSubscriber` 跨会话共享输出基础 |
 | WS 心跳保活 | `server/internal/relay/ws_relay.go` | 已有心跳机制，可直接支撑空连接热备 |
-| TURN 临时凭证 | `server/internal/relay/turn.go` | 内置凭证绑定登录会话，有效期取 12 小时和登录凭据剩余寿命中的较短值。会话吊销后，已签发凭证的分配和续期请求会被拒绝 |
+| TURN 临时凭证 | `server/internal/relay/turn.go` | 内置凭证分别绑定控制端的登录会话或被控端的设备授权，有效期最长 12 小时。登录会话过期或设备授权撤销后，已签发凭证的分配和续期请求会被拒绝 |
 | 桌面 WS Relay 授权 | `server/internal/signaling/desktop_relay.go`、`server/internal/relay/ws_relay.go` | 会话归属和路由在同一临界区登记。关闭被控权限、替换被控端信令连接或结束会话时关闭对应中继 |
 
 ### 1.2 当前探测边界
@@ -149,7 +168,7 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。下文�
                              (Active / Probing / Standby)
 ```
 
-- **与现有 `gpuPool` 的边界**：`capture_pool.go` 中的 `gpuPool` 继续负责**跨会话**的硬件编码共享；同一 `DesktopSession` 内部的多通道升级直接复用当前会话的单一编码输出，避免因 `gpuProfile` 包含 `kbps` 字段而为中转/直连分别拉起两组编码器。
+- **与现有 `capture.Pool` 的边界**：`capture_pool.go` 中的 `capture.Pool` 继续负责**跨会话**的硬件编码共享；同一 `DesktopSession` 内部的多通道升级直接复用当前会话的单一编码输出，避免因 `gpuProfile` 包含 `kbps` 字段而为中转/直连分别拉起两组编码器。
 - **切换期间参数约束**：
 
 | 参数 | 通道切换期间策略 |
@@ -211,21 +230,16 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。下文�
 
 ---
 
-## 4. 分阶段实施路线
+## 4. 后续演进方向
 
-| 阶段 | 核心工作内容 | 主要涉及文件 | 预估工作量 | 风险 |
-| --- | --- | --- | ---: | --- |
-| **P0** | 首帧分阶段埋点（`T0` 点击 → `T1` 信令 → `T2` ICE → `T3` QUIC Answer → `T4` 通道就绪 → `T5` 首关键帧 → `T6` 首帧渲染 → `T7` 后台升级）、直连率与中转流量基线 | `viewer/session_*.go`、`hostagent/agent_transport.go`、`web/src/hooks/useStreamConnection.ts` | 0.5~1 天 | 低 |
-| **P1** | ICE 异步长缓存（内置 1~2h，外部凭证遵循实际有效期）+ 控制端预缓存；`qstream.go` STUN 改为并发探测 + 统一总预算（250~300ms）；Pion 增加 `198.18.0.0/15` Fake IP 过滤；显式配置 `max-bundle` 与 `RTCPMuxPolicy: require` | `hostagent/ice_cache.go`、`qstream/qstream.go`、`hostagent/agent_transport.go`、`viewer/session_webrtc.go`、`useStreamConnection.ts` | 1~2 天 | 低 |
-| **P2a** | 拆分 `DesktopSession` 与 `TransportManager`；解除 `reservePeer()` 单槽位覆盖，实现候选通道独立生命周期；统一会话内 Codec 与单份编码输出复用（避开 `gpuProfile` 按 `kbps` 重复建组） | `hostagent/peer.go`、`hostagent/agent_transport.go`、`hostagent/capture_pool.go`、`viewer/session_transport.go` | 3~5 天 | 高 |
-| **P2b** | 动态 WS 拉起策略（设备+网络环境记忆 + 首帧最终超时）；提取 `decoderReady()` 至公共包实现原生端 IDR 原子切源 + `generation` + `VideoPresented()` 确认；WS 空连接热备（5~8s 观察期）与劣质自动回退 | `viewer/session_transport.go`、`viewer/session_abr.go`、`viewer/video_watch.go`、`hostagent/native_gpu.go` | 3~5 天 | 高 |
-| **P2c** | Web 端 `<canvas>` 与 `<video>` 双渲染表面叠加无感升级、DataChannel 输入无缝切换与 WS 延迟释放 | `web/src/hooks/useStreamConnection.ts` | 2~3 天 | 中 |
-| **P3a** | 升级 `quic-go` 版本，完成 QUIC 建连、弱网恢复与跨平台兼容性回归 | `server/go.mod`、`server/internal/qstream/*` | 1~2 天 | 中 |
-| **P3b** | 基于 `ReadNonQUICPacket` / `WriteTo` 实现 UDP 同端口复用、双栈候选交换、RTT 同步标准双端连通性检查（重点打通家宽 IPv6 与 IPv4 Cone NAT）与网络切换恢复 | `server/internal/qstream/*`、`hostagent/agent_transport.go`、`viewer/session_transport.go` | 4~7 天 | 中高 |
-| **P3c** | 基于 P0 实测数据评估额外 NAT 兼容能力（线性端口预测独立实验开关、用户显式可选 UPnP/NAT-PMP/PCP + CGNAT 校验） | `server/internal/qstream/*`、客户端设置项 | 按需 | 低 |
-| **P4** | 内置 TURN 补齐 IPv6 双栈、`TCP/3478` 与 `TLS/443`（入口 SNI/ALPN 分流，家宽自建支持自定义高位端口与精简端口段）；按需补充 Pion ICE-TCP | `server/internal/relay/turn.go`、服务端入口路由 | 按需 | 中 |
+已落地的底座能力（ICE 异步缓存、并发 STUN 探测、Fake-IP 过滤、WS 退避探测、`capture.Pool` 与授权隔离）见第 1 节。以下事项属于后续演进，详细里程碑与传输双轨决策见[串流性能优化计划](stream-optimization-plan.md)：
 
-> 注：以上为研发工时粗估，跨平台（macOS/Windows/Web）与真实复杂网络（家宽/CGNAT/5G/企业网）回归测试需额外排期。
+| 阶段 | 核心工作内容 | 主要涉及位置 | 风险 |
+| --- | --- | --- | --- |
+| **P3a** | 升级 `quic-go` 版本，完成 QUIC 建连、弱网恢复与跨平台兼容性回归 | `server/go.mod`、`server/internal/qstream/*` | 中 |
+| **P3b** | 基于 `ReadNonQUICPacket` / `WriteTo` 实现 UDP 同端口复用、双栈候选交换、RTT 同步标准双端连通性检查（重点打通家宽 IPv6 与 IPv4 Cone NAT）与网络切换恢复 | `server/internal/qstream/*`、`hostagent/agent_transport.go`、`viewer/session_transport.go` | 中高 |
+| **P3c** | 基于实测基线数据评估额外 NAT 兼容能力（线性端口预测独立实验开关、用户显式可选 UPnP/NAT-PMP/PCP + CGNAT 校验） | `server/internal/qstream/*`、客户端设置项 | 低 |
+| **P4** | 内置 TURN 补齐 IPv6 双栈、`TCP/3478` 与 `TLS/443`（入口 SNI/ALPN 分流，家宽自建支持自定义高位端口与精简端口段）；按需补充 Pion ICE-TCP | `server/internal/relay/turn.go`、服务端入口路由 | 中 |
 
 ---
 

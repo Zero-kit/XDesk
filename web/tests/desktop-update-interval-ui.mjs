@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const fixture = await buildFixture(`
     import { createRoot } from "react-dom/client";
     import { AppShell } from "./src/components/AppShell";
     import { LoginPage } from "./src/pages/LoginPage";
@@ -50,18 +45,22 @@ const fixture = await build({
       linuxLogin ? (
         <LoginPage mode="desktop" theme="system" checkingHealth={false}
           health={{ initialized: true, registration_open: true, version: "1.0.0" }} />
-      ) : <AppShell mode="desktop" activeTab="devices" theme="system" devices={[]} />
+      ) : <AppShell mode="desktop" activeTab="devices" theme="system" devices={[]}
+          health={{ version: "v1.2.3+" + "b".repeat(64), build_sha256: "a".repeat(64), rttMs: 24 }} />
     );
-  ` },
-});
+  `);
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ userAgent: "Windows NT 10.0" });
   await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
   await page.clock.install({ time: new Date("2026-12-24T00:00:00Z") });
   await page.goto("http://localhost/");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  const sidebar = page.locator("aside");
+  await sidebar.getByText("24 ms", { exact: true }).waitFor();
+  assert.doesNotMatch(await sidebar.evaluate(el => el.outerHTML), /aaaaaaaa|bbbbbbbb|sha-?256|vv1\.2\.3/i);
+  assert.equal(await sidebar.locator('[data-tip="Server online · v1.2.3 · 24 ms"]').count(), 2);
   const waitForChecks = count => page.waitForFunction(expected => window.releaseChecks === expected, count);
   await waitForChecks(1);
   await page.clock.fastForward(59 * 60 * 1000);

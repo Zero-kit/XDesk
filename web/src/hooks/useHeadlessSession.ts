@@ -1,3 +1,5 @@
+import { controllerKey } from "../lib/pairing";
+import { SecureRelay } from "../lib/secureRelay";
 import { RelaySender } from "../lib/wsRelaySender";
 import { useLocalizedText } from "../i18n/useLocalizedText";
 import { controlError, serverMessage, localizeControl, type ControlMessages } from "../i18n/errors.ts";
@@ -35,7 +37,7 @@ export function useHeadlessSession({
   onPacketRef.current = onControlPacket;
 
   const sockRef = useRef<SignalingSocket | null>(null);
-  const relayWsRef = useRef<WebSocket | null>(null);
+  const relayWsRef = useRef<SecureRelay | null>(null);
   const sessionIdRef = useRef("");
   const handshake = useRef<{ timer: ReturnType<typeof setTimeout>; controller: AbortController }>();
   const [sender] = useState(() => new RelaySender());
@@ -70,7 +72,12 @@ export function useHeadlessSession({
     setStatus("connecting");
     setError("");
 
-    const sid = `hl_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+    if (!globalThis.crypto?.subtle) {
+      setStatus("error");
+      setError(() => tr("pairRequired"));
+      return;
+    }
+    const sid = "hl_" + crypto.randomUUID();
     sessionIdRef.current = sid;
 
     const sock = new SignalingSocket("controller");
@@ -91,6 +98,14 @@ export function useHeadlessSession({
       if (startedRelay || sockRef.current !== sock) return;
       startedRelay = true;
       try {
+        const key = await controllerKey(deviceId).catch(() => null);
+        if (sockRef.current !== sock) return;
+        if (!key) {
+          setStatus("error");
+          setError(() => tr("pairRequired"));
+          cleanup();
+          return;
+        }
         const res = await fetchWSTicket(controller.signal);
         if (sockRef.current !== sock) return;
         if (!res.ticket) {
@@ -100,8 +115,7 @@ export function useHeadlessSession({
           return;
         }
         const url = `${getWsBaseUrl()}/ws/relay?session_id=${encodeURIComponent(sid)}&role=controller&ticket=${encodeURIComponent(res.ticket)}`;
-        const ws = new WebSocket(url);
-        ws.binaryType = "arraybuffer";
+        const ws = new SecureRelay(url, initialMode + "/" + sid, key);
         relayWsRef.current = ws;
 
         ws.onopen = () => {
@@ -155,10 +169,10 @@ export function useHeadlessSession({
           }
         };
 
-        ws.onerror = () => {
+        ws.onerror = (authentication) => {
           if (relayWsRef.current !== ws) return;
           setStatus("error");
-          setError(() => tr("relayConnectionFailed"));
+          setError(() => tr(authentication ? "pairMismatch" : "relayConnectionFailed"));
           cleanup();
         };
 

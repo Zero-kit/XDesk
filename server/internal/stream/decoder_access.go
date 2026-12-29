@@ -47,6 +47,46 @@ func AnnexBFrameKind(data []byte, hevc bool) (key, headersOnly bool) {
 	return
 }
 
+// AnnexBDroppableNonRef reports whether an Annex-B access unit contains at
+// least one coded slice, no keyframe/IDR or parameter sets, and only
+// non-reference coded slices that can be dropped without breaking the
+// decoder's reference chain.
+func AnnexBDroppableNonRef(data []byte, hevc bool) bool {
+	hasNonRefSlice := false
+	for nalu := range AnnexBNALUs(data) {
+		if hevc {
+			if len(nalu) < 2 || (nalu[0] == 0 && nalu[1] == 0) {
+				return false
+			}
+			t := (nalu[0] >> 1) & 0x3f
+			switch t {
+			case 0, 2, 4, 6, 8:
+				// TRAIL_N, TSA_N, STSA_N, RADL_N, RASL_N
+				hasNonRefSlice = true
+			case 32, 33, 34:
+				// VPS, SPS, PPS
+				return false
+			default:
+				if t <= 31 {
+					return false
+				}
+			}
+		} else {
+			t := nalu[0] & 0x1f
+			switch t {
+			case 1:
+				if (nalu[0]>>5)&0x03 != 0 {
+					return false
+				}
+				hasNonRefSlice = true
+			case 2, 3, 4, 5, 7, 8, 13, 15, 19, 20:
+				return false
+			}
+		}
+	}
+	return hasNonRefSlice
+}
+
 // Each sample contains one access unit. Stop at its first VCL NAL even for
 // deltas: scanning a whole picture for another start code is unnecessary.
 func inspectAnnexB(data []byte, hevc bool) (key, headersOnly, ready bool) {

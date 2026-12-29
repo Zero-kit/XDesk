@@ -12,7 +12,7 @@ export class RelaySender {
   private gamepad = this.small.subarray(0, 19);
   private file?: Uint8Array<ArrayBuffer>;
 
-  send(ws: WebSocket | null, channel: typeof RelayControlKind | typeof RelayInputKind, body: string | Uint8Array): boolean {
+  send(ws: { readyState: number; send(data: Uint8Array<ArrayBuffer>): void } | null, channel: typeof RelayControlKind | typeof RelayInputKind, body: string | Uint8Array): boolean {
     if (!ws || ws.readyState !== WebSocket.OPEN || !body.length) return false;
     let packet: Uint8Array<ArrayBuffer>;
     if (typeof body === "string" && body.length * 3 < this.small.length) {

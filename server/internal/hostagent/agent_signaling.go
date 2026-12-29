@@ -4,8 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"strconv"
 	"strings"
 	"time"
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/hostcredential"
+
+	"xdesk/server/internal/hostagent/hostnet"
+	"xdesk/server/internal/hostagent/sysmetrics"
+	"xdesk/server/internal/hostagent/winservice"
 
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/stream"
@@ -38,10 +45,34 @@ type signalingEnvelope struct {
 	Payload       json.RawMessage `json:"payload,omitempty"`
 }
 
+// A service can outlive the desktop app. Recheck its local grant before each
+// automatic pairing, even if an older service worker is still connected.
+func (a *Agent) accountAccessAllowed() bool {
+	if !a.cfg.AccountAccess || a.cfg.SessionSettings == "" {
+		return a.cfg.AccountAccess // standalone CLI has an explicit flag
+	}
+	return winservice.ApprovedAccount(a.cfg.SessionSettings, a.cfg.ServerURL, hostcredential.DeviceOwner(a.token, a.cfg.DeviceID))
+}
+
+// The hints describe this host process only. Every request is still checked
+// against toolDenied and the active session's permissions.
+func (a *Agent) signalingURL() string {
+	endpoint := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
+	if supportsAssistance() {
+		endpoint += "&assistance=1"
+	}
+	return endpoint + "&files=" + strconv.FormatBool(a.toolDenied("files") == "") +
+		"&terminal=" + strconv.FormatBool(a.toolDenied("terminal") == "")
+}
+
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
-	a.ice.refreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
-	wsURL := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
-	conn, err := stream.DialSignaling(ctx, wsURL, a.token)
+	// A service may still have the old command line after a failed restart.
+	// Stay offline until it is rebound, even if a controller cached the key.
+	if !a.accountAccessAllowed() {
+		return nil
+	}
+	a.ice.RefreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
+	conn, err := stream.DialSignaling(ctx, a.signalingURL(), a.token)
 	if err != nil {
 		return err
 	}
@@ -58,15 +89,15 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	}()
 
 	log.Printf("[host] signaling ready, waiting for controller connections")
-	go func() { _, _ = CollectSystemMetrics() }()
+	go func() { _, _ = sysmetrics.Collect() }()
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()
 	var forward *portforward.HostSignaling
-	if a.cfg.PortForward != nil {
-		forward = portforward.NewHostSignaling(a.cfg.PortForward, a.cfg.ServerURL, a.token, func(msg portforward.Signal) {
+	if a.cfg.PortForward != nil && !a.cfg.ConfirmConnections {
+		forward = portforward.NewHostSignaling(a.cfg.PortForward, a.cfg.ServerURL, a.token, a.cfg.EndpointKey, func(msg portforward.Signal) {
 			a.sendWS(signalingEnvelope{Type: msg.Type, Purpose: msg.Purpose, To: msg.To, SessionID: msg.SessionID,
 				Payload: msg.Payload, Error: msg.Error})
-		}, a.ice.snapshot)
+		}, a.ice.Snapshot)
 	}
 	go func() {
 		t := time.NewTicker(20 * time.Second)
@@ -76,17 +107,21 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			case <-hbCtx.Done():
 				return
 			case <-t.C:
-				cpuPct, memPct := CollectSystemMetrics()
+				if !a.accountAccessAllowed() {
+					_ = conn.Close()
+					return
+				}
+				cpuPct, memPct := sysmetrics.Collect()
 				codecs := a.confirmedCodecs()
 				a.sendWS(signalingEnvelope{
 					Type:        "device.heartbeat",
 					Codecs:      &codecs,
 					Resolution:  screenResolution(),
 					RefreshRate: PrimaryRefreshRate(),
-					LANIP:       localLANIP(),
+					LANIP:       hostnet.LocalLANIP(),
 					Version:     Version,
-					CPUPercent:  sampledPercent(cpuPct),
-					MemPercent:  sampledPercent(memPct),
+					CPUPercent:  sysmetrics.Percent(cpuPct),
+					MemPercent:  sysmetrics.Percent(memPct),
 				})
 			}
 		}
@@ -102,6 +137,35 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		if err := json.Unmarshal(raw, &env); err != nil {
 			continue
 		}
+		switch env.Type {
+		case "account.pair.request", "rtc.offer", "quic.offer", "relay.request", "device.preview.req", "device.command", "device.wake":
+			if !a.accountAccessAllowed() {
+				return nil
+			}
+		}
+		if env.Type == "account.pair.request" {
+			if env.From == "" && env.To == "" && env.Purpose == "" && endpointkey.AccountRequestID(env.SessionID) {
+				if sealed, err := endpointkey.SealAccountPairing(a.cfg.EndpointKey, a.cfg.DeviceID, env.Payload); err == nil {
+					a.sendWS(signalingEnvelope{Type: "account.pair.response", SessionID: env.SessionID, Payload: sealed})
+				}
+			}
+			continue
+		}
+		if assistanceID(env.SessionID) {
+			if env.Type == "rtc.hangup" {
+				a.hangup(env)
+			} else if validAssistanceRequest(env) {
+				// A consent grant ends with this signaling connection, even
+				// if the separate relay WebSocket is still open.
+				slot := a.reservePeer(hbCtx, env)
+				if slot == nil {
+					a.sendWS(signalingEnvelope{Type: "rtc.hangup", To: env.From, SessionID: env.SessionID})
+				} else {
+					go a.connectPeer(slot, env)
+				}
+			}
+			continue
+		}
 		if env.Purpose == portforward.Purpose || strings.HasPrefix(env.SessionID, "hl_pf_") {
 			if forward != nil {
 				forward.Handle(hbCtx, portforward.Signal{Type: env.Type, Purpose: env.Purpose, From: env.From, To: env.To,
@@ -114,8 +178,18 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			}
 			continue
 		}
+		if env.Type == "quic.offer" || env.Type == "rtc.offer" {
+			payload, err := endpointkey.Open(a.cfg.EndpointKey, env.SessionID, env.Type, env.Payload)
+			if err != nil {
+				continue
+			}
+			env.Payload = payload
+		}
 		switch env.Type {
 		case "device.preview.req":
+			if a.cfg.ConfirmConnections {
+				continue
+			}
 			if env.SessionID != "" {
 				go a.capturePreviewRequest(hbCtx, env.SessionID, CapturePreviewJPEG)
 			}
@@ -124,7 +198,15 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 				continue
 			}
 			if slot := a.reservePeer(ctx, env); slot != nil {
-				go a.connectPeer(slot, env)
+				if a.cfg.ConfirmConnections {
+					go func() {
+						stop := context.AfterFunc(hbCtx, slot.cancel)
+						defer stop()
+						a.connectPeer(slot, env)
+					}()
+				} else {
+					go a.connectPeer(slot, env)
+				}
 			}
 		case "rtc.ice":
 			a.handleRemoteICE(env)
@@ -133,7 +215,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		case "device.wake":
 			if env.SessionID != "" && env.DeviceID != "" {
 				go func(request signalingEnvelope) {
-					err := sendWakeOnLAN(request.MACAddress)
+					err := hostnet.SendWakeOnLAN(request.MACAddress)
 					if err != nil {
 						log.Printf("[wol] failed to wake %s: %v", request.DeviceID, err)
 					}
@@ -142,6 +224,10 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 				}(env)
 			}
 		case "device.command":
+			if a.cfg.ConfirmConnections {
+				a.sendWS(signalingEnvelope{Type: "device.command.ack", SessionID: env.SessionID, Error: "local_approval_required"})
+				continue
+			}
 			if strings.TrimSpace(env.SessionID) == "" || (env.DeviceID != "" && env.DeviceID != a.cfg.DeviceID) {
 				continue
 			}
@@ -199,6 +285,13 @@ func (a *Agent) sendWS(env signalingEnvelope) bool {
 }
 
 func (a *Agent) sendWSLocked(env signalingEnvelope) bool {
+	if env.Purpose != portforward.Purpose && (env.Type == "quic.answer" || env.Type == "rtc.answer") {
+		payload, err := endpointkey.Seal(a.cfg.EndpointKey, env.SessionID, env.Type, env.Payload)
+		if err != nil {
+			return false
+		}
+		env.Payload = payload
+	}
 	if a.ws == nil {
 		return false
 	}

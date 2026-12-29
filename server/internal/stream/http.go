@@ -1,7 +1,6 @@
 package stream
 
 import (
-	"crypto/tls"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,34 +11,48 @@ import (
 )
 
 type serverTLSRoundTripper struct {
-	strict   *http.Transport
-	insecure *http.Transport
+	strict *http.Transport
+	mu     sync.Mutex
+	pinned *http.Transport
+	pin    *serverPin
+}
+
+// Keep separate pools for each trust decision. A rotated certificate cannot
+// inherit a connection authenticated against an earlier pin.
+func (rt *serverTLSRoundTripper) transport(u *url.URL) *http.Transport {
+	pin := activePin(u)
+	if pin == nil {
+		return rt.strict
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.pin != pin {
+		if rt.pinned != nil {
+			rt.pinned.CloseIdleConnections()
+		}
+		rt.pinned = rt.strict.Clone()
+		rt.pinned.TLSClientConfig = pin.config()
+		rt.pin = pin
+	}
+	return rt.pinned
 }
 
 func (rt *serverTLSRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if isInsecureServerURL(req.URL) {
-		return rt.insecure.RoundTrip(req)
-	}
-	return rt.strict.RoundTrip(req)
+	return rt.transport(req.URL).RoundTrip(req)
 }
 
 func (rt *serverTLSRoundTripper) CloseIdleConnections() {
 	rt.strict.CloseIdleConnections()
-	rt.insecure.CloseIdleConnections()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.pinned != nil {
+		rt.pinned.CloseIdleConnections()
+	}
 }
 
 func newAPIClient() *http.Client {
-	strict := http.DefaultTransport.(*http.Transport).Clone()
-	insecure := http.DefaultTransport.(*http.Transport).Clone()
-	insecure.TLSClientConfig = &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
-	}
 	return &http.Client{
-		Transport: &serverTLSRoundTripper{
-			strict:   strict,
-			insecure: insecure,
-		},
+		Transport:     &serverTLSRoundTripper{strict: http.DefaultTransport.(*http.Transport).Clone()},
 		Timeout:       10 * time.Second,
 		CheckRedirect: checkAPIRedirect,
 	}

@@ -88,7 +88,8 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         <div className="mt-2 border-t border-border max-h-[36dvh] max-sm:max-h-[18dvh] overflow-auto overscroll-contain divide-y divide-border">
           {q.tasks.map((t) => {
             const finished = q.finished(t);
-            const progress = t.total > 0 ? Math.min(100, Math.round((t.bytes * 100) / t.total)) : undefined;
+            const hashing = !finished && t.hashed !== undefined;
+            const progress = t.total > 0 ? Math.min(100, Math.round(((t.hashed ?? t.bytes) * 100) / t.total)) : undefined;
             return (
               <div key={t.id} className="py-2">
                 <div className="flex items-center gap-1.5">
@@ -97,7 +98,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                   </span>
                   <span role={t.state === "failed" && !t.error ? "alert" : undefined}
                     className={`shrink-0 ${t.state === "completed" ? "text-emerald-text" : t.state === "failed" ? "text-error-text" : "text-muted-foreground "}`}>
-                    {tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}
+                    {tr(hashing ? "hashingUpload" : t.state === "confirming" && "path" in t.source ? "saving" : t.state)}
                   </span>
                   {!finished ? (
                     <Button variant="secondary" size="xs" onClick={() => q.cancel(t)}>

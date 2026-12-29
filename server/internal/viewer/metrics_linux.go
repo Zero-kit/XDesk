@@ -199,8 +199,30 @@ func linuxModeTag(mode string) string {
 	}
 }
 
+func formatStageLatencyLine(m ViewerMetrics) string {
+	if m.HostEncodeP50Ms <= 0 && m.DecodePresentP50Ms <= 0 {
+		return ""
+	}
+	var parts []string
+	if m.HostEncodeP50Ms > 0 {
+		parts = append(parts, fmt.Sprintf("ENC %.1fMS", m.HostEncodeP50Ms))
+	}
+	if m.DecodePresentP50Ms > 0 {
+		parts = append(parts, fmt.Sprintf("DEC %.1fMS", m.DecodePresentP50Ms))
+	}
+	if m.FreezeCount > 0 {
+		parts = append(parts, fmt.Sprintf("FREEZE %d", m.FreezeCount))
+	}
+	return strings.Join(parts, " / ")
+}
+
 func renderLinuxMetricsRGBA(m ViewerMetrics) ([]byte, int, int) {
-	const w, h = 326, 196
+	const w = 326
+	stageLine := formatStageLatencyLine(m)
+	h := 196
+	if stageLine != "" {
+		h += 16
+	}
 	cv := newRGBACanvas(w, h)
 
 	cBg := color.NRGBA{24, 24, 27, 236}
@@ -314,7 +336,7 @@ func renderLinuxMetricsRGBA(m ViewerMetrics) ([]byte, int, int) {
 	}
 
 	// 30s FPS Sparkline
-	chartX, chartY, chartW, chartH := 12, 130, w-24, h-140
+	chartX, chartY, chartW, chartH := 12, 130, w-24, 56
 	cv.fillRect(chartX, chartY, chartW, chartH, cSubtle)
 	cv.strokeRect(chartX, chartY, chartW, chartH, cBorder)
 	cv.drawText(chartX+7, chartY+5, "FPS 30S", 1, cMuted)
@@ -368,6 +390,10 @@ func renderLinuxMetricsRGBA(m ViewerMetrics) ([]byte, int, int) {
 			}
 			prevX, prevY = px, py
 		}
+	}
+
+	if stageLine != "" {
+		cv.drawText(12, chartY+chartH+8, stageLine, 1, cMuted)
 	}
 
 	return cv.pix, w, h

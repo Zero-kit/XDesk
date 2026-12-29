@@ -19,6 +19,27 @@ export function hdrCompatible(prefs: Pick<ControllerPreferences, "codec" | "chro
     prefs.chroma === "420" && (prefs.transportMode === "auto" || prefs.transportMode === "ws-relay");
 }
 
+// Fixed-profile shares skip this step to retain every available decoder.
+export function preferRtcCodec(video: RTCRtpTransceiver, preference: Preference) {
+  if (typeof RTCRtpReceiver === "undefined" || !RTCRtpReceiver.getCapabilities || !video.setCodecPreferences) return;
+  try {
+    const caps = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
+    const av1 = caps.filter(c => c.mimeType.toLowerCase() === "video/av1");
+    if (preference === "av1" && av1.length > 0) {
+      video.setCodecPreferences([...av1, ...caps.filter(c => !av1.includes(c))]);
+      return;
+    }
+    const hevc = caps.filter(c => c.mimeType.toLowerCase() === "video/h265");
+    const h264 = caps.filter(c => c.mimeType.toLowerCase() === "video/h264");
+    const rest = caps.filter(c => !h264.includes(c) && !hevc.includes(c));
+    if (preference === "h264" && h264.length > 0) {
+      video.setCodecPreferences([...h264, ...rest]);
+    } else if (preference !== "h264" && hevc.length > 0) {
+      video.setCodecPreferences([...hevc, ...h264, ...rest]);
+    }
+  } catch { /* The browser may reject a custom capability order. */ }
+}
+
 // RTC has its own decoder stack. The SDP is authoritative even if
 // setCodecPreferences is missing, ignored or rejected by a WebView.
 export function offerCodec(pref: Preference, sdp: string) {
@@ -92,6 +113,8 @@ export async function relayProfile(pref: Preference, autoAV1: boolean, target: D
 interface VideoSample {
   codec: string;
   fps: number | null;
+  receivedFps?: number | null;
+  decodedFps?: number | null;
   videoKbps: number | null;
   rttMs: number | null;
   rttFresh?: boolean;
@@ -119,7 +142,7 @@ class CodecLoad {
     // A loss-free second cannot confirm or dismiss the last queue sample.
     if (now - this.lastRTT > 3200) this.queued = 0;
     if (now - this.lastLoss > 3200) this.losses = 0;
-    if ((sample.fps ?? 0) < 10 || (sample.videoKbps ?? 0) < targetKbps * 0.5) {
+    if ((sample.receivedFps ?? sample.decodedFps ?? sample.fps ?? 0) < 10 || (sample.videoKbps ?? 0) < targetKbps * 0.5) {
       this.queued = this.losses = 0;
     } else {
       if (rtt !== null) {

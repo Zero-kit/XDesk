@@ -7,6 +7,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows/registry"
+
+	"xdesk/server/internal/viewer/desktop"
 )
 
 type winThemePalette struct {
@@ -65,10 +67,10 @@ func applyWinPopupBorder(hwnd uintptr, border uint32) bool {
 }
 
 func isWinDarkTheme() bool {
-	switch viewerTheme(winViewerTheme.Load()) {
-	case themeDark:
+	switch desktop.Theme(winViewerTheme.Load()) {
+	case desktop.ThemeDark:
 		return true
-	case themeLight:
+	case desktop.ThemeLight:
 		return false
 	}
 	k, err := registry.OpenKey(

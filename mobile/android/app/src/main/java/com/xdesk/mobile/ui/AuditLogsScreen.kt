@@ -5,6 +5,7 @@ import com.xdesk.mobile.data.string
 import com.xdesk.mobile.data.int
 import com.xdesk.mobile.data.boolean
 import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincCardSurface
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.msgText
@@ -90,6 +91,7 @@ internal fun auditMetaFor(action: String, label: (Int) -> String = { msgText(it)
     "account.update_channel" -> AuditMeta(label(R.string.audit_account_update_channel), "auth", "neutral")
     "auth.session_revoke" -> AuditMeta(label(R.string.revoke_session), "auth", "warning")
     "device.wake" -> AuditMeta(label(R.string.remote_wake), "device", "online")
+    "device.account_pair" -> AuditMeta(label(R.string.audit_device_account_pair), "device", "neutral")
     "device.update_channel" -> AuditMeta(label(R.string.audit_device_update_channel), "device", "neutral")
     "device.update_task" -> AuditMeta(label(R.string.audit_device_update_task), "device", "neutral")
     "device.update_agent" -> AuditMeta(label(R.string.remote_update), "device", "online")
@@ -472,12 +474,7 @@ private fun AuditRowCard(row: AuditRow) {
         else -> colors.text
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
-    ) {
+    ZincCardSurface {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),

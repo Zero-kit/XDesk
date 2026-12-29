@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
+
+	"xdesk/server/internal/viewer/desktop"
 )
 
 // This test creates real Win32 windows. Run it in an interactive desktop session.
@@ -70,11 +72,11 @@ func TestWinPopupVisualInspection(t *testing.T) {
 	originalTheme := winViewerTheme.Load()
 	defer winViewerTheme.Store(originalTheme)
 	for _, step := range []struct {
-		theme viewerTheme
+		theme desktop.Theme
 		name  string
 	}{
-		{themeLight, "Light"},
-		{themeDark, "Dark"},
+		{desktop.ThemeLight, "Light"},
+		{desktop.ThemeDark, "Dark"},
 	} {
 		winViewerTheme.Store(int32(step.theme))
 		title := step.name + " theme"

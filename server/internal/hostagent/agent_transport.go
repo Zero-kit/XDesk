@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/encode"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4"
@@ -15,25 +17,9 @@ func supportsHotBitrate(pipeline string) bool {
 }
 
 func supportsAdaptiveBitrate(pipeline string) bool {
-	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline)
-}
-
-func sendLatestBitrate(ch chan int, kbps int) {
-	if ch == nil || kbps <= 0 {
-		return
-	}
-	select {
-	case ch <- kbps:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- kbps:
-		default:
-		}
-	}
+	return supportsHotBitrate(pipeline) || encode.SupportsCLIBitrate(pipeline) ||
+		strings.HasPrefix(pipeline, "Wayland + PipeWire DMA-BUF + xdesk_media (") ||
+		strings.HasPrefix(pipeline, "X11 + xdesk_media (") || strings.HasPrefix(pipeline, "DXGI + D3D11 + xdesk_media (")
 }
 
 func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
@@ -48,9 +34,10 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 		return
 	}
 	// Let the active encoder consume the target. Native pipelines adjust
-	// in place. CLI pipelines debounce and reuse the same source and codec.
+	// in place. The C11 media library replaces the encoder on its existing
+	// frame pool. CLI pipelines debounce and reuse the same source and codec.
 	ps.applied.Bitrate = kbps
-	sendLatestBitrate(ps.bitrateCh, kbps)
+	capture.SendLatestBitrate(ps.bitrateCh, kbps)
 	ps.capLock.Unlock()
 	a.publishCaptureState(ps, nil)
 }
@@ -70,7 +57,7 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
 	ps.capLock.Lock()
 	if ps.abr != nil {
-		ps.abr.selectPath(fmt.Sprintf("%s:%d/%d/%d|%s:%d/%d/%d",
+		ps.abr.SelectPath(fmt.Sprintf("%s:%d/%d/%d|%s:%d/%d/%d",
 			pair.Local.Address, pair.Local.Port, pair.Local.Protocol, pair.Local.Typ,
 			pair.Remote.Address, pair.Remote.Port, pair.Remote.Protocol, pair.Remote.Typ))
 	}
@@ -84,7 +71,7 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	ps.abr.SetCeiling(target)
 	if ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsAdaptiveBitrate(ps.applied.Pipeline) {
 		ps.applied.Bitrate = target
-		sendLatestBitrate(ps.bitrateCh, target)
+		capture.SendLatestBitrate(ps.bitrateCh, target)
 		ps.capLock.Unlock()
 		a.publishCaptureState(ps, nil)
 		return

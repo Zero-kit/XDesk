@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/messages"
@@ -13,6 +14,8 @@ import (
 )
 
 type authRequest struct {
+	SetupToken string `json:"setup_token"`
+	Code       string `json:"code"`
 	Username   string `json:"username"`
 	Password   string `json:"password"`
 	DeviceName string `json:"device_name"`
@@ -24,6 +27,10 @@ func clientIP(r *http.Request) string {
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if !auth.ValidSessionStart(r) {
+		writeErr(w, http.StatusForbidden, "invalid_request")
+		return
+	}
 	if !s.authLimiter.allow("reg:"+clientIP(r), 10) {
 		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
@@ -34,14 +41,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(strings.ToLower(req.Username))
-	if len(req.Username) < 2 || len(req.Password) < 6 {
-		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
+	if len(req.Username) < 2 {
+		writeErr(w, http.StatusBadRequest, "username_too_short")
 		return
 	}
 	if !validNewPassword(w, req.Password) {
 		return
 	}
 
+	if !s.canRegister(req.SetupToken) {
+		writeErr(w, http.StatusForbidden, "registration_closed")
+		return
+	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "hash_error")
@@ -53,7 +64,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Username:     req.Username,
 		PasswordHash: hash,
 		CreatedAt:    time.Now().Unix(),
-	})
+	}, req.SetupToken != "")
 	if err != nil {
 		if errors.Is(err, store.ErrForbidden) {
 			writeErr(w, http.StatusForbidden, "registration_closed")
@@ -68,12 +79,17 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user.IsAdmin {
+		s.setupDigest.Store(nil)
 		s.autoDetectNetworkOnFirstAdmin(r)
 	}
-	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
+	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo, store.SecondFactor{}, store.SecondFactor{}, false)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !auth.ValidSessionStart(r) {
+		writeErr(w, http.StatusForbidden, "invalid_request")
+		return
+	}
 	if !s.authLimiter.allow("login:"+clientIP(r), 20) {
 		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
@@ -81,6 +97,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req authRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	if !s.loginAccounts.allow(loginAccountKey(req.Username), accountLoginLimit) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
 	}
 	if len(req.Password) > auth.MaxPasswordBytes {
@@ -106,17 +126,33 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
-	_ = s.store.AddAuditLog(store.AuditLog{
-		UserID:       user.ID,
-		SourceDevice: devLabel,
-		Action:       "auth.login",
-		RemoteIP:     clientIP(r),
-		Detail:       "账号登录成功",
-	})
-	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
+	factor, err := s.store.SecondFactor(user.ID)
+	if err != nil {
+		writeErr(w, 500, "db_error")
+		return
+	}
+	next := factor
+	if factor.Sealed != "" {
+		if req.Code == "" {
+			writeErr(w, 403, "factor_required")
+			return
+		}
+		if !s.authLimiter.allow("factor:"+user.ID, 10) {
+			writeErr(w, 429, "too_many_requests")
+			return
+		}
+		var ok bool
+		next, ok = s.auth.VerifyFactor(user.ID, factor, req.Code)
+		if !ok {
+			writeErr(w, 403, "invalid_factor")
+			return
+		}
+	}
+	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo, factor, next, true)
 }
 
-func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, user store.User, deviceName, clientInfo string) {
+func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, user store.User, deviceName, clientInfo string, factor, next store.SecondFactor, login bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	sessID := auth.RandomID("ses")
 	token, err := s.auth.SignToken(auth.Claims{
 		UserID:    user.ID,
@@ -137,7 +173,7 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		ua = r.UserAgent()
 	}
 	now := time.Now().Unix()
-	if err := s.store.CreateSession(store.Session{
+	if err := s.store.CreateLogin(store.Session{
 		ID:         sessID,
 		UserID:     user.ID,
 		TokenHash:  auth.HashToken(token),
@@ -145,11 +181,28 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		UserAgent:  ua,
 		CreatedAt:  now,
 		LastSeenAt: now,
-	}); err != nil {
+	}, user.PasswordHash, factor, next); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, 403, "invalid_factor")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
 
+	if login {
+		_ = s.store.AddAuditLog(store.AuditLog{
+			UserID:       user.ID,
+			SourceDevice: deviceName,
+			Action:       "auth.login",
+			RemoteIP:     clientIP(r),
+			Detail:       "账号登录成功",
+		})
+	}
+	if auth.StartBrowserSession(w, r, token) {
+		writeJSON(w, http.StatusOK, map[string]any{"session_id": sessID, "user": user, "cookie": true})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      token,
 		"session_id": sessID,
@@ -188,10 +241,10 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 
 func validNewPassword(w http.ResponseWriter, password string) bool {
 	switch {
-	case len(password) < 6:
-		writeErr(w, http.StatusBadRequest, "password_min_6")
 	case len(password) > auth.MaxPasswordBytes:
 		writeErr(w, http.StatusBadRequest, "password_max_72_bytes")
+	case utf8.RuneCountInString(password) < 15:
+		writeErr(w, http.StatusBadRequest, "password_min_15")
 	default:
 		return true
 	}

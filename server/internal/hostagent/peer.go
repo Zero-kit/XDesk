@@ -6,6 +6,11 @@ import (
 	"log"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/consent"
+	"xdesk/server/internal/hostagent/gamepad"
+	"xdesk/server/internal/hostagent/terminal"
+
 	"github.com/pion/webrtc/v4"
 )
 
@@ -53,11 +58,12 @@ func (a *Agent) scheduleLockOnDisconnect() {
 // Reserve in signaling order, before asynchronous dialing. Even a fallback
 // with the same SessionID gets a distinct slot for its transport callbacks.
 type peerSlot struct {
-	id, session, kind string
-	source            string
-	previous          *peerSlot // exact desktop relay that admitted this probe
-	ctx               context.Context
-	cancel            context.CancelFunc
+	id, session, kind  string
+	source             string
+	previous           *peerSlot // exact desktop relay that admitted this probe
+	ctx                context.Context
+	cancel             context.CancelFunc
+	assistanceApproved bool // set only by connectPeer after a local decision
 	// All fields below are protected by Agent.peersMu.
 	peer           *peerSession
 	ice            *webrtc.PeerConnection
@@ -69,15 +75,28 @@ type peerSlot struct {
 // Caller holds peersMu. A tool or a dial still in progress has no
 // desktop privacy state to pass on to a direct connection.
 func (slot *peerSlot) liveDesktopRelay() bool {
-	return slot != nil && slot.kind == "relay.request" && slot.ctx.Err() == nil &&
+	return slot != nil && !assistanceID(slot.session) && slot.kind == "relay.request" && slot.ctx.Err() == nil &&
 		slot.peer != nil && !slot.peer.headless && slot.peer.rootCtx.Err() == nil
 }
 
 func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peerSlot {
+	assist := assistanceID(env.SessionID)
+	if assist && !validAssistanceRequest(env) || assistanceID(env.CandidateFor) {
+		return nil
+	}
 	ctx, cancel := context.WithCancel(parent)
 	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, source: env.SourceDevice, ctx: ctx, cancel: cancel}
 	a.peersMu.Lock()
-	if a.powerPending {
+	// A previously connected controller must not be able to approve a
+	// second account's prompt, or use an assistance session as a handover.
+	conflict := assist && (len(a.peers) > 0 || a.hadPeer || a.lockTimer != nil || a.privacyActive.Load())
+	for _, peer := range a.peers {
+		if assistanceID(peer.session) {
+			conflict = true
+			break
+		}
+	}
+	if a.powerPending || conflict {
 		a.peersMu.Unlock()
 		cancel()
 		return nil
@@ -98,8 +117,13 @@ func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peer
 		old.stopRTCDisconnectLocked()
 	}
 	a.peers[slot.id] = slot
-	a.cancelPendingLockLocked()
+	if !assist {
+		a.cancelPendingLockLocked()
+	}
 	a.peersMu.Unlock()
+	if assist {
+		context.AfterFunc(ctx, func() { a.retirePeer(slot) })
+	}
 	if old != nil {
 		old.cancel()
 		if old.peer != nil {
@@ -110,6 +134,26 @@ func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peer
 }
 
 func (a *Agent) connectPeer(slot *peerSlot, env signalingEnvelope) {
+	a.connectPeerWithApproval(slot, env, confirmAssistance)
+}
+
+func (a *Agent) connectPeerWithApproval(slot *peerSlot, env signalingEnvelope, askAssistance func(context.Context) bool) {
+	assist := assistanceID(slot.session)
+	if assist || a.cfg.ConfirmConnections {
+		ask := consent.Prompt
+		if assist {
+			ask = askAssistance
+		}
+		// Keep the approved transport rather than opening an unattended upgrade.
+		if slot.previous != nil || !a.consentGate.Allow(slot.ctx, ask) {
+			if slot.ctx.Err() == nil {
+				a.sendWS(signalingEnvelope{Type: "rtc.hangup", To: env.From, SessionID: slot.session})
+			}
+			a.retirePeer(slot)
+			return
+		}
+		slot.assistanceApproved = assist
+	}
 	if slot.ctx.Err() == nil {
 		switch env.Type {
 		case "rtc.offer":
@@ -129,8 +173,20 @@ func (a *Agent) connectPeer(slot *peerSlot, env signalingEnvelope) {
 }
 
 func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
-	ps.pads = &a.gamepads
-	if isLinuxWayland() {
+	if a.permits(ps, "file.start") {
+		ps.files = a.fileSession(ps)
+	}
+	if ps.headless && ps.toolMode == "terminal" {
+		ps.terminal = terminal.New(ps.rootCtx, windowsServiceWorker(),
+			func(payload []byte) { a.sendCtrlJSON(ps, payload) },
+			func(event string) { a.auditTool(ps, event) },
+		)
+	}
+	ps.pads = a.gamepads.Bind(ps.rootCtx, func() bool {
+		portal := ps.portal.Load()
+		return !ps.headless && !ps.standby.Load() && !ps.probing.Load() && !ps.assistance() && (portal == nil || portal.desktopGranted)
+	}, func(raw []byte) bool { return ps.sendControl(ps.rootCtx, raw, false, false) })
+	if capture.IsWayland() {
 		ps.portal.Store(blockedPortalInput)
 	}
 	if previous := slot.previous; previous != nil {
@@ -161,7 +217,7 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		// rate would also reduce the shared group's reconfiguration limit.
 		rate := 0
 		if active.FPS > 0 {
-			rate = active.poolBitrate()
+			rate = active.PoolBitrate()
 			if active.TargetKbps <= 0 && active.EncoderKbps > 0 {
 				rate = active.EncoderKbps
 			}
@@ -172,11 +228,15 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		if ps.abr != nil && ps.targetBitrateKbps > 0 {
 			// Leave requestedKbps unset. The first direct preferences
 			// own the actual direct ceiling and handover ramp.
-			ps.abr.setCeiling(ps.targetBitrateKbps, rate)
+			ps.abr.SetCeilingFrom(ps.targetBitrateKbps, rate)
 		}
 	}
 	a.peersMu.Lock()
 	ok := a.peers[slot.id] == slot && slot.ctx.Err() == nil && slot.peer == nil
+	if assistanceID(slot.session) {
+		ok = ok && slot.assistanceApproved && ps.recoveryID == slot.session && !ps.headless &&
+			ps.relayWS != nil && ps.audioTrack == nil && !a.privacyActive.Load()
+	}
 	if previous := slot.previous; ok && previous != nil {
 		ok = a.peers[previous.id] == previous && previous.liveDesktopRelay() && !ps.headless
 		if ok {
@@ -185,7 +245,7 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 	}
 	if ok {
 		slot.peer = ps
-		if !ps.headless {
+		if !ps.headless && !ps.assistance() {
 			a.hadPeer = true
 			a.cancelPendingLockLocked()
 		}
@@ -239,7 +299,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	if shouldCleanup {
 		a.restoreOutputLocked()
 		a.inputs.resetIdle()
-		ReleaseGamepads()
+		gamepad.ReleaseAll()
 		if a.cfg.LockOnDisconnect {
 			a.scheduleLockOnDisconnect()
 		}

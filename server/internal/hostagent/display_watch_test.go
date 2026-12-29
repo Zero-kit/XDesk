@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
+
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
@@ -49,7 +51,7 @@ func TestMigrationWaitsForEveryCapture(t *testing.T) {
 	a := Agent{peers: map[string]*peerSlot{"p": {peer: p}, "q": {peer: q}, "files": {peer: &peerSession{headless: true}}}}
 	ready := func() bool { return newDisplayWatch(&a).routeCaptures([]DisplayInfo{{ID: 2}}, 2, 7, false) }
 	p.firstFrame.Store(true)
-	writer := observeCapture(context.WithValue(q.rootCtx, firstFrameKey{}, q.firstFrame), &recordingSampleWriter{}, "test", 60, 5000, 0, codecH264)
+	writer := capture.Observe(capture.WithFirstFrame(q.rootCtx, q.firstFrame), &recordingSampleWriter{}, "test", 60, 5000, 0, codecH264)
 	_ = writer.WriteSample(media.Sample{})
 	if ready() {
 		t.Fatal("empty frame")
@@ -246,7 +248,7 @@ func TestRelayConfirmationAfterWrite(t *testing.T) {
 	p := &peerSession{}
 	send := func(n byte) {
 		t.Helper()
-		if err := writeCapture(w, media.Sample{Data: []byte{0, 0, 0, 1, n, 1, 2}}, first); err != nil {
+		if err := capture.WriteCapture(w, media.Sample{Data: []byte{0, 0, 0, 1, n, 1, 2}}, first); err != nil {
 			t.Fatal(err)
 		}
 	}

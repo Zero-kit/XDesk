@@ -6,12 +6,18 @@ import (
 	"context"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/viewer/audio"
+	"xdesk/server/internal/viewer/clipboard"
+	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/display"
+	"xdesk/server/internal/viewer/inputqueue"
+	"xdesk/server/internal/viewer/viewport"
 )
 
 var (
@@ -137,9 +143,6 @@ const (
 	cmdFPS60           = 1101
 	cmdFPS120          = 1102
 	cmdFPS144          = 1103
-	cmdTransAuto       = 1201
-	cmdTransTurn       = 1202
-	cmdTransWS         = 1203
 	cmdNextDisplay     = 1301
 	cmdToggleAudio     = 1401
 	cmdSyncClip        = 1402
@@ -264,10 +267,7 @@ type winUIState struct {
 	quality           string
 	fps               int
 	maxFPS            int
-	transport         string
-	hiddenDisplays    map[uint32]bool
-	detachedDisplays  map[uint32]bool
-	displayTabs       []DisplayTab
+	displays          display.View
 	cursorShape       string
 	audioOn           bool
 	cursorLocked      bool
@@ -278,7 +278,7 @@ type winUIState struct {
 	remoteCursor      bool
 	hiddenCursor      bool
 	captureSysKeys    bool
-	keyQueue          *nativeInputQueue
+	keyQueue          *inputqueue.Queue
 	fsBarHwnd         uintptr
 	showMetrics       bool
 	metricsHwnd       uintptr
@@ -301,7 +301,6 @@ type kbdLLHookStruct struct {
 
 var (
 	winUI = &winUIState{
-		transport:   "auto",
 		cursorShape: "default",
 	}
 	winWndProcOnce  sync.Once
@@ -345,10 +344,9 @@ func SetNativeStreamState(quality string, fps, _ int, _ string) {
 	}
 }
 
-func renderNativeDisplays(tabs []DisplayTab) {
+func renderNativeDisplays(view display.View) {
 	winUI.mu.Lock()
-	winUI.displayTabs = tabs
-	pruneHiddenDisplays(tabs, winUI.hiddenDisplays, winUI.detachedDisplays)
+	winUI.displays = view
 	hwnd := winUI.hwnd
 	winUI.mu.Unlock()
 	if hwnd != 0 {
@@ -378,7 +376,7 @@ func SetNativeMaxFPS(hz int) {
 
 func SetNativeClipboard(text string) {
 	winUI.mu.Lock()
-	enabled := winUI.sess != nil && winUI.sess.routed().effectiveClipboard() != clipOff
+	enabled := winUI.sess != nil && winUI.sess.routed().effectiveClipboard() != clipboard.Off
 	if enabled {
 		winUI.lastClipText = text
 		winUI.lastClipAttempt = winUI.sess.routed().attempt.Load()
@@ -442,7 +440,7 @@ func SetNativeCursorLock(locked bool, x, y int) {
 		state, point := uintptr(winCursorUnlock), uintptr(0)
 		if locked {
 			state = winCursorLock
-		} else if validCursorPosition(x, y) {
+		} else if viewport.ValidCursorPosition(x, y) {
 			state, point = winCursorUnlockAlign, uintptr(x)|uintptr(y)<<16
 		}
 		procPostMessageW.Call(hwnd, wmAppCursorLock, state, point)
@@ -503,7 +501,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	winUI.mu.Lock()
 	winUI.mouseMode = s.cfg.SmartMouseMode
 	winUI.mu.Unlock()
-	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	initialTheme, _ := desktop.ParseTheme(os.Getenv("XDESK_THEME"))
 	winViewerTheme.Store(int32(initialTheme))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -523,18 +521,12 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 		procSetProcessDPIAware.Call()
 	}
 
-	normTransport := strings.ToLower(strings.TrimSpace(s.cfg.TransportMode))
-	if normTransport != "turn" && normTransport != "ws-relay" {
-		normTransport = "auto"
-	}
-
 	winUI.mu.Lock()
 	winUI.sess = s
 	winUI.baseTitle = title
 	winUI.quality = s.cfg.Quality
 	winUI.fps = s.cfg.FPSCap
-	winUI.transport = normTransport
-	winUI.audioOn = s.audio.on()
+	winUI.audioOn = s.audio.On()
 	winUI.mu.Unlock()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
@@ -581,7 +573,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	posX := (int32(sw) - winW) / 2
 	posY := (int32(sh) - winH) / 2
 	startMax := false
-	if st, ok := loadViewerWindowState(); ok {
+	if st, ok := desktop.LoadWindow(); ok {
 		winW = int32(st.Width)
 		winH = int32(st.Height)
 		startMax = st.Maximized
@@ -666,12 +658,12 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	winUI.rawMouseReady = registered != 0
 	winUI.videoHwnd = videoHwnd
 	winUI.renderer = renderer
-	keys := newNativeInputQueue(64)
+	keys := inputqueue.New(64)
 	winUI.keyQueue = keys
 	winUI.mu.Unlock()
 	keyCtx, stopKeys := context.WithCancel(ctx)
 	defer stopKeys()
-	go keys.run(keyCtx, s.sendKeyIf, s.ResetInput)
+	go keys.Run(keyCtx, s.sendKeyIf, s.ResetInput)
 
 	// Install WH_KEYBOARD_LL (13) so Win / Alt+Tab / Alt+Esc / Ctrl+Esc stay inside the remote session when focused.
 	kbHook, _, _ := procSetWindowsHookExW.Call(13, winKBHookCB, hInst, 0)
@@ -695,7 +687,7 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 
 	themeContext, stopTheme := context.WithCancel(context.Background())
 	defer stopTheme()
-	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
+	go desktop.WatchTheme(themeContext, initialTheme, func(theme desktop.Theme) {
 		winViewerTheme.Store(int32(theme))
 		procPostMessageW.Call(hwnd, wmAppThemeChanged, 0, 0)
 	})
@@ -721,9 +713,11 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	clearWinCursorCache()
 
 	renderer.stop()
-	stopWinAudioLoop()
+	audio.StopOutput()
 	s.Close()
 }
+
+func PlayNativePCM(pcm []int16) { audio.PlayPCM(pcm) }
 
 func changeWinMouseMode(hwnd uintptr, s *Session, mode string) {
 	if s == nil || s.ViewOnly() {
@@ -822,7 +816,7 @@ func applyWinCursorLock(hwnd uintptr, lock bool) {
 	}
 	winAlignedCursor = nil
 	if s != nil {
-		s.routed().mouse.reset()
+		s.routed().mouse.Reset()
 	}
 	refreshWinVideoCursor()
 	refreshWinTitleAndBar()
@@ -840,9 +834,9 @@ func saveWinViewerGeometry(hwnd uintptr) {
 	}
 	maxed := isWinMaximized(hwnd)
 	if maxed {
-		if prev, ok := loadViewerWindowState(); ok {
+		if prev, ok := desktop.LoadWindow(); ok {
 			prev.Maximized = true
-			saveViewerWindowState(prev)
+			desktop.SaveWindow(prev)
 			return
 		}
 	}
@@ -851,7 +845,7 @@ func saveWinViewerGeometry(hwnd uintptr) {
 	w := int(rc.Right - rc.Left)
 	h := int(rc.Bottom - rc.Top)
 	if w >= 760 && h >= 460 {
-		saveViewerWindowState(viewerWindowState{
+		desktop.SaveWindow(desktop.WindowState{
 			X:         int(rc.Left),
 			Y:         int(rc.Top),
 			Width:     w,

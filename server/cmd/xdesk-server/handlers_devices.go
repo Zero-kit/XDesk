@@ -23,7 +23,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	controllers := s.hub.OnlineMobileControllers(claims.UserID)
 	for i := range devices {
-		devices[i].Online, devices[i].PrivacyActive = s.hub.HostPresence(claims.UserID, devices[i].ID)
+		s.hub.ApplyHostPresence(claims.UserID, &devices[i])
 		devices[i].ControllerOnline = controllers[devices[i].ID]
 		if devices[i].Online {
 			devices[i].CPUPercent, devices[i].MemPercent = s.hub.GetHostMetrics(claims.UserID, devices[i].ID)
@@ -104,6 +104,10 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		req.Name = messages.Text("unnamed_device", nil, "XDesk", wantsEnglish(r))
 	}
 	devID := strings.TrimSpace(req.ID)
+	if claims.HostDeviceID != "" && (claims.HostDeviceID != devID || req.AllowRemoteControl != nil) {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	allow := true
 	if req.AllowRemoteControl != nil {
 		allow = *req.AllowRemoteControl
@@ -119,7 +123,7 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	if req.Codecs != nil {
 		codecs = strings.TrimSpace(*req.Codecs)
 	}
-	dev, err := s.store.UpsertDevice(store.Device{
+	report := store.Device{
 		ID:                 devID,
 		UserID:             claims.UserID,
 		Name:               strings.TrimSpace(req.Name),
@@ -133,7 +137,14 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		MACAddress:         req.MACAddress,
 		LANIP:              lanIP,
 		Version:            strings.TrimSpace(req.Version),
-	})
+	}
+	var dev store.Device
+	var err error
+	if claims.HostDeviceID != "" {
+		dev, err = s.store.ReportHostDevice(report, claims.SessionID)
+	} else {
+		dev, err = s.store.UpsertDevice(report)
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrForbidden) {
 			writeErr(w, http.StatusForbidden, "device_owned_by_another_account")
@@ -142,7 +153,10 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
-	dev.Online, dev.PrivacyActive = s.hub.HostPresence(claims.UserID, dev.ID)
+	if !dev.AllowRemoteControl {
+		s.hub.DisconnectHost(claims.UserID, dev.ID)
+	}
+	s.hub.ApplyHostPresence(claims.UserID, &dev)
 	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
@@ -192,7 +206,10 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		RemoteIP:     clientIP(r),
 		Detail:       "更新设备名称/分组/备注或被控配置",
 	})
-	dev.Online, dev.PrivacyActive = s.hub.HostPresence(claims.UserID, dev.ID)
+	if !dev.AllowRemoteControl {
+		s.hub.DisconnectHost(claims.UserID, dev.ID)
+	}
+	s.hub.ApplyHostPresence(claims.UserID, &dev)
 	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})

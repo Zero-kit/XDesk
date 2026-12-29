@@ -4,7 +4,7 @@
 
 # XDesk
 
-**Open-source, self-hosted, low-latency remote desktop & game streaming — single Go binary server, native hardware-accelerated clients, and zero-install Web UI.**
+**One server for all your computers. Sign in from a browser to control the computers you have authorized.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Zero-kit/XDesk?label=release)](https://github.com/Zero-kit/XDesk/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -27,49 +27,55 @@ Web controller v0.6.1 with demo data. [Watch the device search demo GIF](docs/me
 
 For WebRTC timing, queue recovery, and input behavior during route changes, see [stream recovery](docs/stream-recovery.md).
 
-## Why XDesk?
-
-- **Single-Binary Self-Hosting** — Pure Go server embedding the Web UI, SQLite, built-in STUN/TURN, and a single-port WebSocket relay on `:8080`. Works even behind a single forwarded TCP port (e.g. `frp`).
-- **Native Performance + Zero-Install Web** — Native hardware-decoded viewers for macOS (VideoToolbox + Cocoa), Windows (Media Foundation + D3D11), and Linux (VA-API/NVDEC + SDL2), alongside a WebCodecs/WebRTC/WebGL2 browser client and Android app.
-- **Work & Gaming Ready** — Up to 144 FPS, H.264 / H.265 / AV1, adaptive bitrate (ABR), 4:4:4 text clarity mode, experimental HDR10, up to 4 gamepads with rumble, and automatic FPS / desktop smart mouse switching.
-- **Smart Multi-Path Transport** — Automatic fallback across LAN / QUIC direct, WebRTC P2P / TURN, and priority-queued single-port WS relay (separating control, audio, and video with stale-frame drop).
-- **Built-In Remote Toolkit** — Multi-monitor & wireless virtual displays, dual-pane resumable file manager (up to 512 MiB/file with SHA-256), multi-tab remote terminal, local TCP/UDP port forwarding, app/Steam launcher, privacy mode, and audit logs.
+[Idle server RSS](docs/stream-performance.md#服务端空闲内存) had a median of 10.59 MiB over 60 seconds on an M1 Pro running 0.6.4-dev.3 with an empty database, no users and TURN disabled. Two-computer connection, latency and endurance tests are pending.
 
 ## Quick Start
 
-1. **Start the server with Docker Compose** (from the repo root; or switch `docker-compose.yml` to `image: ghcr.io/zero-kit/xdesk-server:latest`):
+Already have an installation link? Open it on the computer you want to control. The administrator handles server setup once.
 
-   For two devices on the same network, uncomment `XDESK_PUBLIC_HOST` in the Compose file before starting and set it to the Docker host's LAN IP or domain. XDesk includes that address in its generated certificate.
+**New installations need one TCP port.** Before updating an existing server, [check affected hosts](docs/deployment.md#升级前检查) and arrange local recovery for unattended computers.
+
+1. **Start the server.** For a source build, run these commands in the repository root. Replace the example LAN address with one reachable from the other computer. For packaged installations, get the server and clients from [the same release](https://github.com/Zero-kit/XDesk/releases).
 
    ```bash
-   # Linux first run: ensure ./data is writable by container UID 10001
+   # Linux only, when creating the data directory for the first time
    [ -d ./data ] || sudo install -d -m 0750 -o 10001 -g 10001 ./data
-   docker compose up -d --build
+   XDESK_PUBLIC_HOST=192.168.1.20 docker compose up -d --build
    ```
 
-   Open XDesk at the LAN address (for example, `https://192.168.1.20:8080`) and create the first admin account. If you use the generated certificate, compare its SHA-256 fingerprint with `docker compose logs xdesk-server` and [configure trust on each device](docs/deployment.md#同一端口使用-http-和-https). In the setup wizard, copy the LAN address for the other devices.
+   Save `XDESK_PUBLIC_HOST` in your project’s `.env` file to keep the address across container recreations.
 
-2. **On the computer you want to control**, install XDesk for Windows, macOS or Linux from the [Download Center](https://zero-kit.github.io/XDesk/#download). Paste the server address, select **Test and save**, sign in and enable **Allow remote control from this account** under **Host settings**. Grant the system permissions shown for that computer.
+2. **Open XDesk** at `https://192.168.1.20:8080`. Run `docker compose logs xdesk-server` locally to verify the self-signed certificate fingerprint. Select **Set up first administrator** and enter the one-time `[setup]` token. Keep the logs private. See [certificate setup](docs/deployment.md#同一端口使用-http-和-https).
+3. **Add a computer.** Check the available operating systems and architectures before copying the installation link or scanning the QR code. Administrators can [host matching packages](docs/deployment.md#提供同版桌面安装包). Install the matching desktop client on the host, copy the server address, sign in to the same account and approve local access and OS permissions. Select **Connect** in the browser. For mutual control, choose **Both** on each computer. No manual key entry is required.
 
-3. **On the device you will control from**, open the same server address in your browser or enter it in the XDesk client. Sign in with the same account, find the host in **My devices**, and select **Connect**.
+### Network modes
 
-The Linux host syncs up to 128 KiB of clipboard text per copy. For image formats, Windows Viewer text limits, and Linux clipboard prerequisites, see the [user guide](docs/user-guide.md).
-
-### Default Ports
-
-| Port | Protocol | Purpose |
+| Mode | Use | Published ports |
 | --- | --- | --- |
-| `8080` | TCP | Web UI, REST API, WebSocket signaling & single-port relay (`/ws/relay`) |
-| `8080` | UDP | Built-in STUN / TURN listener (shares port with HTTP) |
-| `49152-49252` | UDP | TURN relay media port range |
+| Minimal (default) | Browser access, with a self-hosted WebSocket relay if direct connections fail | TCP 8080 |
+| Standard | [Add built-in STUN/TURN](docs/deployment.md#选择网络模式) for home networks and NAS deployments | Also UDP 8080 and 49152–49252 |
+| Advanced | [Custom TLS, reverse proxies, relay and port mappings](docs/deployment.md) | Deployment-specific |
 
-For custom ports, reverse proxies (Nginx/Caddy), `frp` single-TCP tunneling, single-binary builds, environment variables, upgrades, and SQLite backups, see the **[Deployment Guide](docs/deployment.md)**.
+<details>
+<summary>Versions, upgrades and local access</summary>
 
-The container runs as UID 10001. Keep the mounted data directory writable by that user. The bundled server executable is owned by root and has mode `0555`.
+For unpublished builds, administrators must [build the desktop client](docs/development.md#桌面安装包) from the same source tree as the server. The v0.6.3 and v0.6.4-dev.2 hosts cannot sign in to this branch. Prepare matching clients, local recovery and a backup before [upgrading in batches](docs/upgrade-compatibility.md). Older hosts need one local authorization. Devices disabled on the server stay disabled. Retain standard mode if you rely on UDP.
 
-Back up your database before upgrading from v0.6.3. On startup, the server upgrades SQLite schema 5 to 6 in a single transaction and keeps existing port-forwarding rules as TCP. See the [upgrade and restore steps](docs/deployment.md#升级与数据备份).
+This branch uses SQLite schema 8. Older binaries require their matching pre-upgrade backups. See [upgrade and recovery](docs/deployment.md#升级与数据备份) and [Windows service and host credentials](docs/user-guide.md#被控端凭据与-windows-系统服务).
 
-On Windows, the desktop UI starts with your current privileges. Service installation, repair, and removal request administrator approval when needed. Windows host service credentials use machine-bound DPAPI protection. Use **Repair service** to migrate older credentials. See [Windows service credentials, device binding, and logs](docs/user-guide.md#windows-系统服务凭据).
+New desktop installations disable terminal, files, port forwarding, autostart and automatic virtual displays by default. [Temporary assistance](docs/user-guide.md#临时远程协助) between different accounts requires local confirmation.
+
+</details>
+
+## Why XDesk?
+
+> **Validation status**　144 FPS is a selectable frame rate cap. Hardware decoding, AV1 and experimental HDR10 depend on the host, viewer, drivers and display. This branch has no published two-device results for 1080p144, 4K60 or a eight-hour impaired-network run. See [local checks](docs/v0.6.4-acceptance.md) and [measurement procedure](docs/stream-performance.md).
+
+- **Single-Binary Self-Hosting** — Pure Go server embedding the Web UI, SQLite, built-in STUN/TURN, and a single-port WebSocket relay on `:8080`. Works even behind a single forwarded TCP port (e.g. `frp`).
+- **Native clients and browser access** — Hardware decoding paths for macOS (VideoToolbox + Cocoa), Windows (Media Foundation + D3D11), and Linux (VA-API/NVDEC + SDL2), alongside a WebCodecs/WebRTC/WebGL2 browser client and Android app.
+- **Streaming controls** — Configurable frame rate cap up to 144 FPS, H.264 / H.265 / AV1, adaptive bitrate (ABR), 4:4:4 text clarity mode, experimental HDR10, up to 4 gamepads with rumble, and automatic FPS / desktop smart mouse switching.
+- **Smart Multi-Path Transport** — Automatic fallback across LAN / QUIC direct, WebRTC P2P / TURN, and priority-queued single-port WS relay (separating control, audio, and video with stale-frame drop).
+- **Built-In Remote Toolkit** — Multi-monitor & wireless virtual displays, dual-pane resumable file manager (up to 512 MiB/file with SHA-256), multi-tab remote terminal, local TCP/UDP port forwarding, app/Steam launcher, privacy mode, and audit logs.
 
 ## Platform & Codec Support
 
@@ -110,7 +116,7 @@ flowchart LR
 | System architecture & repository layout | [DESIGN.md](DESIGN.md) |
 | Transport selection, capture state, WebRTC codec negotiation & stream recovery | [P2P & Transport](docs/p2p-transport-architecture.md) · [Stream Recovery](docs/stream-recovery.md) |
 | Virtual displays, mixed-DPI monitors & local TCP/UDP port forwarding | [Virtual Display](docs/virtual-display.md) · [Port Forward](docs/port-forward.md) |
-| Performance methodology & engineering standards | [Stream Performance](docs/stream-performance.md) · [Engineering Standards](docs/engineering-standards.md) |
+| Performance methodology, optimization plan & engineering standards | [Stream Performance](docs/stream-performance.md) · [Stream Optimization Plan](docs/stream-optimization-plan.md) · [Engineering Standards](docs/engineering-standards.md) |
 | Releases, version history & changelog | [Releases](https://github.com/Zero-kit/XDesk/releases) · [Download Center](https://zero-kit.github.io/XDesk/#download) |
 
 ## License

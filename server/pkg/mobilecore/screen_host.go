@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
@@ -27,20 +30,26 @@ const shareAudioQueueFrames = 4
 
 // ScreenHostConfig configures a view-only mobile screen sharing host session.
 type ScreenHostConfig struct {
-	ServerURL    string
-	Token        string
-	DeviceID     string
-	DeviceName   string
-	OS           string
-	Version      string
-	Width        int
-	Height       int
-	FPS          int
-	Quality      string
-	BitrateKbps  int
-	Codec        string // "h264" | "h265" | "av1"
-	AudioEnabled bool
+	AccountAccess bool // Enable only during an explicitly authorized screen share.
+	endpointKey   string
+	ServerURL     string
+	Token         string
+	DeviceID      string
+	DeviceName    string
+	OS            string
+	Version       string
+	Width         int
+	Height        int
+	FPS           int
+	Quality       string
+	BitrateKbps   int
+	Codec         string // "h264" | "h265" | "av1"
+	AudioEnabled  bool
 }
+
+// SetEndpointKey deliberately has no exported field or getter. Generated
+// gomobile bindings include all exported fields in their Java toString.
+func (c *ScreenHostConfig) SetEndpointKey(key string) { c.endpointKey = key }
 
 // ScreenHostListener receives lifecycle and viewer callbacks for mobile screen sharing.
 type ScreenHostListener interface {
@@ -209,6 +218,12 @@ func (h *ScreenHost) Start() {
 		h.mu.Unlock()
 		return
 	}
+	if !h.cfg.AccountAccess || !endpointkey.Valid(h.cfg.endpointKey) {
+		h.mu.Unlock()
+		h.notifyError(viewer.Localized("请重新授权屏幕共享", "Authorize screen sharing again"))
+		h.notifyStatus("stopped")
+		return
+	}
 	h.started = true
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	ctx := h.ctx
@@ -322,6 +337,25 @@ func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// queueRegistration serializes enrollment and stop. Once enrolled,
+	// the sharing host holds only the grant and can retire it even if the
+	// original account session has since expired.
+	if !allowRemote && hostcredential.ForDevice(h.cfg.Token, h.cfg.DeviceID) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, h.cfg.ServerURL+"/api/devices/"+url.PathEscape(h.cfg.DeviceID)+"/host-credential", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		resp, err := stream.APIClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("retire host http %d", resp.StatusCode)
+		}
+		return nil
+	}
 	body, _ := json.Marshal(map[string]any{
 		"id":                   h.cfg.DeviceID,
 		"name":                 h.cfg.DeviceName,
@@ -345,6 +379,13 @@ func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("register http %d", resp.StatusCode)
+	}
+	if allowRemote {
+		scoped, err := hostcredential.Exchange(ctx, h.cfg.ServerURL, h.cfg.DeviceID, h.cfg.Token)
+		if err != nil {
+			return err
+		}
+		h.cfg.Token = scoped
 	}
 	return nil
 }
@@ -473,6 +514,12 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 			continue
 		}
 		switch env.Type {
+		case "account.pair.request":
+			if h.cfg.AccountAccess && env.From == "" && env.To == "" && endpointkey.AccountRequestID(env.SessionID) {
+				if sealed, err := endpointkey.SealAccountPairing(h.cfg.endpointKey, h.cfg.DeviceID, env.Payload); err == nil {
+					h.sendWSContext(ctx, hostEnvelope{Type: "account.pair.response", SessionID: env.SessionID, Payload: sealed})
+				}
+			}
 		case "rtc.offer", "quic.offer", "relay.request":
 			if env.From != "" && env.SessionID != "" {
 				h.startViewerOffer(ctx, env)
@@ -522,12 +569,21 @@ func (h *ScreenHost) reserveViewerOffer(parent context.Context, env hostEnvelope
 }
 
 func (h *ScreenHost) startViewerOffer(parent context.Context, env hostEnvelope) {
-	if env.Type == "relay.request" {
+	switch env.Type {
+	case "rtc.offer", "quic.offer":
+		raw, err := endpointkey.Open(h.cfg.endpointKey, env.SessionID, env.Type, env.Payload)
+		if err != nil {
+			return
+		}
+		env.Payload = raw
+	case "relay.request":
 		// Screen sharing has no desktop tools. Reject these before reserving
 		// a viewer so a tool request cannot replace a live screen share.
 		if tool, valid := stream.RelayTool(env.Payload); !valid || tool != "" {
 			return
 		}
+	default:
+		return
 	}
 	ctx, offer := h.reserveViewerOffer(parent, env)
 	go func() {

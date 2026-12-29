@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/adaptation"
+	"xdesk/server/internal/hostagent/capture"
 )
 
 func TestRTCMediaQueueRecovery(t *testing.T) {
@@ -101,24 +104,6 @@ func TestRTCQueueAgeKeepsTrailingHeadersWhileWaitingForKey(t *testing.T) {
 	}
 }
 
-func TestRTCPaceBudget(t *testing.T) {
-	for _, tc := range []struct {
-		size, kbps int
-		key        bool
-		want       time.Duration
-	}{
-		{10000, 5000, false, 8 * time.Millisecond},
-		{10000, 20000, false, 2 * time.Millisecond},
-		{300000, 2000, true, 20 * time.Millisecond},
-		{300000, 2000, false, 10 * time.Millisecond},
-		{500, 0, false, 0},
-	} {
-		if got := rtcPaceSpan(tc.size, tc.kbps, tc.key); got != tc.want {
-			t.Fatalf("span %s, want %s", got, tc.want)
-		}
-	}
-}
-
 func TestRTCPacerRefreshAndStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -126,7 +111,7 @@ func TestRTCPacerRefreshAndStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps := &peerSession{abr: newHostABR(6000), keyframes: make(chan struct{}, 1)}
+	ps := &peerSession{abr: adaptation.New(6000), keyframes: make(chan struct{}, 1)}
 	w.sent = &ps.videoSent
 	var first atomic.Bool
 	for i := 0; i < rtcQueueLimit+1; i++ {
@@ -148,7 +133,7 @@ func TestRTCPacerRefreshAndStop(t *testing.T) {
 		t.Fatal("missing retry")
 	}
 	frame := append([]byte{0, 0, 1, 0x65}, bytes.Repeat([]byte{42}, 30000)...)
-	if err := writeCapture(w, media.Sample{Data: frame}, &first); err != nil {
+	if err := capture.WriteCapture(w, media.Sample{Data: frame}, &first); err != nil {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(time.Second); !first.Load() && time.Now().Before(end); {

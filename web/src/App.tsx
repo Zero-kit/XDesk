@@ -1,3 +1,6 @@
+import { listenForStreamEvents } from "./lib/diagnostics";
+import { DesktopRoleChoice } from "./components/auth/DesktopRoleChoice";
+import { prepareConnection } from "./lib/pairing";
 import { hdrCompatible } from "./lib/videoNegotiation";
 import { hostStatus, type WinServiceStatus } from "./lib/hostStatus";
 import { useDeviceList } from "./hooks/useDeviceList";
@@ -6,7 +9,7 @@ import { useSessionStartup } from "./hooks/useSessionStartup";
 import { UpdatePolicyContext, useUpdatePolicies } from "./hooks/useUpdatePolicies";
 import { useRemoteDesktopUpdate } from "./hooks/useRemoteDesktopUpdate";
 import { devicePreferencesEvent, preferencesForDevice, updateDevicePreference } from "./lib/devicePreferences";
-import { accountPreferenceFields, accountScope, accountSyncActive, accountSyncError, accountSyncLoaded,
+import { accountPreferenceFields, accountScope, accountSyncOwner, accountSyncActive, accountSyncError, accountSyncLoaded,
   openAccountSync, refreshAccountSync, subscribeAccountSync, updateAccountSync } from "./lib/accountSync";
 import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot, setLanguage, restoreLocalLanguage } from "./i18n/index.ts";
@@ -19,22 +22,26 @@ import {
   accountSyncAPI,
   Device,
   fetchICE,
+  fetchHostCredential,
   getOrCreateLocalDeviceId,
   getStoredToken,
   loadDesktopDeviceIdentity,
   type LocalDeviceIdentity,
   registerDevice,
   setStoredToken,
+  revokeBrowserSession,
   SignalingSocket,
   updateDevice,
 } from "./lib/api";
 import { desktopPlatform, shouldSwapCmdCtrl } from "./lib/deviceOs";
 import { getDesktopInfo, hasHDR10Viewer, isApplePlatform, getClientMode, getServerBaseUrl, invokeTauri, invokeTauriStrict, localPlatform } from "./lib/platform";
-import type { MacPermissions } from "./components/host/MacPermissionsCard";
+import { useRecentLatency } from "./hooks/useRecentLatency";
+import { useHostRuntime } from "./hooks/useHostRuntime";
 import {
   ControllerPreferences,
   type DeviceStreamPreferences,
   loadControllerPrefs,
+  needsDesktopRole,
   LocalHostConfig,
   saveControllerPrefs,
   LOCAL_CONTROLLER_KEY,
@@ -70,10 +77,17 @@ async function localIdentity() {
   return { name: info?.hostname || (isApplePlatform() ? "Mac" : "Desktop"), os: info?.os ? desktopPlatform(info) : undefined };
 }
 
-function startHost(deviceId: string, deviceName: string, serviceSync?: "restore" | "login") {
-  return invokeTauriStrict<boolean>("start_host_agent", {
-    token: getStoredToken(), deviceId, deviceName, serverUrl: getServerBaseUrl(), serviceSync,
+async function startHost(deviceId: string, deviceName: string, serviceSync?: "restore" | "login") {
+  const serverUrl = getServerBaseUrl();
+  const session = getStoredToken();
+  const { token } = await fetchHostCredential(deviceId);
+  if (!token?.startsWith("xdh1.") || serverUrl !== getServerBaseUrl() || !session || session !== getStoredToken()) {
+    throw new Error(tr("serviceLoginRequired"));
+  }
+  const started = await invokeTauriStrict<boolean>("start_host_agent", {
+    token, deviceId, deviceName, serverUrl, serviceSync,
   });
+  return started ? token : null;
 }
 
 export function App() {
@@ -96,26 +110,31 @@ export function App() {
   const syncServer = user ? getServerBaseUrl() : "";
   const userID = user?.id;
   const preferenceScope = userID ? accountScope(syncServer, userID) : "";
+  const recentLatency = useRecentLatency(isSubWindow ? "" : preferenceScope);
+  const changingOwner = !!hostConfig.account_access_scope && hostConfig.account_access_scope !== preferenceScope;
+  const needsRole = mode === "desktop" && !isSubWindow && needsDesktopRole(hostConfig, preferenceScope);
+  useEffect(() => {
+    if (!isSubWindow && preferenceScope) return listenForStreamEvents();
+  }, [isSubWindow, preferenceScope]);
   const forwardLifecycle = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow || !authReady) return;
-    const credentials = userID && { server: syncServer, userId: userID, token: getStoredToken() };
+    const credentials = !needsRole && userID && { server: syncServer, userId: userID, token: getStoredToken() };
     forwardLifecycle.current = forwardLifecycle.current.then(() => credentials
       ? invokeTauri("start_port_forward", credentials)
       : invokeTauri("stop_port_forward"));
     if (credentials) return watchForwardTemplates(preferenceScope, forwardLifecycle.current);
-  }, [mode, isSubWindow, authReady, userID, syncServer, preferenceScope]);
-  const [activeTab, setActiveTab] = useState<NavTab>("devices");
+  }, [mode, isSubWindow, authReady, userID, syncServer, preferenceScope, needsRole]);
+  const [selectedTab, setActiveTab] = useState<NavTab>();
   const [aboutRequest, setAboutRequest] = useState(0);
-  const [initialGuide, setInitialGuide] = useState(false);
-  const [syncReady, setSyncReady] = useState(false);
+  const [guidePending, setGuidePending] = useState(false);
+  const [showTools, setShowTools] = useState(false);
+  const [setupAddress, setSetupAddress] = useState<string>();
+  const initialGuide = mode === "desktop" && !isSubWindow && guidePending && hostConfig.desktop_role === "host";
+  // A delayed sync may change the default page. It must not override a user's navigation.
+  const activeTab = selectedTab ?? (initialGuide ? "guide" : "devices");
   const [syncError, setSyncError] = useState("");
   const [protocolMismatch, setProtocolMismatch] = useState(false);
-  useEffect(() => {
-    if (mode !== "desktop" || isSubWindow || !authReady || !user || !syncReady || !needsOnboarding()) return;
-    setInitialGuide(true);
-    setActiveTab("guide");
-  }, [mode, isSubWindow, authReady, syncReady, user?.id]);
   const { devices, deviceListStatus, refreshDevices, hidePreview, resetDevices } = useDeviceList();
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
@@ -123,7 +142,7 @@ export function App() {
     if (!userID) return;
     const update = () => {
       setPrefs(loadControllerPrefs());
-      setSyncReady(accountSyncLoaded());
+      setGuidePending(accountSyncLoaded() && needsOnboarding());
       setSyncError(accountSyncError());
       const cloud = accountPreferenceFields();
       setTheme(cloud.theme === "light" || cloud.theme === "dark" ? cloud.theme : "system");
@@ -141,46 +160,15 @@ export function App() {
   }, [userID, syncServer]);
   const [hostServiceDraft, setHostServiceDraft] = useState<Partial<LocalHostConfig>>({});
   const [hostServiceBusy, setHostServiceBusy] = useState(false);
-  const [hostRunning, setHostRunning] = useState<boolean | null>(null);
-  const [winSvc, setWinSvc] = useState<WinServiceStatus | null>(null);
   const [serviceSyncFailed, setServiceSyncFailed] = useState(false);
   const interactiveLogin = useRef(false);
-  const [hostNeedsSetup, setHostNeedsSetup] = useState(false);
-  useEffect(() => {
-    if (mode !== "desktop" || isSubWindow || !user || hostServiceBusy) return;
-    let cancelled = false;
-    let busy = false;
-    const check = async () => {
-      if (busy || document.hidden) return;
-      busy = true;
-      const platform = localPlatform();
-      const service = platform === "windows" ? await invokeTauri<WinServiceStatus>("get_windows_service_status") : null;
-      const [running, missingSetup] = await Promise.all([
-        service?.running || invokeTauri<boolean>("host_agent_running"),
-        hostConfig.allow_remote_control && platform === "macos"
-          ? invokeTauri<MacPermissions>("get_macos_permissions")
-            .then(permissions => Boolean(permissions?.supported && (!permissions.screen_recording || !permissions.accessibility)))
-          : Boolean(service && !service.running),
-      ]);
-      if (!cancelled) {
-        setHostRunning(running);
-        setWinSvc(prev => prev?.running === service?.running && prev?.installed === service?.installed ? prev : service);
-        setHostNeedsSetup(missingSetup);
-      }
-      busy = false;
-    };
-    void check();
-    const timer = window.setInterval(check, 5000);
-    window.addEventListener("focus", check);
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", check);
-      document.removeEventListener("visibilitychange", check);
-    };
-  }, [mode, isSubWindow, user, hostConfig.allow_remote_control, hostServiceBusy]);
+  const confirmedHostScope = useRef("");
+  const { hostRunning, setHostRunning, winSvc, setWinSvc, hostNeedsSetup, macAccess } = useHostRuntime(
+    mode === "desktop" && !isSubWindow && Boolean(user) && !hostServiceBusy && !needsRole,
+    hostConfig.allow_remote_control,
+  );
 
+  const [assistanceCode, setAssistanceCode] = useState<string>();
   const [activeStreamDevice, setActiveStreamDevice] = useState<(Pick<Device, "id" | "name" | "os"> & { viewOnly?: boolean }) | null>(null);
   const [activeToolTarget, setActiveToolTarget] = useState<{ device: Pick<Device, "id" | "name" | "os">; tool: HeadlessMode; returnToStream?: boolean } | null>(null);
   useEffect(() => {
@@ -215,10 +203,10 @@ export function App() {
     return () => { disposed = true; window.removeEventListener("focus", syncNotice); listeners.forEach(stop => stop()); };
   }, [mode, isSubWindow, preferenceScope]);
   const [registeredIdentity, setDesktopIdentity] = useState<{ scope: string; identity: LocalDeviceIdentity }>();
-  const desktopIdentity = registeredIdentity?.scope === preferenceScope ? registeredIdentity.identity : undefined;
+  const desktopIdentity = !needsRole && registeredIdentity?.scope === preferenceScope ? registeredIdentity.identity : undefined;
   const [desktopIdentityError, setDesktopIdentityError] = useState("");
   useEffect(() => {
-    if (mode !== "desktop" || isSubWindow || !preferenceScope) return;
+    if (mode !== "desktop" || isSubWindow || !preferenceScope || needsRole) return;
     let active = true;
     const token = getStoredToken();
     const stillCurrent = () => active && token === getStoredToken() && syncServer === getServerBaseUrl();
@@ -229,10 +217,10 @@ export function App() {
       if (stillCurrent()) setDesktopIdentityError(error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
-  }, [mode, isSubWindow, preferenceScope, syncServer]);
+  }, [mode, isSubWindow, preferenceScope, syncServer, needsRole]);
   const localDeviceId = mode === "desktop" ? desktopIdentity?.id ?? "" : getOrCreateLocalDeviceId(preferenceScope);
   const localOnline = localDeviceId && deviceListStatus === "ready" ? devices.find(d => d.id === localDeviceId)?.online ?? null : null;
-  const hostState = hostStatus(hostConfig.allow_remote_control, hostRunning, localOnline);
+  const hostState = hostStatus(hostConfig.allow_remote_control, hostRunning, localOnline, macAccess?.permissions);
   useEffect(() => {
     if (hostState === "online" || winSvc?.installed === false) setServiceSyncFailed(false);
   }, [hostState, winSvc?.installed]);
@@ -279,7 +267,8 @@ export function App() {
             name: localName,
             os,
             version: APP_VERSION,
-            allow_remote_control: hostConfig.allow_remote_control,
+            // Preserve a server-side revocation across automatic desktop restarts.
+            allow_remote_control: hostConfig.allow_remote_control ? undefined : false,
           }));
         } catch (error) {
           if (!(error instanceof ApiError) || error.status !== 403 || error.code !== "device_owned_by_another_account" || !currentAccount()) throw error;
@@ -293,12 +282,19 @@ export function App() {
         void updatePolicies.refresh();
 
         const freshLogin = interactiveLogin.current;
+        const justConfirmed = confirmedHostScope.current === preferenceScope;
+        confirmedHostScope.current = "";
         interactiveLogin.current = false;
+        if (hostConfig.allow_remote_control && registered?.allow_remote_control === false) {
+          setHostConfig(current => ({ ...current, allow_remote_control: false }));
+          void invokeTauri("stop_host_agent");
+          return;
+        }
         if (hostConfig.allow_remote_control) {
-          // Leave live sessions alone. Only the interactive sign-in flow can
-          // replace a previous login for this account on an offline device.
+          // A legacy Windows service may still appear online while it waits
+          // for the approved account credential and new endpoint key.
           const reconcile = localPlatform() === "windows" && registered?.id === localDeviceId
-            && registered.allow_remote_control && registered.online === false;
+            && registered.allow_remote_control && (justConfirmed || registered.online === false);
           const sync = reconcile ? (freshLogin ? "login" : "restore") : undefined;
           try {
             await startHost(localDeviceId, localName, sync);
@@ -396,35 +392,61 @@ export function App() {
   };
 
   const deviceUpdates = useRef(Promise.resolve());
-  const handleHostConfigChange = (next: LocalHostConfig) => hostSettingsStore.save(next, async current => {
-    if (!user || mode !== "desktop" || !localDeviceId) return;
-    if (next.allow_remote_control) {
-      const { name } = await localIdentity();
-      if (!current()) return;
-      await startHost(localDeviceId, name);
-    } else {
-      void invokeTauri("stop_host_agent");
-    }
-    const sync = deviceUpdates.current.then(async () => {
-      if (!current()) return;
-      await updateDevice(localDeviceId, { allow_remote_control: next.allow_remote_control });
-      if (current()) void refreshDevices();
+  const handleHostConfigChange = (config: LocalHostConfig) => {
+    const next: LocalHostConfig = config.allow_remote_control
+      ? { ...config, desktop_role: config.desktop_role === "host" ? "host" : "both", account_access_scope: preferenceScope }
+      : config;
+    return hostSettingsStore.save(next, async current => {
+      if (!user || mode !== "desktop" || !localDeviceId) return;
+      if (!next.allow_remote_control) void invokeTauri("stop_host_agent");
+      const sync = deviceUpdates.current.then(async () => {
+        if (!current()) return;
+        // Only an explicit change to the master switch may restore a revoked grant.
+        if (hostConfig.allow_remote_control !== next.allow_remote_control) {
+          await updateDevice(localDeviceId, { allow_remote_control: next.allow_remote_control });
+          if (!current()) return;
+          void refreshDevices();
+        }
+        if (next.allow_remote_control) {
+          const { name } = await localIdentity();
+          if (!current()) return;
+          const restore = !hostConfig.allow_remote_control && localPlatform() === "windows" && winSvc?.running;
+          try {
+            await startHost(localDeviceId, name, restore ? "restore" : undefined);
+          } catch (error) {
+            if (current() && error instanceof ApiError && error.code === "host_remote_control_disabled") {
+              setHostConfig(state => ({ ...state, allow_remote_control: false }));
+              void invokeTauri("stop_host_agent");
+              void refreshDevices();
+            }
+            throw error;
+          }
+        }
+      });
+      deviceUpdates.current = sync.catch(() => {});
+      await sync;
     });
-    deviceUpdates.current = sync.catch(() => {});
-    await sync;
-  });
+  };
 
   const installService = async (config?: LocalHostConfig) => {
     const token = getStoredToken();
     const current = () => token && token === getStoredToken() && syncServer === getServerBaseUrl();
     if (!current() || !localDeviceId || !hostConfig.allow_remote_control) throw new Error(tr("serviceLoginRequired"));
+    // Persist the locally approved draft before the service reads it. The
+    // explicit service start below replaces the usual background host sync.
+    if (config) {
+      if (!await hostSettingsStore.save(config, async () => {})) throw new Error(tr("saveFailed"));
+      await deviceUpdates.current;
+      if (!current()) throw new Error(tr("serviceLoginRequired"));
+    }
     const { name, os } = await localIdentity();
     if (!current()) throw new Error(tr("serviceLoginRequired"));
     const { device } = await registerDevice({ id: localDeviceId, name, os, version: APP_VERSION });
     if (!current() || device?.id !== localDeviceId || !device.allow_remote_control) throw new Error(tr("serviceLoginRequired"));
-    if (!(await startHost(localDeviceId, name)) || !current()) throw new Error(tr("serviceNotReady"));
+    const credential = await startHost(localDeviceId, name);
+    if (!credential || !current()) throw new Error(tr("serviceNotReady"));
     const result = await invokeTauriStrict<WinServiceStatus>("install_windows_service", {
-      config, session: { serverUrl: syncServer, deviceId: localDeviceId, token },
+      session: { serverUrl: syncServer, deviceId: localDeviceId, token: credential },
     });
     if (!current()) throw new Error(tr("serviceLoginRequired"));
     setServiceSyncFailed(false);
@@ -433,17 +455,20 @@ export function App() {
   };
 
   const handleLogout = () => {
+    confirmedHostScope.current = "";
     interactiveLogin.current = false;
     setHostRunning(null);
     setServiceSyncFailed(false);
     setWinSvc(null);
     void invokeTauri("stop_host_agent");
+    revokeBrowserSession();
     setStoredToken("");
     setUser(null);
-    setInitialGuide(false);
-    setActiveTab("devices");
+    setActiveTab(undefined);
     setAboutRequest(0);
-    setSyncReady(false);
+    setGuidePending(false);
+    setShowTools(false);
+    setSetupAddress(undefined);
     setSyncError("");
     setProtocolMismatch(false);
     setDesktopIdentityError("");
@@ -452,6 +477,7 @@ export function App() {
     resetDevices();
     ++iceRequest.current;
     setIceServers([]);
+    setAssistanceCode(undefined);
     setActiveStreamDevice(null);
     setActiveToolTarget(null);
     setHostServiceDraft({});
@@ -465,7 +491,36 @@ export function App() {
     return () => window.removeEventListener("xdesk:unauthorized", onUnauthorized);
   }, []);
 
-  const handleConnectDevice = (d: Pick<Device, "id" | "name" | "os"> & Partial<Pick<Device, "resolution" | "refresh_rate">>, viewOnly = false) => {
+  const [connectionNotice, setConnectionNotice] = useState<{ error: boolean; text: string }>();
+  const connectionRequest = useRef(0);
+  useEffect(() => {
+    if (!connectionNotice?.error) return;
+    const timer = window.setTimeout(() => setConnectionNotice(undefined), 8000);
+    return () => window.clearTimeout(timer);
+  }, [connectionNotice]);
+  useEffect(() => {
+    ++connectionRequest.current;
+    setConnectionNotice(undefined);
+  }, [preferenceScope]);
+  const withAccountAccess = (device: Pick<Device, "id">, resume: () => void) => {
+    const request = ++connectionRequest.current;
+    const token = getStoredToken();
+    const current = () => request === connectionRequest.current && preferenceScope && preferenceScope === accountSyncOwner()
+      && token === getStoredToken() && syncServer === getServerBaseUrl();
+    setConnectionNotice({ error: false, text: tr("connecting") });
+    void prepareConnection(device.id).then(() => {
+      if (!current()) return;
+      setConnectionNotice(undefined);
+      resume();
+    }, error => {
+      if (!current()) return;
+      const text = error instanceof ApiError
+        ? [404, 405, 409, 426].includes(error.status) ? tr("accountAccessUpgrade") : error.message
+        : !globalThis.crypto?.subtle ? tr("assistSecure") : tr("accountAccessFailed");
+      setConnectionNotice({ error: true, text });
+    });
+  };
+  const handleConnectDevice = (d: Pick<Device, "id" | "name" | "os"> & Partial<Pick<Device, "resolution" | "refresh_rate">>, viewOnly = false) => withAccountAccess(d, () => {
     updateDevicePreference(d.id, { connectedAt: Date.now() });
     const openStream = () => openDisplayWindow(mode, d, { viewOnly }).catch(() => setActiveStreamDevice({ ...d, viewOnly }));
     if (mode === "desktop") {
@@ -503,7 +558,7 @@ export function App() {
       return;
     }
     void openStream();
-  };
+  });
 
   const closeWindow = () => {
     if (mode === "desktop") void invokeTauri("close_current_window");
@@ -511,9 +566,15 @@ export function App() {
   };
 
   const handleOpenTool = (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => {
-    // Forwarding changes are restricted to dedicated desktop tool windows.
-    void openToolWindow(mode, device, tool, { notify: tool === "port_forward" ? notify : undefined }).then((opened) => {
-      if (!opened && tool !== "port_forward") setActiveToolTarget({ device, tool });
+    // The forwarding daemon verifies the host when a rule is enabled.
+    if (tool === "port_forward") {
+      void openToolWindow(mode, device, tool, { notify });
+      return;
+    }
+    withAccountAccess(device, () => {
+      void openToolWindow(mode, device, tool).then((opened) => {
+        if (!opened) setActiveToolTarget({ device, tool });
+      });
     });
   };
 
@@ -529,6 +590,7 @@ export function App() {
     return (
       <LoginPage
         mode={mode}
+        hostAllowed={mode === "desktop" && !isSubWindow && hostConfig.allow_remote_control}
         health={health}
         theme={theme}
         onThemeChange={setTheme}
@@ -536,9 +598,36 @@ export function App() {
         checkingHealth={checkingHealth}
         onRetry={refreshHealth}
         onServerUrlChange={acceptServerHealth}
-        onSuccess={(u) => { interactiveLogin.current = true; setUser(u); }}
+        onSuccess={(u, _, address) => { interactiveLogin.current = true; setSetupAddress(address); setUser(u); }}
       />
     );
+  }
+
+  if (needsRole) {
+    return <DesktopRoleChoice changingOwner={changingOwner} onLogout={handleLogout} onChoose={async role => {
+      const next: LocalHostConfig = {
+        ...hostConfig,
+        ...(changingOwner && {
+          allow_terminal: false, disable_files: true, launchers: [],
+          port_forward: { ...hostConfig.port_forward, enabled: false },
+        }),
+        desktop_role: role,
+        allow_remote_control: role !== "controller",
+        account_access_scope: role === "controller" ? null : preferenceScope,
+      };
+      // Registration must see only a choice that passed native approval and reached disk.
+      try {
+        await invokeTauriStrict("update_host_config", { config: next });
+        const saved = changingOwner ? await invokeTauriStrict<LocalHostConfig>("get_host_config") : next;
+        if (!preferenceScope || preferenceScope !== accountSyncOwner() || syncServer !== getServerBaseUrl()) return false;
+        confirmedHostScope.current = saved.allow_remote_control ? preferenceScope : "";
+        setHostConfig(saved);
+        setActiveTab(role === "host" ? "guide" : "devices");
+        return true;
+      } catch {
+        return false;
+      }
+    }} />;
   }
 
   const resolvedToolTarget = activeToolTarget ?? (toolWindowTarget
@@ -576,22 +665,23 @@ export function App() {
     );
   }
 
-  const streamTarget = activeStreamDevice ?? (streamDeviceId
-    ? devices.find((d) => d.id === streamDeviceId) ?? { id: streamDeviceId, name: streamDeviceId, os: "" }
-    : null);
+  const streamTarget = activeStreamDevice ?? (streamDeviceId ? { id: streamDeviceId, name: streamDeviceId, os: "" } : null);
 
   if (streamTarget) {
+    // Keep inline fallback windows in sync with live host permissions too.
+    // A temporary assistance guest has no account device to look up.
+    const device = assistanceCode ? streamTarget : devices.find(d => d.id === streamTarget.id) ?? streamTarget;
     return (
       <PageBoundary fallback={<WindowLoading dark />}>
         <StreamPage
           key={streamTarget.id}
           mode={mode}
-          device={streamTarget}
+          device={device}
+          assistanceCode={assistanceCode}
           initialViewOnly={activeStreamDevice?.viewOnly}
           iceServers={iceServers}
           prefs={preferencesForDevice(streamTarget.id, prefs)}
-          onDevicePrefsChange={stream => { updateDevicePreference(streamTarget.id, { stream }); }}
-          onTransportPrefChange={transportMode => handlePrefsChange({ ...prefs, transportMode })}
+          onDevicePrefsChange={assistanceCode ? undefined : stream => { updateDevicePreference(streamTarget.id, { stream }); }}
           onDisconnect={() => {
             if (streamDeviceId) {
               if (window.parent !== window) {
@@ -601,6 +691,7 @@ export function App() {
               closeWindow();
               return;
             }
+            setAssistanceCode(undefined);
             setActiveStreamDevice(null);
           }}
         />
@@ -608,16 +699,20 @@ export function App() {
     );
   }
 
-  const closeInitialGuide = (tab: NavTab, section?: "about") => {
+  const welcome = mode === "web" && activeTab === "devices" && !devices.length && !showTools && deviceListStatus !== "error";
+  const navigate = (tab: NavTab, section?: "about") => {
     setAboutRequest(current => section === "about" ? current + 1 : 0);
-    if (initialGuide && tab !== "guide") {
-      completeOnboarding();
-      setInitialGuide(false);
-    }
     setActiveTab(tab);
+  };
+  // "Later", checking permissions and ordinary navigation all keep setup
+  // available. Only the guide's explicit finish action writes to the account.
+  const finishGuide = () => {
+    if (initialGuide) completeOnboarding();
+    navigate("devices");
   };
   const hostSettings = mode === "desktop" && (
     <LocalHostPage
+      health={health}
       hostState={hostState}
       winSvc={winSvc}
       setWinSvc={setWinSvc}
@@ -640,8 +735,9 @@ export function App() {
     <UpdatePolicyContext.Provider value={updatePolicies}>
       <AppShell
         mode={mode}
+        onShowTools={welcome ? () => setShowTools(true) : undefined}
         activeTab={activeTab}
-        onTabChange={closeInitialGuide}
+        onTabChange={navigate}
         theme={theme}
         onThemeChange={next => updateAccountSync({ theme: next })}
         devices={devices}
@@ -651,6 +747,10 @@ export function App() {
         hostState={hostState}
         guideNeedsAttention={mode === "desktop" && hostConfig.allow_remote_control && (hostState === "stopped" || hostState === "offline" || hostNeedsSetup || serviceSyncFailed)}
       >
+        {connectionNotice && <p role={connectionNotice.error ? "alert" : "status"}
+          className={`mb-3 rounded-md px-3 py-2 text-xs ${connectionNotice.error ? "bg-error-surface text-error-text" : "bg-muted text-muted-foreground"}`}>
+          {connectionNotice.text}
+        </p>}
         {hostSettingsStore.error && (activeTab === "local-host" || activeTab === "guide") && (
           <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text">{tr(hostSettingsStore.error)}</p>
         )}
@@ -660,15 +760,25 @@ export function App() {
             {activeTab === "devices" && (
               <DevicesPage
                 mode={mode}
+                welcome={welcome}
+                setupAddress={setupAddress}
                 devices={devices}
                 loading={deviceListStatus === "loading"}
                 loadFailed={deviceListStatus === "error"}
                 localDeviceId={localDeviceId}
                 serverVersion={health?.version}
+                hostState={hostState}
+                macAccess={macAccess}
+                recentLatency={recentLatency}
+                onResumeGuide={initialGuide ? () => navigate("guide") : undefined}
                 onRefresh={refreshDevices}
+                onAssist={code => {
+                  setAssistanceCode(code);
+                  setActiveStreamDevice({ id: "assistance", name: tr("assistance"), os: "desktop" });
+                }}
                 onConnect={handleConnectDevice}
                 onOpenTool={handleOpenTool}
-                onOpenHostSettings={() => closeInitialGuide("local-host")}
+                onOpenHostSettings={() => navigate("local-host")}
               />
             )}
             {activeTab === "stream-input" && (
@@ -677,7 +787,7 @@ export function App() {
             {activeTab === "local-host" && hostSettings}
             {activeTab === "guide" && (
               <OnboardingPage mode={mode} health={health} onRefreshHealth={refreshHealth}
-                firstRun={initialGuide} onNavigate={closeInitialGuide}
+                firstRun={initialGuide} onNavigate={navigate} onFinish={finishGuide} macAccess={macAccess}
                 hostAllowed={hostConfig.allow_remote_control}
                 onHostAllowed={allowed => handleHostConfigChange({ ...hostConfig, allow_remote_control: allowed })} />
             )}
@@ -687,8 +797,12 @@ export function App() {
                 key={user.id}
                 aboutRequest={aboutRequest}
                 user={user}
-                serverVersion={health?.version}
+                health={health}
                 onIceConfigUpdated={refreshIce}
+                signOutHost={mode === "desktop" ? {
+                  scope: preferenceScope, deviceId: localDeviceId, windowsService: winSvc?.installed,
+                  onManage: () => navigate("local-host"),
+                } : undefined}
                 onLogout={handleLogout}
               />
             )}

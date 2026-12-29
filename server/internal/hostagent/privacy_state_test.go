@@ -108,3 +108,16 @@ func TestDirectCandidateInheritsLiveDesktopPrivacy(t *testing.T) {
 	a.handleControlPacket(candidate, []byte(`{"type":"stream.promote"}`))
 	read(true)
 }
+
+func TestEmergencyPrivacyOffRestoresLocalAudio(t *testing.T) {
+	a := NewAgent(Config{DeviceID: "host"})
+	a.privacyActive.Store(true)
+	restores := 0
+	a.mute = localMute{active: true, restore: func() error { restores++; return nil }}
+	previous := privacyOwner.Swap(a)
+	defer privacyOwner.Store(previous)
+	emergencyPrivacyOff()
+	if a.privacyActive.Load() || a.mute.active || restores != 1 {
+		t.Fatal("emergency privacy exit did not restore local audio")
+	}
+}

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/qstream"
 )
 
@@ -40,7 +42,7 @@ func TestMain(m *testing.M) {
 }
 
 func (liveSink) WriteSample(media.Sample) error { return nil }
-func (liveSink) writeTracked(s media.Sample, first *atomic.Bool) error {
+func (liveSink) WriteTracked(s media.Sample, first *atomic.Bool) error {
 	if qstream.ContainsIDR(s.Data, false) {
 		first.Store(true)
 	}
@@ -305,6 +307,8 @@ func TestMacConcurrentCaptureLive(t *testing.T) {
 			t.Fatal("capture outlived shutdown")
 		}
 	}
-	macCaptureTargets.Range(func(k, v any) bool { t.Errorf("stale capture %v", k); return true })
+	if n := capture.ActiveMacCaptures(); n != 0 {
+		t.Errorf("%d active capture callbacks after shutdown", n)
+	}
 	t.Logf("shutdown with active captures in %s", time.Since(start).Round(time.Millisecond))
 }

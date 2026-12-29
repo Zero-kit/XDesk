@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { isApplePlatform, primaryShortcut, streamShortcuts, ClientMode } from "../../lib/platform";
 import { desktopHostOs } from "./streamHost";
+import { canCaptureMicrophone, type RemoteTools } from "../../lib/remoteTools";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 import { readStreamSetting, writeStreamSetting } from "../../lib/streamStorage";
 import { ConfirmDialog, SegmentedControl, WindowControls } from "../ui";
@@ -38,11 +39,13 @@ interface StreamHudBarProps {
     mode: ClientMode;
     deviceName: string;
     deviceOs?: string;
+    tools: RemoteTools;
     canSendCAD?: boolean;
     viewOnly?: boolean;
     fixedViewOnly?: boolean;
     onToggleViewOnly?: () => void;
     connState: "connecting" | "connected" | "error";
+    recovering?: boolean;
     hudCollapsed: boolean;
     onHudCollapsedChange: (v: boolean) => void;
     onSendShortcut: (combo: string) => void;
@@ -101,8 +104,6 @@ interface StreamHudBarProps {
     pointerLocked: boolean;
   };
   quality: {
-    transportModePref: ControllerPreferences["transportMode"];
-    onTransportPrefChange: (next: ControllerPreferences["transportMode"]) => void;
     chroma444: boolean;
     chromaPending: boolean;
     onToggleChroma444: () => void;
@@ -132,11 +133,13 @@ export function StreamHudBar({
     mode,
     deviceName,
     deviceOs,
+    tools,
     canSendCAD,
     viewOnly = false,
     fixedViewOnly = false,
     onToggleViewOnly,
     connState,
+    recovering,
     hudCollapsed,
     onHudCollapsedChange,
     onSendShortcut,
@@ -195,8 +198,6 @@ export function StreamHudBar({
     pointerLocked,
   },
   quality: {
-    transportModePref,
-    onTransportPrefChange,
     chroma444,
     chromaPending,
     onToggleChroma444,
@@ -389,7 +390,8 @@ export function StreamHudBar({
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 pr-2 border-r border-border">
               <span
-                className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-warning"}`}
+                data-tip={connected ? tr(recovering ? "recoveringVideo" : viewOnly ? "streamViewReady" : "streamInputReady") : undefined}
+                className={`w-2 h-2 rounded-full shrink-0 ${connected && !recovering ? "bg-online" : connState === "error" ? "bg-error" : "bg-warning"}`}
               />
               <span
                 className="max-w-[160px] truncate text-[13px] text-card-foreground font-semibold"
@@ -397,6 +399,9 @@ export function StreamHudBar({
               >
                 {deviceName}
               </span>
+              {canControl && !recovering && (
+                <span className="hidden md:inline whitespace-nowrap text-[11px] text-online">{tr("streamInputActive")}</span>
+              )}
             </div>
 
             {onToggleViewOnly && (
@@ -580,7 +585,7 @@ export function StreamHudBar({
               <span>{tr("audio")}</span>
             </button>
 
-            {!viewOnly && (
+            {!viewOnly && (micOn || micPending || canCaptureMicrophone()) && (
               <button
                 type="button"
                 disabled={connState !== "connected"}
@@ -602,14 +607,16 @@ export function StreamHudBar({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onToggleFullscreen}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-muted text-card-foreground text-[12px] font-medium"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>{tr("fullScreen")}</span>
-            </button>
+            {document.fullscreenEnabled && typeof Element.prototype.requestFullscreen === "function" && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-muted text-card-foreground text-[12px] font-medium"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>{tr("fullScreen")}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -678,6 +685,7 @@ export function StreamHudBar({
             <StreamHudExpandedPanel
               session={{
                 fixedProfile: fixedViewOnly,
+                tools,
                 viewOnly,
                 connState,
                 showMetrics,
@@ -706,11 +714,9 @@ export function StreamHudBar({
               quality={{
                 chroma444,
                 chromaPending,
-                transportModePref,
                 activeDisplay,
                 applied,
                 onToggleChroma444,
-                onTransportPrefChange,
                 onQualityChange,
                 onFpsCapChange,
               }}

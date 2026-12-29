@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 	"unsafe"
+
+	hostinput "xdesk/server/internal/hostagent/input"
 )
 
 type iconInfo struct {
@@ -49,7 +51,7 @@ const winCursorRefreshInterval = 150 * time.Millisecond
 type winCursorSnapshot struct {
 	handle uintptr
 	at     time.Time
-	image  CursorImage
+	image  hostinput.CursorImage
 	ok     bool
 }
 
@@ -62,9 +64,9 @@ func (c winCursorSnapshot) fresh(handle uintptr, now time.Time) bool {
 	return handle == c.handle && !c.at.IsZero() && now.Sub(c.at) < winCursorRefreshInterval
 }
 
-func captureCursorImage(handle uintptr) (CursorImage, bool) {
+func captureCursorImage(handle uintptr) (hostinput.CursorImage, bool) {
 	if handle == 0 {
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 	winCursorCache.Lock()
 	defer winCursorCache.Unlock()
@@ -77,10 +79,10 @@ func captureCursorImage(handle uintptr) (CursorImage, bool) {
 	return out, ok
 }
 
-func readWinCursorImage(handle uintptr, previous CursorImage) (CursorImage, bool) {
+func readWinCursorImage(handle uintptr, previous hostinput.CursorImage) (hostinput.CursorImage, bool) {
 	var ii iconInfo
 	if r, _, _ := procGetIconInfo.Call(handle, uintptr(unsafe.Pointer(&ii))); r == 0 {
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 	defer func() {
 		if ii.HbmMask != 0 {
@@ -92,21 +94,21 @@ func readWinCursorImage(handle uintptr, previous CursorImage) (CursorImage, bool
 	}()
 	if ii.HbmColor == 0 {
 		// Monochrome cursor (e.g. I-beam XOR mask) — fall back to shape string.
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 
 	var bm bitmapInfoStruct
 	if r, _, _ := procGetObjectW.Call(ii.HbmColor, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm))); r == 0 {
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 	w, h := int(bm.BmWidth), int(bm.BmHeight)
 	if w <= 0 || h <= 0 || w > 128 || h > 128 {
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 
 	hdc, _, _ := procCreateCompatibleDC.Call(0)
 	if hdc == 0 {
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 	defer func() { _, _, _ = procDeleteDC.Call(hdc) }()
 
@@ -119,7 +121,7 @@ func readWinCursorImage(handle uintptr, previous CursorImage) (CursorImage, bool
 	}
 	buf := make([]byte, w*h*4)
 	if r, _, _ := procGetDIBits.Call(hdc, ii.HbmColor, 0, uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bih)), 0); r != uintptr(h) {
-		return CursorImage{}, false
+		return hostinput.CursorImage{}, false
 	}
 
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
@@ -141,7 +143,7 @@ func readWinCursorImage(handle uintptr, previous CursorImage) (CursorImage, bool
 
 	// Only treat a cursor as transparent when both alpha and RGB are completely zero;
 	// legacy masked cursors store RGB with alpha=0 and must not trigger 3D lock.
-	out := CursorImage{
+	out := hostinput.CursorImage{
 		HotX:  int(ii.XHotspot),
 		HotY:  int(ii.YHotspot),
 		W:     w,
@@ -149,13 +151,13 @@ func readWinCursorImage(handle uintptr, previous CursorImage) (CursorImage, bool
 		Empty: !hasVisible && !hasAnyColor,
 	}
 	if hasVisible {
-		out.Hash = cursorImageHash(img.Pix, out.HotX, out.HotY, w, h)
+		out.Hash = hostinput.CursorImageHash(img.Pix, out.HotX, out.HotY, w, h)
 		if out.Hash == previous.Hash {
 			return previous, true
 		}
 		var pngBuf bytes.Buffer
 		if err := png.Encode(&pngBuf, img); err != nil {
-			return CursorImage{}, false
+			return hostinput.CursorImage{}, false
 		}
 		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
 	}

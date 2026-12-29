@@ -6,7 +6,7 @@ import { Activity, ChevronDown, ChevronUp, KeyRound, Trash2, UserPlus } from "lu
 import { Button, Card, Input, SettingRow, Switch } from "../ui";
 import { useSettingsPanelActive } from "../SettingsTabs";
 import { useSubmitLock } from "../../hooks/useSubmitLock";
-import { passwordTooLong } from "../../lib/password";
+import { passwordError } from "../../lib/password";
 import {
   adminCreateUser,
   adminDeleteUser,
@@ -170,8 +170,9 @@ export function AdminServerSection({
     e.preventDefault();
     if (loadingAdmin) return;
     await userSubmit.run(async (signal) => {
-      if (passwordTooLong(newUserPw)) {
-        setUserMsg({ kind: "error", text: () => tr("passwordTooLong") });
+      const issue = passwordError(newUserPw, true);
+      if (issue) {
+        setUserMsg({ kind: "error", text: () => tr(issue) });
         return;
       }
       setUserMsg(null);
@@ -192,12 +193,9 @@ export function AdminServerSection({
   };
 
   const handleResetUserPw = async (targetId: string) => {
-    if (resetPwDraft.length < 6) {
-      setUserMsg({ kind: "error", text: () => tr("resetPasswordTooShort") });
-      return;
-    }
-    if (passwordTooLong(resetPwDraft)) {
-      setUserMsg({ kind: "error", text: () => tr("passwordTooLong") });
+    const issue = passwordError(resetPwDraft, true);
+    if (issue) {
+      setUserMsg({ kind: "error", text: () => tr(issue) });
       return;
     }
     await userSubmit.run(async (signal) => {
@@ -490,11 +488,10 @@ export function AdminServerSection({
             <Input
               type="password"
               required
-              minLength={6}
               value={newUserPw}
               readOnly={userSubmit.pending}
               onChange={(e) => setNewUserPw(e.target.value)}
-              placeholder={tr("atLeast6Characters")}
+              placeholder={tr("atLeast15Characters")}
             />
           </label>
           <Button type="submit" variant="primary" size="md" disabled={userActionsDisabled}>
@@ -522,11 +519,11 @@ export function AdminServerSection({
                   <>
                     <Input
                       type="password"
-                      aria-label={tr("newPassword6Characters")}
+                      aria-label={tr("newPassword15Characters")}
                       value={resetPwDraft}
                       readOnly={userSubmit.pending}
                       onChange={(e) => setResetPwDraft(e.target.value)}
-                      placeholder={tr("newPassword6Characters")}
+                      placeholder={tr("newPassword15Characters")}
                       className="h-7 w-40 min-w-0 max-w-full px-2 py-0 text-[12px]"
                     />
                     <Button variant="primary" size="xs" disabled={userActionsDisabled} onClick={() => void handleResetUserPw(u.id)}>

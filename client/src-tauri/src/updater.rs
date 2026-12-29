@@ -1,13 +1,13 @@
 pub(crate) mod commands;
 mod http;
-pub(crate) fn receipt_agent(insecure_tls: bool) -> Result<ureq::Agent, String> { http::receipt_agent(insecure_tls) }
+pub(crate) fn receipt_agent(local_bridge: bool) -> Result<ureq::Agent, String> { http::receipt_agent(local_bridge) }
 mod install;
 mod verify;
 
 use self::http::{get_response, get_text, update_log};
 pub use self::install::launch_silent_installer;
-use self::verify::verify_release_sha256;
-pub(crate) use self::verify::compute_file_sha256;
+use self::verify::verify_release_signature;
+pub(crate) use self::verify::{compute_file_sha256, installed_build_id};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
@@ -33,6 +33,9 @@ pub struct ReleaseAssetInfo {
 #[derive(Serialize)]
 pub struct LatestReleaseInfo {
     pub tag_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_build_id: Option<&'static str>,
+    pub is_rebuild: bool,
     pub release_url: String,
     pub notes: Option<String>,
     pub important: bool,
@@ -96,6 +99,8 @@ fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
         .collect();
     LatestReleaseInfo {
         tag_name: rel.tag_name,
+        current_build_id: installed_build_id(),
+        is_rebuild: false,
         release_url,
         notes: rel.notes,
         important: rel.important,
@@ -200,6 +205,100 @@ fn preview_channel_selects_by_version_and_excludes_drafts() {
     );
 }
 
+fn check_rebuild(
+    info: &mut LatestReleaseInfo,
+    platform: &str,
+    read_checksum: impl FnOnce(&str) -> Option<String>,
+) {
+    if info.tag_name.strip_prefix('v') != Some(env!("CARGO_PKG_VERSION"))
+        || info.current_build_id.is_none()
+    {
+        return;
+    }
+    let name = format!("SHA256SUMS-{platform}.txt");
+    let url = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{}/{name}",
+        info.tag_name
+    );
+    let Some(asset) = info
+        .assets
+        .iter_mut()
+        .find(|a| a.name == name && a.download_url == url)
+    else {
+        return;
+    };
+    // This header only announces availability. Installation independently
+    // rechecks the build number bound to the signed package digest.
+    let Some(text) = read_checksum(&url) else {
+        return;
+    };
+    let Some(id) = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# XDesk build: "))
+    else {
+        return;
+    };
+    let Some(order) = verify::build_order(id) else {
+        return;
+    };
+    asset.build_id = Some(id.to_owned());
+    info.is_rebuild = verify::is_newer_build(info.current_build_id, order);
+}
+
+#[test]
+fn retried_platform_jobs_compare_only_their_native_build() {
+    let tag = concat!("v", env!("CARGO_PKG_VERSION"));
+    let platforms = ["windows", "macos", "linux"];
+    let assets: Vec<_> = platforms.iter().map(|os| {
+        let name = format!("SHA256SUMS-{os}.txt");
+        serde_json::json!({
+            "name": name,
+            "browser_download_url": format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{name}"),
+        })
+    }).collect();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "releases": [{ "tag_name": tag, "is_rebuild": true, "current_build_id": "1-1", "assets": assets }],
+    }).to_string();
+    for os in platforms {
+        let name = format!("SHA256SUMS-{os}.txt");
+        for (installed, available, newer) in [
+            (Some("52528238397-4"), Some("52528238397-4"), false),
+            (Some("52528238397-4"), Some("52528238397-2"), false),
+            (Some("52528238397-4"), Some("52528238397-10"), true),
+            (Some("99-12"), Some("100-1"), true),
+            (Some("100-1"), Some("99-12"), false),
+            (None, Some("100-1"), false),
+            (Some("100-1"), None, false),
+            (Some("100-1"), Some("100-02"), false),
+        ] {
+            let mut info = select_manifest_release(&manifest, true).unwrap();
+            assert_eq!(info.current_build_id, installed_build_id());
+            assert!(!info.is_rebuild);
+            info.current_build_id = installed;
+            check_rebuild(&mut info, os, |url| {
+                assert!(url.ends_with(&name));
+                available.map(|id| format!("# XDesk build: {id}\r\n"))
+            });
+            assert_eq!(
+                info.is_rebuild, newer,
+                "{os} {installed:?} -> {available:?}"
+            );
+            assert!(info
+                .assets
+                .iter()
+                .all(|a| a.build_id.is_none() || a.name == name));
+            if newer {
+                assert_eq!(
+                    info.assets.iter().find_map(|a| a.build_id.as_deref()),
+                    available
+                );
+            }
+        }
+    }
+}
+
 pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> {
     update_log(&format!("check client={}", env!("CARGO_PKG_VERSION")));
     let (owner, repo) = GITHUB_REPO.split_once('/').expect("validated repository");
@@ -209,27 +308,9 @@ pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> 
     let mut info = select_manifest_release(&body, preview)?;
     info.manifest = Some(body);
 
-    if info.tag_name.trim_start_matches('v') == env!("CARGO_PKG_VERSION") {
-        let platform = if cfg!(target_os = "windows") {
-            "windows"
-        } else if cfg!(target_os = "macos") {
-            "macos"
-        } else {
-            "linux"
-        };
-        let checksum_name = format!("SHA256SUMS-{platform}.txt");
-        if let Some(asset) = info.assets.iter_mut().find(|asset| asset.name == checksum_name) {
-            asset.build_id = match get_text("desktop build identity", &asset.download_url, 4, 8) {
-                Ok(text) => text
-                    .lines()
-                    .find_map(|line| line.strip_prefix("# XDesk build: "))
-                    .map(str::trim)
-                    .map(str::to_owned),
-                // Avoid offering a rebuild while the corresponding manifest is unavailable.
-                Err(_) => Some(String::new()),
-            };
-        }
-    }
+    check_rebuild(&mut info, std::env::consts::OS, |url| {
+        get_text("desktop build identity", url, 4, 8).ok()
+    });
 
     update_log(&format!(
         "check tag={} assets={}",
@@ -288,13 +369,12 @@ fn installer_matches_arch(name: &str, arch: &str, default_arch: &str) -> bool {
 
 pub fn current_update_digest(url: &str, preview: bool) -> Result<String, String> {
     let release = check_latest_release(preview)?;
-    let version = semver::Version::parse(release.tag_name.trim_start_matches('v')).map_err(|err| err.to_string())?;
-    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|err| err.to_string())?;
-    if !version.cmp_precedence(&current).is_lt() {
+    if verify::permits_update(env!("CARGO_PKG_VERSION"), &release.tag_name, release.is_rebuild) {
         if let Some(digest) = release.assets.iter()
             .find(|asset| {
                 let default_arch = if cfg!(target_os = "macos") { "aarch64" } else { "x86_64" };
                 asset.download_url == url
+                    && url == format!("https://github.com/{GITHUB_REPO}/releases/download/{}/{}", release.tag_name, asset.name)
                     && is_desktop_installer(&asset.name, std::env::consts::OS)
                     && installer_matches_arch(&asset.name, release.arch, default_arch)
             })
@@ -472,7 +552,20 @@ where
         }
     }
 
-    verify_release_sha256(clean_base, &dest)?;
+    verify_release_signature(clean, &dest)?;
 
     Ok(DownloadedInstaller { directory, path: dest })
+}
+
+#[test]
+fn shared_version_ordering() {
+    for line in include_str!("../../../config/testdata/semver.tsv").lines() {
+        let mut fields = line.split('\t');
+        let a = semver::Version::parse(fields.next().unwrap());
+        let b = semver::Version::parse(fields.next().unwrap()).unwrap();
+        match fields.next().unwrap() {
+            "invalid" => assert!(a.is_err(), "{line}"),
+            expected => assert_eq!(a.unwrap().cmp_precedence(&b) as i8, expected.parse::<i8>().unwrap(), "{line}"),
+        }
+    }
 }

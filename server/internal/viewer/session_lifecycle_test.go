@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/fileclipboard"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/clipboard"
 )
 
 func TestSessionCloseBeforeStartPreventsStartup(t *testing.T) {
@@ -38,16 +40,17 @@ func TestSessionStartAndCloseRace(t *testing.T) {
 func TestCloseReleasesSessionWork(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{})
 	link := stream.NewClipboardLink(context.Background(), nil, nil, nil)
-	s.fileClipboard = link
+	s.clipboard.Set(clipboard.Rich)
+	s.clipboard.HandleFile(fileclipboard.ReadyType, nil, func() bool { return true }, func() *stream.ClipboardLink { return link })
 	upload := &fileUpload{id: "pending", ack: make(chan uploadResult, 1)}
 	s.upload.Store(upload)
 	refreshed := false
-	op := &displayOperation{refresh: func() { refreshed = true }, timer: time.AfterFunc(time.Hour, func() {})}
-	s.displayOperation.Store(op)
+	op := s.displayOps.Begin("display.mode", func() { refreshed = true })
+	op.Arm(time.Hour, nil)
 	s.p2pDisconnectTimer = time.AfterFunc(time.Hour, func() {})
 	s.Close()
-	if s.fileClipboard != nil || s.upload.Load() != nil || s.displayOperation.Load() != nil || !refreshed ||
-		op.timer != nil || s.p2pDisconnectTimer != nil {
+	if s.upload.Load() != nil || s.DisplayOperationPending() || !refreshed ||
+		op.Finish() || s.p2pDisconnectTimer != nil {
 		t.Fatal("close left pending session work")
 	}
 	select {

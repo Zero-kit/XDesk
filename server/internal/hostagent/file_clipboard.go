@@ -22,7 +22,7 @@ func (a *Agent) handleFileClipboard(ps *peerSession, kind string, data []byte) b
 	if !strings.HasPrefix(kind, "clipboard.files.") {
 		return false
 	}
-	if a.cfg.DisableFiles || ps.headless || ps.standby.Load() || ps.probing.Load() || ps.rootCtx == nil || ps.rootCtx.Err() != nil {
+	if ps.assistance() || a.cfg.DisableFiles || serviceFileClipboardBlocked() || ps.headless || ps.standby.Load() || ps.probing.Load() || ps.rootCtx == nil || ps.rootCtx.Err() != nil {
 		return true
 	}
 	switch kind {

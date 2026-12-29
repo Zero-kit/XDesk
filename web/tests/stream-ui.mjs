@@ -1,16 +1,12 @@
 // Run after npm run build with the same Playwright setup as i18n-layout.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const css = productionCSS();
+const fixture = await buildFixture(`
     import { createRoot } from "react-dom/client";
     import { useState } from "react";
     import { ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, StreamOverlayContext } from "./src/components/ui";
@@ -32,6 +28,7 @@ const fixture = await build({
     import { StreamStageOverlay } from "./src/components/stream/StreamStageOverlay";
     import { TouchControlBar } from "./src/components/stream/TouchControlBar";
     import { openToolWindow } from "./src/lib/toolWindow";
+    import { remoteTools } from "./src/lib/remoteTools";
     import { useStreamDisplays } from "./src/hooks/useStreamDisplays";
     import { readDisplayEvent } from "./src/lib/displayProtocol";
     import { setLanguage, tr } from "./src/i18n";
@@ -107,12 +104,13 @@ const fixture = await build({
       return <output data-testid="display-session">{session.displays.length}/{session.activeDisplayId}</output>;
     }
     window.showDisplaySession = () => root.render(<DisplaySessionFixture />);
-    window.showTools = ({ lang = "en-US", viewOnly = false, fixed = false, touch = false } = {}) => {
+    window.showTools = ({ lang = "en-US", viewOnly = false, fixed = false, touch = false, policy = {} } = {}) => {
       setLanguage(lang);
       root.render(<StreamHudBar
         key={lang + viewOnly + fixed + touch}
         session={{
           viewOnly,
+          tools: remoteTools({ os: "windows", ...policy }, viewOnly),
           fixedViewOnly: fixed,
           connState: "connected",
           onOpenTool: tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool),
@@ -138,14 +136,14 @@ const fixture = await build({
       <DisplaysMenu anchor={{current: anchor}} onClose={() => {}} displays={[{id:1, name:"Display".repeat(60), is_main:true, is_virtual:true,
         width:3840, height:2160, refresh_rate:120}]} />
       <div className="stream-widgets pointer-events-none">
-        <StreamMetricsOverlay stats={{fps:120, rttMs:1234, videoKbps:65000}}
+        <StreamMetricsOverlay rates={{}} stats={{fps:120, rttMs:1234, videoKbps:65000}}
           fpsCap={120} fpsHistory={[]} expanded={false} />
       </div>
       </div>;
     }
     window.showPanels = () => root.render(<Panels />);
-    window.showHost = () => root.render(<LocalHostPage winSvc={window.hostService} onChange={next => window.savedHost = next} config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
-    window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} recoveryHint="Check the host’s screen recording permission." />);
+    window.showHost = () => root.render(<LocalHostPage winSvc={window.hostService} onChange={next => window.savedHost = next} config={{...DEFAULT_HOST_CONFIG, allow_remote_control: true}} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
+    window.showError = () => root.render(<StreamStageOverlay onRetry={() => {}} connState="error" connError={"x".repeat(500)} recoveryHint="Check the host’s screen recording permission." />);
     window.showConnecting = () => root.render(<StreamStageOverlay connState="connecting" connStage="Connecting fixture" deviceName="Demo" recoveryHint="Check the host’s screen recording permission." />);
     function OverlayFixture() {
       const [open, setOpen] = useState(false);
@@ -254,14 +252,24 @@ const fixture = await build({
       </>);
     };
 
-  ` },
+  `);
+// Chromium can fetch worklet modules outside Playwright route interception.
+const micModule = readFileSync("../server/internal/webui/dist/mic-capture.js");
+const server = createServer((req, res) => {
+  if (req.url === "/mic-capture.js") {
+    res.writeHead(200, { "Content-Type": "text/javascript" });
+    return res.end(micModule);
+  }
+  res.writeHead(200, { "Content-Type": "text/html" });
+  res.end(`<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>`);
 });
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const fixtureOrigin = `http://127.0.0.1:${server.address().port}`;
   const page = await browser.newPage({ viewport: { width: 800, height: 600 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(7000);
-  await page.context().route("**/*", route => route.fulfill({ contentType: "text/html", body:
-    `<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>` }));
   await page.addInitScript(() => {
     window.blockStreamStorage = true;
     window.blockedStreamWrites = [];
@@ -280,7 +288,7 @@ try {
   page.on("pageerror", error => {
     if (error.message.includes("Storage unavailable")) storageErrors.push(error.message);
   });
-  await page.goto("http://localhost/");
+  await page.goto(fixtureOrigin);
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   assert.deepEqual(await page.evaluate(() => [
     '{"type":"audio.prefs"}', '{"type":"system.power"}', "null", "{!", new Uint8Array([1]),
@@ -326,7 +334,7 @@ try {
   const popup = page.waitForEvent("popup");
   await button("Files").click();
   const files = await popup;
-  await files.waitForURL("http://localhost/?files=pc%2F1");
+  await files.waitForURL(fixtureOrigin + "/?files=pc%2F1");
   await files.evaluate(() => {
     window.transfer = "running";
     window.addEventListener("xdesk:activate-tool", () => window.activated = true);
@@ -383,8 +391,35 @@ try {
   const opening = page.waitForEvent("popup");
   await button("Remote terminal").click();
   const terminal = await opening;
-  await terminal.waitForURL("http://localhost/?terminal=pc%2F1");
+  await terminal.waitForURL(fixtureOrigin + "/?terminal=pc%2F1");
   await terminal.close();
+  // Restrict only the advertised tools. An unavailable microphone or embedding
+  // policy must not leave a dead action in the toolbar.
+  await button("Microphone").waitFor();
+  await button("Full screen").waitFor();
+  await page.evaluate(() => {
+    window.originalWorklet = Object.getOwnPropertyDescriptor(window, "AudioWorkletNode");
+    Object.defineProperty(window, "AudioWorkletNode", { configurable: true, value: undefined });
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false });
+    window.showTools({ policy: { files_available: false, terminal_available: true } });
+  });
+  await button("Microphone").waitFor({ state: "detached" });
+  assert.equal(await button("Full screen").count(), 0);
+  await button("Expand tools and quality settings").click();
+  await button("Remote terminal").waitFor();
+  for (const name of ["File manager", "Send files"]) assert.equal(await button(name).count(), 0);
+  assert.equal(await page.locator('.hud-tools input[type="file"]').count(), 0);
+  await page.evaluate(() => window.showTools({ policy: { files_available: true, terminal_available: false } }));
+  await button("Send files").waitFor();
+  await button("File manager").waitFor();
+  assert.equal(await button("Remote terminal").count(), 0);
+  await button("Collapse tools and quality settings").click();
+  await page.evaluate(() => {
+    Object.defineProperty(window, "AudioWorkletNode", window.originalWorklet);
+    delete window.originalWorklet;
+    delete document.fullscreenEnabled;
+  });
+  console.log("Stream tools follow host policy, media support and fullscreen availability.");
   await page.setViewportSize({ width: 1090, height: 720 });
   for (const lang of ["zh-CN", "en-US"]) {
     for (const mode of [{}, { touch: true }, { viewOnly: true }, { viewOnly: true, fixed: true }]) {
@@ -618,8 +653,7 @@ try {
     window.restartCalls = 0;
     window.__TAURI_INTERNALS__ = {invoke: async cmd => {
       if (cmd === "get_macos_permissions") return { supported:true, screen_recording:true, accessibility:true };
-      if (cmd === "get_macos_local_sign_status") return {supported:true, virtual_gamepad:false, can_sign_app:true};
-      if (cmd === "setup_macos_local_sign") return {supported:true, virtual_gamepad:false, can_sign_app:true, app_signed:true};
+      if (cmd === "get_macos_virtual_gamepad") return false;
       if (cmd === "restart_app") window.restartCalls++;
       return null;
     }};
@@ -631,7 +665,7 @@ try {
   assert.equal(await gamepadMapping.getAttribute("aria-checked"), "false");
   await gamepadMapping.click();
   await page.waitForFunction(() => window.savedHost?.mac_gamepad_mapping === true);
-  await button("Set up signing").click();
+  assert.equal(await button("Set up signing").count(), 0);
   const restart = button("Restart XDesk now");
   await restart.click();
   const restartDialog = page.getByRole("dialog", { name: "Restart XDesk now" });
@@ -869,5 +903,6 @@ try {
     JSON.stringify({ borders, floatingColor, dockedColor, popupColor }),
   );
 } finally {
+  server.close();
   await browser.close();
 }

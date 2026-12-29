@@ -90,3 +90,25 @@ func TestScreenCaptureKitIdleRefreshDoesNotCountAsFreeze(t *testing.T) {
 		t.Fatalf("idle allowance leaked to a different pipeline: %v", got)
 	}
 }
+
+func TestVideoWatchDecodePresentLatency(t *testing.T) {
+	var w videoWatch
+	base := time.Unix(2000, 0)
+	for i := 1; i <= 10; i++ {
+		w.packet(base)
+		w.show(base.Add(time.Duration(i*10) * time.Millisecond))
+		base = base.Add(200 * time.Millisecond)
+	}
+	freezes, _, dec := w.stats(base)
+	if freezes != 0 {
+		t.Fatalf("unexpected freezes=%d", freezes)
+	}
+	if dec.Count != 10 || dec.P50Ms != 50 || dec.P95Ms != 100 || dec.P99Ms != 100 {
+		t.Fatalf("unexpected decodePresent stats: %+v", dec)
+	}
+	w.reset()
+	_, _, dec = w.stats(base)
+	if dec.Count != 0 {
+		t.Fatalf("expected reset decodePresent count=0, got %+v", dec)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,6 +33,8 @@ import (
 var Version = product.Version
 
 type Config struct {
+	InstallerDir        string
+	SetupDigest         *[32]byte
 	Addr                string
 	DBPath              string
 	JWTSecret           string
@@ -46,51 +50,8 @@ type Config struct {
 	TURNPass            string
 }
 
-type authRateLimiter struct {
-	mu        sync.Mutex
-	windows   map[string][]time.Time
-	nextSweep time.Time
-}
-
-const maxAuthWindows = 4096
-const authWindow = time.Minute
-
-func newAuthRateLimiter() *authRateLimiter {
-	return &authRateLimiter{windows: make(map[string][]time.Time)}
-}
-
-func (l *authRateLimiter) allow(key string, limit int) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	cutoff := now.Add(-authWindow)
-	if !now.Before(l.nextSweep) {
-		for k, ts := range l.windows {
-			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
-				delete(l.windows, k)
-			}
-		}
-		l.nextSweep = now.Add(time.Second)
-	}
-	entries, existing := l.windows[key]
-	if !existing && len(l.windows) >= maxAuthWindows {
-		return false
-	}
-	keep := entries[:0]
-	for _, t := range entries {
-		if t.After(cutoff) {
-			keep = append(keep, t)
-		}
-	}
-	if len(keep) >= limit {
-		l.windows[key] = keep
-		return false
-	}
-	l.windows[key] = append(keep, now)
-	return true
-}
-
 type Server struct {
+	installers     installerStore
 	releases       releaseCache
 	cfg            Config
 	store          *store.Store
@@ -100,6 +61,8 @@ type Server struct {
 	relayHostMu    sync.Mutex
 	wsRelay        *relay.WSRelay
 	authLimiter    *authRateLimiter
+	loginAccounts  *authRateLimiter
+	setupDigest    atomic.Pointer[[32]byte]
 	sharedTURNPort bool
 	turnTLSURL     string
 	handler        http.Handler
@@ -129,8 +92,12 @@ func NewServer(cfg Config, st *store.Store) *Server {
 		hub:            hub,
 		wsRelay:        wsRelay,
 		authLimiter:    newAuthRateLimiter(),
+		loginAccounts:  newAuthRateLimiter(),
 		sharedTURNPort: cfg.TURNPort == addrPort,
 	}
+	s.installers = newInstallerStore(cfg.InstallerDir, Version)
+	s.setupDigest.Store(cfg.SetupDigest)
+	s.cfg.SetupDigest = nil
 	s.handler = s.routes()
 	return s
 }
@@ -162,6 +129,8 @@ func (s *Server) routes() http.Handler {
 
 	// Public endpoints
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/installers", s.handleInstallers)
+	mux.HandleFunc("GET /api/installers/{version}/{name}", s.handleInstallerDownload)
 	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 
@@ -172,6 +141,9 @@ func (s *Server) routes() http.Handler {
 	// Authenticated endpoints
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/ice", s.handleICE)
+	authed.HandleFunc("GET /api/releases/{channel}", s.handleReleaseCatalog)
+	authed.HandleFunc("GET /api/auth/totp", s.handleFactor)
+	authed.HandleFunc("POST /api/auth/totp", s.handleFactor)
 	authed.HandleFunc("GET /api/auth/me", s.handleMe)
 	authed.HandleFunc("POST /api/auth/ws-ticket", s.handleWSTicket)
 	authed.HandleFunc("POST /api/auth/password", s.handleChangePassword)
@@ -199,6 +171,11 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /api/update-device/task/{id}", s.handleReportUpdateTask)
 	authed.HandleFunc("GET /api/devices", s.handleListDevices)
 	authed.HandleFunc("POST /api/devices/register", s.handleRegisterDevice)
+	authed.HandleFunc("POST /api/devices/{id}/assistance", s.handleAssistance)
+	authed.HandleFunc("DELETE /api/devices/{id}/assistance", s.handleAssistance)
+	authed.HandleFunc("POST /api/devices/{id}/host-credential", s.handleHostCredential)
+	authed.HandleFunc("POST /api/devices/{id}/account-pairing", s.handleAccountPairing)
+	authed.HandleFunc("DELETE /api/devices/{id}/host-credential", s.handleRevokeHostCredential)
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)
 	authed.HandleFunc("DELETE /api/devices/{id}", s.handleDeleteDevice)
 	authed.HandleFunc("POST /api/devices/{id}/wake", s.handleWakeDevice)
@@ -208,6 +185,7 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 
 	authed.HandleFunc("GET /api/admin/settings", s.handleGetAdminSettings)
+	authed.HandleFunc("GET /api/admin/upgrade-check", s.handleUpgradeCheck)
 	authed.HandleFunc("PATCH /api/admin/settings", s.handlePatchAdminSettings)
 	authed.HandleFunc("POST /api/admin/test-relay", s.handleAdminTestRelay)
 	authed.HandleFunc("GET /api/admin/users", s.handleAdminListUsers)
@@ -215,7 +193,7 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /api/admin/users/{id}/password", s.handleAdminResetUserPassword)
 	authed.HandleFunc("DELETE /api/admin/users/{id}", s.handleAdminDeleteUser)
 
-	mux.Handle("/api/", s.auth.Middleware(authed))
+	mux.Handle("/api/", s.hostCredentialGateway(s.auth.Middleware(authed)))
 
 	// Embedded Web Client SPA
 	mux.Handle("/", webui.Handler())
@@ -224,12 +202,13 @@ func (s *Server) routes() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	regOpen, _ := s.store.GetSetting("registration_open", "true")
-	users, _ := s.store.CountUsers()
+	regOpen, _ := s.store.GetSetting("registration_open", "false")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
 		"version":           Version,
-		"initialized":       users > 0,
+		"revision":          sourceRevision(),
+		"build_sha256":      buildDigest(),
+		"schema_version":    store.SchemaVersion(),
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})
@@ -297,6 +276,13 @@ func envUint16(key string, fallback uint16) uint16 {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--check-upgrade" {
+		os.Exit(inspectUpgrade(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
+		fmt.Println(buildDescription())
+		return
+	}
 	addr := envOr("XDESK_ADDR", ":8080")
 	if len(os.Args) == 2 && os.Args[1] == "-healthcheck" {
 		if err := checkWebHealth(addr); err != nil {
@@ -304,6 +290,7 @@ func main() {
 		}
 		return
 	}
+	log.Print(buildDescription())
 	web, err := loadWebTLS()
 	if err != nil {
 		log.Fatalf("configure web TLS: %v", err)
@@ -314,6 +301,7 @@ func main() {
 	}
 	jwtSecret := envOr("XDESK_JWT_SECRET", "")
 	cfg := Config{
+		InstallerDir:        envOr("XDESK_INSTALLERS_DIR", ""),
 		Addr:                addr,
 		DBPath:              webDBPath(),
 		JWTSecret:           jwtSecret,
@@ -351,7 +339,13 @@ func main() {
 		cfg.JWTSecret = persisted
 	}
 
+	cfg.SetupDigest, err = prepareSetupToken(st, os.Getenv("XDESK_SETUP_TOKEN"), log.Printf)
+	_ = os.Unsetenv("XDESK_SETUP_TOKEN")
+	if err != nil {
+		log.Fatalf("configure initial administrator: %v", err)
+	}
 	srv := NewServer(cfg, st)
+	cfg.SetupDigest = nil
 	raw, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", cfg.Addr, err)

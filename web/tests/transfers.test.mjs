@@ -202,11 +202,29 @@ test("upload preparation may exceed the network timeout while reads make progres
   } }]);
   for (let i = 0; i < 2; i++) {
     t.mock.timers.tick(60_000);
+    assert.equal(queue.tasks[0].hashed, i * FILE_READ_BYTES);
     reads[i]();
     await Promise.resolve();
   }
+  assert.equal(queue.tasks[0].hashed, undefined);
   assert.deepEqual(packets.map(p => p.type), ["file.probe"]);
   assert.equal(queue.tasks[0].state, "transferring");
+});
+
+test("cancel while hashing discards late reads and keeps upload bytes at zero", async t => {
+  const { queue, packets } = setup(t);
+  let resume;
+  queue.add([{ file: { name: "reading", size: 100,
+    slice: () => ({ arrayBuffer: () => new Promise(resolve => { resume = resolve; }) }),
+  } }]);
+  const [task] = queue.tasks;
+  assert.equal(task.hashed, 0);
+  queue.cancel(task);
+  resume(new ArrayBuffer(100));
+  await Promise.resolve();
+  assert.equal(task.state, "cancelled");
+  assert.equal(task.bytes, 0);
+  assert.ok(!packets.some(p => p.type === "file.start"));
 });
 
 test("an expired partial download starts from zero on retry", t => {

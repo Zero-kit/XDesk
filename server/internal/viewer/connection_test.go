@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"xdesk/server/internal/stream"
-
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/relaywire"
+	"xdesk/server/internal/stream"
 )
 
 func TestProtocolMismatchEndsViewerSession(t *testing.T) {
@@ -28,13 +30,14 @@ func TestProtocolMismatchEndsViewerSession(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	session := NewSession(Config{ServerURL: server.URL, Token: "test", DeviceID: "host"}, Callbacks{})
+	session := NewSession(Config{ServerURL: server.URL, Token: "test", DeviceID: "host", EndpointKey: endpointkey.Generate()}, Callbacks{})
 	if err := session.Start(ctx); !errors.Is(err, stream.ErrProtocolMismatch) {
 		t.Fatalf("expected terminal protocol mismatch, got %v", err)
 	}
 }
 
 func TestRelayPresentationAndInput(t *testing.T) {
+	key := endpointkey.Generate()
 	input := make(chan struct{}, 1)
 	frame := make(chan struct{}, 1)
 	cleared := make(chan struct{}, 2)
@@ -66,6 +69,11 @@ func TestRelayPresentationAndInput(t *testing.T) {
 			return
 		}
 		defer c.Close()
+		secure, err := relaywire.Connect(r.Context(), c, "desktop/"+r.URL.Query().Get("session_id"), true, key)
+		if err != nil {
+			return
+		}
+
 		select {
 		case m := <-request:
 			if m.Type != "relay.request" || m.To != "host" || m.SessionID != r.URL.Query().Get("session_id") {
@@ -81,11 +89,11 @@ func TestRelayPresentationAndInput(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			return
 		}
-		if c.WriteMessage(websocket.BinaryMessage, []byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65}) != nil {
+		if secure.WriteMessage(websocket.BinaryMessage, []byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65}) != nil {
 			return
 		}
 		for {
-			_, data, err := c.ReadMessage()
+			_, data, err := secure.ReadMessage()
 			if err != nil {
 				return
 			}
@@ -99,7 +107,7 @@ func TestRelayPresentationAndInput(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	sess := NewSession(Config{
-		ServerURL: srv.URL, Token: "test", DeviceID: "host", TransportMode: "ws-relay", WaitForPresentation: true,
+		ServerURL: srv.URL, Token: "test", DeviceID: "host", EndpointKey: key, TransportMode: "ws-relay", WaitForPresentation: true,
 		HDR10: true, Codec: "auto", FPSCap: 60, Quality: "high", VideoLimitKbps: 1500,
 	}, Callbacks{
 		OnStatus: func(s string) {
@@ -147,7 +155,7 @@ func TestSignalingHandshakeError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var status string
-	sess := NewSession(Config{ServerURL: srv.URL}, Callbacks{OnStatus: func(s string) {
+	sess := NewSession(Config{ServerURL: srv.URL, EndpointKey: endpointkey.Generate()}, Callbacks{OnStatus: func(s string) {
 		status = s
 		if strings.Contains(s, "401") {
 			cancel()
@@ -173,5 +181,29 @@ func TestStreamStateErrorVisibleUntilPresentation(t *testing.T) {
 	s.VideoPresented()
 	if status != "" {
 		t.Fatal(status)
+	}
+}
+
+func TestViewerRequiresPairingBeforeNetwork(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected unpaired request: %s", r.URL.Path)
+		http.Error(w, "unpaired", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	for _, key := range []string{"", "account.login.token", endpointkey.Generate() + "="} {
+		for _, mode := range []string{"auto", "turn", "ws-relay"} {
+			var message string
+			s := NewSession(Config{
+				ServerURL: srv.URL, DeviceID: "host", Token: "account.login.token",
+				EndpointKey: key, TransportMode: mode,
+			}, Callbacks{OnError: func(text string) { message = text }})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			err := s.Start(ctx)
+			cancel()
+			s.Close()
+			if !errors.Is(err, endpointkey.ErrPairing) || message == "" || key != "" && strings.Contains(message, key) {
+				t.Fatalf("mode %s did not reject invalid pairing with a safe error", mode)
+			}
+		}
 	}
 }

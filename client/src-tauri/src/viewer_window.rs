@@ -334,6 +334,8 @@ fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> 
     let Some(bin) = resolve_sidecar_binary(app, "xdesk-viewer") else {
         return Ok(None);
     };
+    let endpoint_key = crate::pairing::controller_key(account_scope.as_deref().unwrap_or(""), &device_id)?
+        .ok_or("endpoint_pairing_required")?;
     let log_dir = HostProcessManager::state_dir();
     let _ = std::fs::create_dir_all(&log_dir);
     let log_path = log_dir.join("viewer.log");
@@ -374,6 +376,7 @@ fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> 
         "--fps",
         &fps_cap.to_string(),
     ])
+    .env("XDESK_ENDPOINT_KEY", endpoint_key)
     .env("XDESK_TOKEN", &token)
     .env("XDESK_VIEWER_ACCOUNT_SCOPE", account_scope.as_deref().unwrap_or(""))
     .env("XDESK_DEVICE_OS", &device_os)
@@ -411,8 +414,8 @@ fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> 
     .stdin(std::process::Stdio::piped())
     .stdout(stdout_cfg)
     .stderr(stderr_cfg);
-    let insecure_tls = config::effective_insecure_tls(&load_host_config(), &server_url);
-    cmd.env("XDESK_INSECURE_TLS", if insecure_tls { "1" } else { "0" });
+    let server_pin = config::server_pin(&load_host_config(), &server_url);
+    cmd.env("XDESK_SERVER_CERT_SHA256", server_pin.unwrap_or_default());
     let ipc = app.state::<local_ipc::LocalIpcState>();
     if !ipc.addr.is_empty() {
         cmd.env("XDESK_TAURI_IPC", format!("http://{}", ipc.addr))
@@ -495,6 +498,7 @@ pub(crate) async fn open_stream_window(
         serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string())
     );
     let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .on_web_resource_request(crate::desktop_network::policy(app.clone()))
         .title(format!("XDesk — {}", device_name))
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)

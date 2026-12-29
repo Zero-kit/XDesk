@@ -36,7 +36,7 @@ func syncDisplayTips(owner uintptr, items []barItem) {
 		if item.tip != "" {
 			tips = append(tips, displayTip{item.rect, item.tip})
 		} else if item.display != nil {
-			tips = append(tips, displayTip{item.rect, item.display.tooltip()})
+			tips = append(tips, displayTip{item.rect, item.display.Tooltip(displayLabels())})
 		}
 	}
 	if slices.Equal(tips, displayTips.tools) {

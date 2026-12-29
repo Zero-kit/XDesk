@@ -4,12 +4,14 @@ import (
 	"path/filepath"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/consoleuser"
+
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 func launchLocal(entry launchEntry) error {
-	token, err := shellUserToken()
+	token, err := consoleuser.Token(windowsServiceWorker())
 	if err != nil {
 		return err
 	}

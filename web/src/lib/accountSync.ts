@@ -1,9 +1,9 @@
-export const accountSyncEvent = "xdesk:account-sync";
+const accountSyncEvent = "xdesk:account-sync";
 type Value = string | boolean | number | null;
 export type PreferenceFields = Record<string, Value>;
 export type ForwardProtocol = "tcp" | "udp";
 
-export interface ForwardTemplate {
+interface ForwardTemplate {
   protocol: ForwardProtocol;
   id: string;
   device_id: string;

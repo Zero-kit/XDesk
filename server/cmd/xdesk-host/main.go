@@ -3,22 +3,27 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/hostagent"
+	"xdesk/server/internal/hostagent/privacy"
+	"xdesk/server/internal/hostagent/winservice"
+	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
-
-	"xdesk/server/internal/hostagent"
 )
 
 func init() {
@@ -29,20 +34,20 @@ func init() {
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "-service-elevation-worker" {
-		if err := hostagent.RunWindowsServiceElevationWorker(os.Args[2]); err != nil {
+		if err := winservice.RunElevationWorker(os.Args[2]); err != nil {
 			log.Fatalf("[service] elevated helper failed: %v", err)
 		}
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "-privacy-recovery-worker" {
-		if err := hostagent.RunPrivacyRecoveryWorker(os.Stdin, os.Stdout); err != nil {
+		if err := privacy.RunRecoveryWorker(os.Stdin, os.Stdout); err != nil {
 			log.Fatalf("[privacy] recovery worker: %v", err)
 		}
 		return
 	}
 	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", product.DefaultServerURL), "XDesk server base URL")
-	insecureTLS := flag.Bool("insecure-tls", envBool("XDESK_INSECURE_TLS"), "Skip HTTPS certificate verification for the configured server")
-	token := flag.String("token", envOr("XDESK_TOKEN", ""), "Pre-authenticated JWT token (used by desktop sidecar)")
+	serverPin := flag.String("server-cert-sha256", os.Getenv("XDESK_SERVER_CERT_SHA256"), "SHA-256 fingerprint of the trusted HTTPS server leaf certificate")
+	token := flag.String("token", "", "Device credential (prefer XDESK_HOST_CREDENTIAL)")
 	username := flag.String("username", envOr("XDESK_USERNAME", ""), "Account username")
 	password := flag.String("password", envOr("XDESK_PASSWORD", ""), "Account password")
 	deviceID := flag.String("id", envOr("XDESK_DEVICE_ID", ""), "Persistent device ID (optional)")
@@ -51,6 +56,8 @@ func main() {
 	bitrate := flag.Int("bitrate", product.CaptureBitrateKbps, "Target H.264 bitrate in kbps")
 	testLauncher := flag.Bool("test-launcher", false, "Test one locally configured launch entry")
 	launchers := flag.String("launchers", envOr("XDESK_LAUNCHERS", "[]"), "Local application and Steam allowlist (JSON)")
+	confirm := flag.Bool("confirm-connections", envBool("XDESK_CONFIRM_CONNECTIONS"), "Require local approval for incoming connections")
+	accountAccess := flag.Bool("account-access", false, "Allow devices signed in to this account to control this host")
 	allowTerminal := flag.Bool("allow-terminal", false, "Allow a separate remote terminal session")
 	disableFiles := flag.Bool("disable-files", false, "Disable remote file operations")
 	lockOnDisconnect := flag.Bool("lock-on-disconnect", false, "Lock Windows workstation when last viewer disconnects")
@@ -72,12 +79,25 @@ func main() {
 	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
 	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
 	flag.Parse()
-	if *serviceCredential != "" && (*serviceRun || *serviceWorker) {
-		value, err := hostagent.ReadWindowsServiceCredential(*serviceCredential)
+	endpointKey := os.Getenv("XDESK_ENDPOINT_KEY")
+	_ = os.Unsetenv("XDESK_ENDPOINT_KEY")
+	if *token == "" {
+		if *forwardController != "" {
+			*token = os.Getenv("XDESK_TOKEN")
+		} else {
+			*token = os.Getenv("XDESK_HOST_CREDENTIAL")
+		}
+	}
+	otp := os.Getenv("XDESK_OTP")
+	for _, key := range []string{"XDESK_USERNAME", "XDESK_PASSWORD", "XDESK_OTP", "XDESK_TOKEN", "XDESK_HOST_CREDENTIAL"} {
+		_ = os.Unsetenv(key)
+	}
+	if *accountAccess && *serviceCredential != "" && (*serviceRun || *serviceWorker) {
+		value, err := winservice.ReadCredential(*serviceCredential)
 		if err != nil {
 			log.Fatalf("[service] credential: %v", err)
 		}
-		*token = value
+		*token, endpointKey = winservice.SplitCredential(value)
 	}
 	if *gamepadCapability {
 		result := "unavailable\n"
@@ -104,14 +124,14 @@ func main() {
 		return
 	}
 	if *serviceUninstall {
-		if err := hostagent.UninstallWindowsService(); err != nil {
+		if err := winservice.Uninstall(); err != nil {
 			log.Fatalf("[service] uninstall failed: %v", err)
 		}
 		return
 	}
-	if *insecureTLS {
-		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
-			log.Fatalf("[tls] invalid -insecure-tls: %v", err)
+	if *serverPin != "" {
+		if err := stream.SetPinnedServerTLS(*serverURL, *serverPin); err != nil {
+			log.Fatalf("[tls] invalid -server-cert-sha256: %v", err)
 		}
 	}
 	if *forwardController != "" {
@@ -123,6 +143,26 @@ func main() {
 		return
 	}
 
+	// Old SCM commands must still report Running while waiting for local
+	// approval and a new credential. Only the service manager gets this exception.
+	if !*serviceRun {
+		managed := *serviceWorker || *serviceInstall || *serviceSync != "" || *ppid > 0 || os.Getenv("XDESK_PARENT_PIPE") == "1"
+		if managed && !filepath.IsAbs(*forwardSettings) {
+			log.Fatal("[host] desktop settings path required")
+		}
+		if (managed || *token != "") && !hostcredential.ForDevice(*token, *deviceID) {
+			log.Fatal("[host] matching device credential and -id required")
+		}
+		var err error
+		endpointKey, err = hostAccessKey(*accountAccess, managed, endpointKey)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	serviceBinding := winservice.Binding{
+		Server: *serverURL, Token: *token, EndpointKey: endpointKey, DeviceID: *deviceID, SettingsPath: *forwardSettings,
+		ServerPin: *serverPin, AccountAccess: *accountAccess, FreshLogin: *serviceSync == "login",
+	}
 	if *serviceSync != "" {
 		if *serviceSync != "login" && *serviceSync != "restore" {
 			log.Fatal("[service] invalid sync mode")
@@ -131,18 +171,15 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if err = hostagent.SyncWindowsService(exePath, hostagent.ServiceBinding{
-			Server: *serverURL, Token: *token, DeviceID: *deviceID, SettingsPath: *forwardSettings,
-			InsecureTLS: *insecureTLS, FreshLogin: *serviceSync == "login",
-		}); err != nil {
+		if err = winservice.Sync(exePath, serviceBinding); err != nil {
 			log.Fatalf("[service] sync failed: %v", err)
 		}
 		return
 	}
 	buildWorkerArgs := func() []string {
 		args := []string{"-server", *serverURL}
-		if *insecureTLS {
-			args = append(args, "-insecure-tls")
+		if *serverPin != "" {
+			args = append(args, "-server-cert-sha256", *serverPin)
 		}
 		if *deviceID != "" && !*serviceRun {
 			args = append(args, "-id", *deviceID)
@@ -161,6 +198,9 @@ func main() {
 		}
 		if *forwardSettings != "" {
 			args = append(args, "-port-forward-settings", *forwardSettings)
+		}
+		if *accountAccess {
+			args = append(args, "-account-access")
 		}
 		if *allowTerminal {
 			args = append(args, "-allow-terminal")
@@ -189,31 +229,31 @@ func main() {
 		if err != nil {
 			log.Fatalf("[service] resolve executable failed: %v", err)
 		}
-		if err := hostagent.InstallWindowsService(exePath, buildWorkerArgs(), *token); err != nil {
+		if err := winservice.Install(exePath, buildWorkerArgs(), *token, endpointKey); err != nil {
 			log.Fatalf("[service] install failed: %v", err)
 		}
 		return
 	}
 	if *serviceRun {
-		hostagent.InitServiceLog()
-		if err := hostagent.RunAsWindowsService(buildWorkerArgs(), *serverURL, *token, *forwardSettings, *deviceID, *serviceCredential); err != nil {
+		winservice.InitLog()
+		if err := winservice.Run(buildWorkerArgs(), serviceBinding, *serviceCredential); err != nil {
 			log.Fatalf("[service] run failed: %v", err)
 		}
 		return
 	}
 	if *serviceWorker {
-		hostagent.InitServiceLog()
-		hostagent.EnableServiceInputDesktop(true)
+		winservice.InitLog()
+		winservice.SetWorkerMode(true)
 	}
 
 	if *token == "" && (*username == "" || *password == "") {
-		log.Fatal("usage: xdesk-host -server http://your-server:8080 (-token <jwt> | -username <user> -password <pass>)")
+		log.Fatal("usage: xdesk-host --account-access -server https://your-server:8080 (-id <device> with XDESK_HOST_CREDENTIAL | -username <user> -password <pass>)")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *serviceWorker {
-		if err := hostagent.WatchServiceParent(stop, *serviceStopEvent); err != nil {
+		if err := winservice.WatchParent(stop, *serviceStopEvent); err != nil {
 			log.Fatalf("[service] parent: %v", err)
 		}
 	}
@@ -244,18 +284,22 @@ func main() {
 		forwardHost = portforward.WatchSettings(ctx, *forwardSettings)
 	}
 	agent := hostagent.NewAgent(hostagent.Config{
+		EndpointKey:          endpointKey,
+		AccountAccess:        *accountAccess,
 		PortForward:          forwardHost,
 		SessionSettings:      *forwardSettings,
 		ServerURL:            *serverURL,
 		Token:                *token,
 		Username:             *username,
 		Password:             *password,
+		FactorCode:           otp,
 		DeviceID:             *deviceID,
 		DeviceName:           *deviceName,
 		FPS:                  *fps,
 		BitrateKbps:          *bitrate,
 		Launchers:            *launchers,
 		AllowTerminal:        *allowTerminal,
+		ConfirmConnections:   *confirm,
 		DisableFiles:         *disableFiles,
 		LockOnDisconnect:     *lockOnDisconnect,
 		VirtualDisplay:       *virtualDisplay,
@@ -266,6 +310,7 @@ func main() {
 		PrivacyScreen:        *privacyScreen,
 	})
 
+	*token, *username, *password, otp = "", "", "", ""
 	release, err := acquireHost(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -274,12 +319,28 @@ func main() {
 		return
 	}
 	defer release()
-	hostagent.EnablePrivacyRecovery()
+	privacy.EnableRecovery()
 	hostagent.RunWithDisplayEvents(func() {
 		if err := agent.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Fatalf("host agent exited with error: %v", err)
 		}
 	})
+}
+
+// A standalone host uses a fresh, process-local key even if a previous
+// installation left a manually shared key in its environment. Desktop hosts
+// need their locally provisioned key for scoped assistance and service sync.
+func hostAccessKey(approved, managed bool, provided string) (string, error) {
+	if !approved {
+		return "", errors.New("[host] remote control requires explicit --account-access approval")
+	}
+	if !managed {
+		return endpointkey.Generate(), nil
+	}
+	if !endpointkey.Valid(provided) {
+		return "", errors.New("[host] missing or invalid desktop access credential")
+	}
+	return provided, nil
 }
 
 func virtualDimensions(value string) (int, int) {

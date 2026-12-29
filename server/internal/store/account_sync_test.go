@@ -35,7 +35,7 @@ func TestUpgradeV5ForwardTemplates(t *testing.T) {
 		if closeErr := s.Close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if versionErr != nil || version != 6 || err != nil || snapshot.SyncRev != 8 || len(snapshot.PortForwardRules) != 1 {
+		if versionErr != nil || version != schemaVersion || err != nil || snapshot.SyncRev != 8 || len(snapshot.PortForwardRules) != 1 {
 			t.Fatalf("open %d: schema=%d (%v), snapshot=%+v (%v)", i+1, version, versionErr, snapshot, err)
 		}
 		rule := snapshot.PortForwardRules[0]

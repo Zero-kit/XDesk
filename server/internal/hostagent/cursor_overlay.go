@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"image"
 	"time"
+
+	"xdesk/server/internal/hostagent/capture"
+	hostinput "xdesk/server/internal/hostagent/input"
 )
 
 // Called under capLock. Only clients opting in can receive a separate
@@ -38,14 +41,14 @@ func (ps *peerSession) updateCursorMode(remote, overlay bool) bool {
 	return false
 }
 
-func (ps *peerSession) confirmCursor(state *captureState, requested bool) {
+func (ps *peerSession) confirmCursor(state *capture.State, requested bool) {
 	p := ps.portal.Load()
 	if p != nil && p.cursor != nil {
 		// The capture may have been restarted in place after a hot toggle.
 		requested = ps.remoteCursor
 	}
-	state.CursorOverlay = requested && ps.cursorOverlay && state.Pipeline != "" && !state.cursorIncluded && p != nil && p.cursor != nil && !p.cursorFailed.Load()
-	state.CursorUnavailable = requested && state.Pipeline != "" && !state.cursorIncluded && !state.CursorOverlay
+	state.CursorOverlay = requested && ps.cursorOverlay && state.Pipeline != "" && !state.CursorIncluded && p != nil && p.cursor != nil && !p.cursorFailed.Load()
+	state.CursorUnavailable = requested && state.Pipeline != "" && !state.CursorIncluded && !state.CursorOverlay
 }
 
 func (a *Agent) cursorObserverLost(ps *peerSession, p *portalInput) {
@@ -73,12 +76,12 @@ type overlayPositionSync struct {
 
 // Movement is replaceable. Preserve visibility edges and always retry the
 // latest position after congestion without queuing intermediate coordinates.
-func (c *overlayPositionSync) send(ctx context.Context, ps *peerSession, sample cursorObservation, locked bool, now time.Time) {
-	bounds := sample.bounds
+func (c *overlayPositionSync) send(ctx context.Context, ps *peerSession, sample hostinput.Observation, locked bool, now time.Time) {
+	bounds := sample.Bounds
 	point := image.Pt(sample.X, sample.Y)
-	visible := !locked && sample.CursorShowing && !sample.img.Empty && point.In(bounds) && bounds.Dx() > 1 && bounds.Dy() > 1
+	visible := !locked && sample.CursorShowing && !sample.Image.Empty && point.In(bounds) && bounds.Dx() > 1 && bounds.Dy() > 1
 	if c.initialized && c.visible == visible {
-		if !visible || (c.point == point && c.bounds == bounds) || now.Sub(c.last) < 2*cursorSampleInterval-time.Millisecond || len(ps.relayCtrlCh) > 4 {
+		if !visible || (c.point == point && c.bounds == bounds) || now.Sub(c.last) < 2*hostinput.SampleInterval-time.Millisecond || len(ps.relayCtrlCh) > 4 {
 			return
 		}
 		ps.ctrlLock.Lock()

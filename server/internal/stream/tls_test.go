@@ -3,7 +3,8 @@ package stream
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,8 +17,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func TestInsecureServerTLSToggle(t *testing.T) {
-	t.Cleanup(func() { _ = SetInsecureServerTLS("", false) })
+func TestPinnedServerTLSToggle(t *testing.T) {
+	t.Cleanup(func() { _ = SetPinnedServerTLS("", "") })
 
 	upgrader := websocket.Upgrader{
 		CheckOrigin: func(*http.Request) bool { return true },
@@ -47,84 +48,109 @@ func TestInsecureServerTLSToggle(t *testing.T) {
 		resp.Body.Close()
 		t.Fatal("expected APIClient.Get to fail by default")
 	}
-	if conn, _, err := WSDialer().DialContext(ctx, wsURL, nil); err == nil {
+	if conn, _, err := WSDialerForURL(wsURL).DialContext(ctx, wsURL, nil); err == nil {
 		conn.Close()
 		t.Fatal("expected WSDialer to fail by default")
 	}
 
 	// Enabled for srv.URL: both HTTPS and WSS succeed.
-	if err := SetInsecureServerTLS(srv.URL, true); err != nil {
-		t.Fatalf("SetInsecureServerTLS true: %v", err)
+	if err := SetPinnedServerTLS(srv.URL, fmt.Sprintf("%X", sha256.Sum256(srv.Certificate().Raw))); err != nil {
+		t.Fatalf("SetPinnedServerTLS true: %v", err)
 	}
 	resp, err := APIClient.Get(srv.URL)
 	if err != nil {
-		t.Fatalf("expected APIClient.Get to succeed with insecure TLS enabled: %v", err)
+		t.Fatalf("expected APIClient.Get to succeed with pinning enabled: %v", err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("unexpected status %d", resp.StatusCode)
 	}
-	conn, _, err := WSDialer().DialContext(ctx, wsURL, nil)
+	conn, _, err := WSDialerForURL(wsURL).DialContext(ctx, wsURL, nil)
 	if err != nil {
-		t.Fatalf("expected WSDialer to succeed with insecure TLS enabled: %v", err)
+		t.Fatalf("expected WSDialer to succeed with pinning enabled: %v", err)
 	}
 	conn.Close()
 
-	// Enabled for a different origin must not affect srv.URL.
-	if err := SetInsecureServerTLS("https://other.example:8443", true); err != nil {
-		t.Fatalf("SetInsecureServerTLS other origin: %v", err)
+	// Rotation must retire the prior connection pool and reject the old leaf.
+	if err := SetPinnedServerTLS(srv.URL, strings.Repeat("00", 32)); err != nil {
+		t.Fatal(err)
 	}
 	if resp, err := APIClient.Get(srv.URL); err == nil {
 		resp.Body.Close()
-		t.Fatal("expected APIClient.Get to fail when insecure TLS targets another origin")
+		t.Fatal("HTTPS accepted a different leaf certificate")
 	}
-	if conn, _, err := WSDialer().DialContext(ctx, wsURL, nil); err == nil {
+	if c, _, err := WSDialerForURL(wsURL).DialContext(ctx, wsURL, nil); err == nil {
+		c.Close()
+		t.Fatal("WSS accepted a different leaf certificate")
+	}
+
+	// Enabled for a different origin must not affect srv.URL.
+	if err := SetPinnedServerTLS("https://other.example:8443", strings.Repeat("0", 64)); err != nil {
+		t.Fatalf("SetPinnedServerTLS other origin: %v", err)
+	}
+	if resp, err := APIClient.Get(srv.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("expected APIClient.Get to fail when pinning targets another origin")
+	}
+	if conn, _, err := WSDialerForURL(wsURL).DialContext(ctx, wsURL, nil); err == nil {
 		conn.Close()
-		t.Fatal("expected WSDialer to fail when insecure TLS targets another origin")
+		t.Fatal("expected WSDialer to fail when pinning targets another origin")
 	}
 
 	// Disabled restores strict verification.
-	if err := SetInsecureServerTLS(srv.URL, false); err != nil {
-		t.Fatalf("SetInsecureServerTLS false: %v", err)
+	if err := SetPinnedServerTLS(srv.URL, ""); err != nil {
+		t.Fatalf("SetPinnedServerTLS false: %v", err)
 	}
 	if resp, err := APIClient.Get(srv.URL); err == nil {
 		resp.Body.Close()
-		t.Fatal("expected APIClient.Get to fail after disabling insecure TLS")
+		t.Fatal("expected APIClient.Get to fail after disabling pinning")
 	}
-	if conn, _, err := WSDialer().DialContext(ctx, wsURL, nil); err == nil {
+	if conn, _, err := WSDialerForURL(wsURL).DialContext(ctx, wsURL, nil); err == nil {
 		conn.Close()
-		t.Fatal("expected WSDialer to fail after disabling insecure TLS")
+		t.Fatal("expected WSDialer to fail after disabling pinning")
 	}
 }
 
-func TestSetInsecureServerTLSClearsOnError(t *testing.T) {
-	t.Cleanup(func() { _ = SetInsecureServerTLS("", false) })
+func TestSetPinnedServerTLSClearsOnError(t *testing.T) {
+	t.Cleanup(func() { _ = SetPinnedServerTLS("", "") })
 
-	if err := SetInsecureServerTLS("https://desk.example:8443", true); err != nil {
-		t.Fatalf("SetInsecureServerTLS valid: %v", err)
+	for _, bad := range []string{"invalid", strings.Repeat("aa", 31), strings.Repeat("z", 64), strings.Repeat("ff", 33)} {
+		if err := SetPinnedServerTLS("https://desk.example", bad); err == nil {
+			t.Fatalf("accepted invalid digest %q", bad)
+		}
 	}
-	if err := SetInsecureServerTLS("http://desk.example:8443", true); err == nil {
+	if err := SetPinnedServerTLS("https://desk.example:8443", strings.Repeat("0", 64)); err != nil {
+		t.Fatalf("SetPinnedServerTLS valid: %v", err)
+	}
+	if err := SetPinnedServerTLS("http://desk.example:8443", strings.Repeat("0", 64)); err == nil {
 		t.Fatal("expected error for http:// URL")
 	}
-	if target := insecureServerHostPort.Load(); target != nil {
-		t.Fatalf("expected stale insecure target to be cleared, got %q", *target)
+	if target := serverTLS.Load(); target != nil {
+		t.Fatalf("expected stale pin to be cleared, got %v", *target)
 	}
 
-	if err := SetInsecureServerTLS("https://desk.example:8443", true); err != nil {
-		t.Fatalf("SetInsecureServerTLS valid: %v", err)
+	if err := SetPinnedServerTLS("https://desk.example:8443", strings.Repeat("0", 64)); err != nil {
+		t.Fatalf("SetPinnedServerTLS valid: %v", err)
 	}
-	if err := SetInsecureServerTLS("://bad-url", true); err == nil {
+	if err := SetPinnedServerTLS("://bad-url", strings.Repeat("0", 64)); err == nil {
 		t.Fatal("expected error for malformed URL")
 	}
-	if target := insecureServerHostPort.Load(); target != nil {
-		t.Fatalf("expected stale insecure target to be cleared, got %q", *target)
+	if target := serverTLS.Load(); target != nil {
+		t.Fatalf("expected stale pin to be cleared, got %v", *target)
 	}
 }
 
-func TestInsecureServerTLSThroughConnectProxy(t *testing.T) {
-	t.Cleanup(func() { _ = SetInsecureServerTLS("", false) })
+func TestPinnedServerTLSThroughConnectProxy(t *testing.T) {
+	t.Cleanup(func() { _ = SetPinnedServerTLS("", "") })
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws" {
+			up := websocket.Upgrader{}
+			if conn, err := up.Upgrade(w, r, nil); err == nil {
+				conn.Close()
+			}
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("proxied-ok"))
 	}))
@@ -183,20 +209,14 @@ func TestInsecureServerTLSThroughConnectProxy(t *testing.T) {
 	proxyURL, _ := url.Parse("http://" + proxyLn.Addr().String())
 	strict := http.DefaultTransport.(*http.Transport).Clone()
 	strict.Proxy = http.ProxyURL(proxyURL)
-	insecure := http.DefaultTransport.(*http.Transport).Clone()
-	insecure.Proxy = http.ProxyURL(proxyURL)
-	insecure.TLSClientConfig = &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
-	}
 	client := &http.Client{
-		Transport: &serverTLSRoundTripper{strict: strict, insecure: insecure},
+		Transport: &serverTLSRoundTripper{strict: strict},
 		Timeout:   5 * time.Second,
 	}
 	defer client.CloseIdleConnections()
 
-	if err := SetInsecureServerTLS(srv.URL, true); err != nil {
-		t.Fatalf("SetInsecureServerTLS: %v", err)
+	if err := SetPinnedServerTLS(srv.URL, fmt.Sprintf("%X", sha256.Sum256(srv.Certificate().Raw))); err != nil {
+		t.Fatalf("SetPinnedServerTLS: %v", err)
 	}
 	resp, err := client.Get(srv.URL)
 	if err != nil {
@@ -212,8 +232,24 @@ func TestInsecureServerTLSThroughConnectProxy(t *testing.T) {
 	wsURL := "wss" + strings.TrimPrefix(srv.URL, "https") + "/ws"
 	otherWSURL := "wss" + strings.TrimPrefix(other.URL, "https") + "/ws"
 	d1 := WSDialerForURL(wsURL)
-	if d1.TLSClientConfig == nil || !d1.TLSClientConfig.InsecureSkipVerify {
-		t.Fatal("expected WSDialerForURL to skip TLS verification for matching origin")
+	d1.Proxy = http.ProxyURL(proxyURL)
+	conn, _, err := d1.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if err := SetPinnedServerTLS(srv.URL, strings.Repeat("00", 32)); err != nil {
+		t.Fatal(err)
+	}
+	d1 = WSDialerForURL(wsURL)
+	d1.Proxy = http.ProxyURL(proxyURL)
+	if conn, _, err = d1.Dial(wsURL, nil); err == nil {
+		conn.Close()
+		t.Fatal("proxied WSS did not enforce pin")
+	}
+	if resp, err := client.Get(srv.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("proxied HTTPS did not enforce pin")
 	}
 	d2 := WSDialerForURL(otherWSURL)
 	if d2.TLSClientConfig != nil && d2.TLSClientConfig.InsecureSkipVerify {

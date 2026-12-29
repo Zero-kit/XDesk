@@ -1,13 +1,8 @@
 // Deterministic browser/desktop input fixture. No physical mouse or clipboard access.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const fixture = await buildFixture(`
     import { useEffect, useRef, useState } from "react";
     import { flushSync } from "react-dom";
     import { createRoot } from "react-dom/client";
@@ -115,9 +110,8 @@ const fixture = await build({
       </div>;
     }
     createRoot(document.body.appendChild(document.createElement("div"))).render(<Fixture />);
-  ` },
-});
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  `);
+const browser = await launchBrowser();
 try {
   for (const mode of ["desktop", "web"]) {
     const page = await browser.newPage({ viewport: { width: 900, height: 700 } });

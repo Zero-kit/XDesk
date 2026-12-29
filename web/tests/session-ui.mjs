@@ -1,19 +1,20 @@
 // Optional browser regression against the production build with local fixtures only.
 import { APP_VERSION, GITHUB_REPO } from "../src/lib/product.ts";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { sealAccountKey } from "./account-fixture.mjs";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ reducedMotion: "reduce", locale: "en-US" });
   page.setDefaultTimeout(4000);
   const now = Math.floor(Date.now() / 1000);
   const data = {
     "/api/auth/ws-ticket": { ticket: "local-fixture" },
-    "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION },
+    "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION,
+      revision: "ab".repeat(32), build_sha256: "01234567".repeat(8), schema_version: 8 },
     "/api/account/sync": { sync_rev: 0, preferences: { onboarding_completed: true, language: "zh", stream_hint_seen: true }, device_preferences: [] },
     "/api/auth/me": { user: { id: "1", username: "demo", is_admin: true } },
     "/api/admin/settings": { total_users: 1, stun_url: "", turn_url: "", turn_user: "", turn_pass: "" },
@@ -55,6 +56,9 @@ try {
       ] } });
     }
     if (pathname === "/api/devices") deviceReads++;
+    if (pathname === "/api/devices/phone/account-pairing") {
+      return route.fulfill({ json: sealAccountKey(route.request().postDataJSON().public_key, "phone") });
+    }
     if (pathname === "/api/devices/work/preview") {
       return new URL(route.request().url()).searchParams.has("refresh")
         ? route.fulfill({ path: "public/favicon.png" })
@@ -185,6 +189,23 @@ try {
   assert.notEqual(await copied.evaluate(el => getComputedStyle(el).color), errorColor);
   assert.equal(await copyError.count(), 0);
   await page.evaluate(() => { delete navigator.clipboard; });
+  const about = page.locator("section").filter({ has: page.locator("#about-xdesk") }).last();
+  await about.getByText("Client version", { exact: true }).waitFor();
+  await about.getByText("Server version", { exact: true }).waitFor();
+  const digestTitle = about.getByText("Server SHA-256", { exact: true });
+  assert.equal(await digestTitle.isVisible(), false);
+  assert.doesNotMatch(await sidebar.innerText(), /01234567|abababab|sha-?256/i);
+  const tips = await sidebar.locator("[data-tip]").evaluateAll(elements => elements.map(el => el.dataset.tip).join(" "));
+  assert.ok(tips.includes("Server online · v" + APP_VERSION));
+  assert.doesNotMatch(tips, /01234567|abababab|sha-?256/i);
+  assert.equal((await sidebar.innerText()).split("v" + APP_VERSION).length - 1, 1, "avoid a duplicate server version");
+  const buildDetails = about.getByText("Build details", { exact: true });
+  await buildDetails.click();
+  await digestTitle.waitFor();
+  await about.getByText("SQLite schema version", { exact: true }).waitFor();
+  assert.equal(await about.getByText("Desktop build ID", { exact: true }).count(), 0);
+  await buildDetails.click();
+  await digestTitle.waitFor({ state: "hidden" });
   const releaseHistoryChunk = page.waitForRequest(/\/assets\/ReleaseHistory-.*\.js$/);
   await page.getByText("Release history", { exact: true }).click();
   await releaseHistoryChunk;
@@ -231,7 +252,7 @@ try {
   await page.getByRole("button", { name: "Update password" }).click();
   await page.getByRole("alert").filter({ hasText: "Password must be at most 72 bytes (UTF-8)" }).waitFor();
   assert.equal(passwordPosts, 0);
-  await page.getByLabel(/New password/).fill("new-password");
+  await page.getByLabel(/New password/).fill("new-password-example");
   await submitTwice("**/api/auth/password", page.getByRole("button", { name: "Update password" }));
   await page.getByRole("status").filter({ hasText: "Password updated" }).waitFor();
   const signOutSession = page.getByRole("button", { name: "Sign out", exact: true }).first();
@@ -263,7 +284,7 @@ try {
   await page.getByRole("status").filter({ hasText: "Account created" }).waitFor();
   const userRow = page.getByText("remote-user", { exact: true }).locator("../..");
   await userRow.getByRole("button", { name: "Reset password" }).click();
-  await userRow.getByPlaceholder("New password (6+ characters)").fill("reset-password");
+  await userRow.getByPlaceholder("New password (15+ characters)").fill("reset-password-example");
   await submitTwice("**/api/admin/users/new/password", userRow.getByRole("button", { name: "Confirm" }));
   await page.getByRole("status").filter({ hasText: "Password reset" }).waitFor();
   await userRow.getByRole("button", { name: "Delete" }).click();
@@ -316,6 +337,7 @@ try {
   await page.locator("h1").click();
   assert.equal(await menu.count(), 0);
   await page.locator("nav").getByText("Streaming & input", { exact: true }).click();
+  await page.locator("summary").filter({hasText: "Advanced video settings"}).click();
   const limit = page.getByRole("combobox", { name: "Video bitrate limit" });
   await limit.click();
   await page.getByRole("option", { name: "1.5 Mbps", exact: true }).click();
@@ -458,7 +480,11 @@ try {
     assert.equal(await page.getByRole("dialog").getByText("Files", { exact: true }).count(), 0);
     if (method === "keyboard") await query.press("Enter");
     else await phoneRow.click();
+    await page.waitForFunction(() => !!document.body.dataset.stream);
+    assert.equal(await page.getByRole("dialog").count(), 0);
     const url = new URL(await page.locator("body").getAttribute("data-stream"));
+    assert.ok(!url.href.includes("xdp1_"));
+    assert.equal(await page.evaluate(() => JSON.stringify([localStorage,sessionStorage]).includes("xdp1_")),false);
     assert.equal(url.searchParams.get("stream"), "phone");
     assert.equal(url.searchParams.get("view"), "1");
     await page.evaluate(() => delete document.body.dataset.stream);

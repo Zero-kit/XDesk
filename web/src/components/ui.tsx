@@ -12,7 +12,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Check, ChevronDown, ChevronRight, Minus, Square, X } from "lucide-react";
 import { invokeTauri, localPlatform, isTauriRuntime } from "../lib/platform";
 
-export function cn(...inputs: ClassValue[]) {
+function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
@@ -622,6 +622,19 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
+// Both the backdrop and content must keep pointer events out of the remote session.
+const stopBubble = (event: React.SyntheticEvent) => event.stopPropagation();
+const localInputEvents = {
+  onClick: stopBubble,
+  onMouseDown: stopBubble,
+  onMouseUp: stopBubble,
+  onWheel: stopBubble,
+  onTouchStart: stopBubble,
+  onTouchMove: stopBubble,
+  onTouchEnd: stopBubble,
+  onTouchCancel: stopBubble,
+};
+
 export function ConfirmDialog({
   open,
   title,
@@ -642,33 +655,17 @@ export function ConfirmDialog({
     return () => { window.clearTimeout(timer); setReady(false); };
   }, [open, danger, title]);
 
-  const stopBubble = (e: React.SyntheticEvent) => e.stopPropagation();
-
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogPrimitive.Portal container={container}>
         <DialogPrimitive.Overlay
           data-stream-local-input
-          onClick={stopBubble}
-          onMouseDown={stopBubble}
-          onMouseUp={stopBubble}
-          onWheel={stopBubble}
-          onTouchStart={stopBubble}
-          onTouchMove={stopBubble}
-          onTouchEnd={stopBubble}
-          onTouchCancel={stopBubble}
+          {...localInputEvents}
           className="fixed inset-0 z-50 pointer-events-auto bg-black/50 backdrop-blur-sm animate-backdrop-enter"
         />
         <DialogPrimitive.Content
           data-stream-local-input
-          onClick={stopBubble}
-          onMouseDown={stopBubble}
-          onMouseUp={stopBubble}
-          onWheel={stopBubble}
-          onTouchStart={stopBubble}
-          onTouchMove={stopBubble}
-          onTouchEnd={stopBubble}
-          onTouchCancel={stopBubble}
+          {...localInputEvents}
           onKeyDown={(e) => {
             e.stopPropagation();
             if (confirmOnEnter && !(e.target instanceof HTMLElement && e.target.closest("button")) && e.key === "Enter" && !e.repeat && (!danger || ready)) {

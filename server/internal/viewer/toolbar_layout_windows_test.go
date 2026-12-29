@@ -2,6 +2,8 @@
 
 package viewer
 
+import "xdesk/server/internal/viewer/viewport"
+
 import "testing"
 
 func TestWinPopupBoundsStayWithinMonitor(t *testing.T) {
@@ -80,8 +82,8 @@ func TestWinFullscreenBarKeepsVideoViewport(t *testing.T) {
 				t.Fatalf("full screen at %d DPI, revealed=%t: %+v", dpi, revealed, layout)
 			}
 			for _, size := range [][2]int{{1920, 1080}, {2560, 1600}, {3440, 1440}, {1080, 1920}} {
-				x, y, w, h, exact := fitVideoViewport(size[0], size[1]-int(layout.videoTop), 1920, 1080)
-				wantX, wantY, wantW, wantH, native := fitVideoViewport(size[0], size[1], 1920, 1080)
+				x, y, w, h, exact := viewport.Fit(size[0], size[1]-int(layout.videoTop), 1920, 1080)
+				wantX, wantY, wantW, wantH, native := viewport.Fit(size[0], size[1], 1920, 1080)
 				if x != wantX || y+int(layout.videoTop) != wantY || w != wantW || h != wantH || exact != native {
 					t.Fatalf("toolbar changed %v viewport at %d DPI, revealed=%t", size, dpi, revealed)
 				}

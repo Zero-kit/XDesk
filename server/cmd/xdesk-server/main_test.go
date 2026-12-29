@@ -42,10 +42,11 @@ func newTestServer(t *testing.T) *Server {
 	t.Cleanup(func() { _ = st.Close() })
 
 	return NewServer(Config{
-		JWTSecret: "test-secret-123",
-		TURNPort:  "3478",
-		TURNUser:  "xdesk",
-		TURNPass:  "xdesk_turn_pass",
+		SetupDigest: testSetupDigest(),
+		JWTSecret:   "test-secret-123",
+		TURNPort:    "3478",
+		TURNUser:    "xdesk",
+		TURNPass:    "xdesk_turn_pass",
 	}, st)
 }
 
@@ -83,14 +84,18 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	if code != 200 || health["status"] != "ok" {
 		t.Fatalf("unexpected health response: %d %v", code, health)
 	}
+	if health["schema_version"] != float64(store.SchemaVersion()) || health["version"] != Version ||
+		health["revision"] != sourceRevision() || health["build_sha256"] != buildDigest() || len(buildDigest()) != 64 {
+		t.Fatalf("missing server build information: %v", health)
+	}
 	if _, leaked := health["ice_servers"]; leaked {
 		t.Fatalf("expected /api/health not to expose ice_servers publicly")
 	}
 
 	// 2. Register first user (becomes admin)
-	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username":    "admin",
-		"password":    "password123",
+		"password":    "password123-fixture",
 		"device_name": "Control-Mac",
 		"client_info": "OtherHost · macOS (arm64)",
 	})
@@ -151,7 +156,8 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 
 	// 4. Connect host & controller WebSockets and verify relay
 	wsHdr := http.Header{"Authorization": {"Bearer " + token}}
-	hostWS, _, err := websocket.DefaultDialer.Dial(stream.HostSignalURL(ts.URL, "dev_win4080"), wsHdr)
+	hostToken := fixtureHostCredential(t, ts.URL, token, "dev_win4080")
+	hostWS, _, err := websocket.DefaultDialer.Dial(stream.HostSignalURL(ts.URL, "dev_win4080"), http.Header{"Authorization": {"Bearer " + hostToken}})
 	if err != nil {
 		t.Fatalf("host ws dial: %v", err)
 	}
@@ -383,7 +389,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	// 6. Admin user management (create, list, reset password, self-delete block, delete)
 	code, created := doJSON(t, "POST", ts.URL+"/api/admin/users", token, map[string]any{
 		"username": "family1",
-		"password": "initpass123",
+		"password": "initpass123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("admin create user failed: %d %v", code, created)
@@ -396,14 +402,14 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	}
 
 	code, _ = doJSON(t, "POST", ts.URL+"/api/admin/users/"+newUID+"/password", token, map[string]any{
-		"new_password": "resetpass456",
+		"new_password": "resetpass456-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("admin reset password failed: %d", code)
 	}
 	code, _ = doJSON(t, "POST", ts.URL+"/api/auth/login", "", map[string]any{
 		"username": "family1",
-		"password": "resetpass456",
+		"password": "resetpass456-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("login with reset password failed: %d", code)
@@ -428,7 +434,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	for _, row := range adminAudit {
 		if _, ok := want[row.Action]; ok {
 			want[row.Action] = true
-			if strings.Contains(row.Detail, "xpass") || strings.Contains(row.Detail, "initpass123") || strings.Contains(row.Detail, "resetpass456") {
+			if strings.Contains(row.Detail, "xpass") || strings.Contains(row.Detail, "initpass123-fixture") || strings.Contains(row.Detail, "resetpass456-fixture") {
 				t.Fatalf("credential appeared in audit action %s", row.Action)
 			}
 		}
@@ -448,15 +454,16 @@ func TestSharedPortAndPublicPortOverride(t *testing.T) {
 	defer st.Close()
 
 	srv := NewServer(Config{
-		Addr:      ":8080",
-		JWTSecret: "test-secret-shared",
+		SetupDigest: testSetupDigest(),
+		Addr:        ":8080",
+		JWTSecret:   "test-secret-shared",
 	}, st)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username": "admin",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("register failed: %d %v", code, reg)
@@ -531,22 +538,25 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	srv, ts := setupTestServer(t)
 
 	// User A registers and creates a device
-	code, regA := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+	code, regA := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username": "alice",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("register alice failed: %d %v", code, regA)
 	}
 	tokenA, _ := regA["token"].(string)
 
-	code, _ = doJSON(t, "POST", ts.URL+"/api/devices/register", tokenA, map[string]any{
+	code, first := doJSON(t, "POST", ts.URL+"/api/devices/register", tokenA, map[string]any{
 		"id":   "dev_shared_name",
 		"name": "MacBook-Pro",
 		"os":   "darwin",
 	})
 	if code != 200 {
 		t.Fatalf("alice register device failed: %d", code)
+	}
+	if first["device"].(map[string]any)["allow_remote_control"] != true {
+		t.Fatal("new desktop device should allow remote control")
 	}
 
 	// Alice disables remote control
@@ -571,9 +581,12 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	}
 
 	// User B attempts to hijack Alice's device ID -> must be rejected with 403
+	if err := srv.store.SetSetting("registration_open", "true"); err != nil {
+		t.Fatal(err)
+	}
 	code, regB := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
 		"username": "bob",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	if code != 200 {
 		t.Fatalf("register bob failed: %d %v", code, regB)
@@ -636,13 +649,14 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	defer st1.Close()
 
 	srv1 := NewServer(Config{
-		Addr:      ":8080",
-		JWTSecret: "test-secret-auto",
+		SetupDigest: testSetupDigest(),
+		Addr:        ":8080",
+		JWTSecret:   "test-secret-auto",
 	}, st1)
 	ts1 := httptest.NewServer(srv1)
 	defer ts1.Close()
 
-	body, _ := json.Marshal(map[string]any{"username": "admin", "password": "password123"})
+	body, _ := json.Marshal(map[string]any{"setup_token": testSetupToken, "username": "admin", "password": "password123-fixture"})
 	reqReg, _ := http.NewRequest("POST", ts1.URL+"/api/auth/register", bytes.NewReader(body))
 	reqReg.Header.Set("Content-Type", "application/json")
 	reqReg.Header.Set("X-Forwarded-Host", "203.0.113.20:18080")
@@ -668,6 +682,7 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	defer st2.Close()
 
 	srv2 := NewServer(Config{
+		SetupDigest:    testSetupDigest(),
 		Addr:           ":8080",
 		JWTSecret:      "test-secret-env",
 		PublicHost:     "desk.example.com",
@@ -676,9 +691,9 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	ts2 := httptest.NewServer(srv2)
 	defer ts2.Close()
 
-	_, reg2 := doJSON(t, "POST", ts2.URL+"/api/auth/register", "", map[string]any{
+	_, reg2 := doJSON(t, "POST", ts2.URL+"/api/auth/register", "", map[string]any{"setup_token": testSetupToken,
 		"username": "admin",
-		"password": "password123",
+		"password": "password123-fixture",
 	})
 	token2, _ := reg2["token"].(string)
 
@@ -743,7 +758,7 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 		t.Fatal(address)
 	}
 	app, api := setupTestServer(t)
-	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "turn-fixture", "password": "test-password"})
+	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"setup_token": testSetupToken, "username": "turn-fixture", "password": "test-password-fixture"})
 	if code != http.StatusOK {
 		t.Fatalf("register TURN fixture: %d", code)
 	}
@@ -763,7 +778,7 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 	defer server.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
-	allocate := func() error {
+	allocate := func(username, password string) error {
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(),
 			&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
 		if err != nil {
@@ -787,15 +802,36 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 		}
 		return err
 	}
-	if err := allocate(); err != nil {
+	if err := allocate(username, password); err != nil {
 		t.Fatal(err)
 	}
+	code, _ = doJSON(t, "POST", api.URL+"/api/devices/register", token, map[string]string{"id": "turn-host"})
+	if code != http.StatusOK {
+		t.Fatalf("register TURN host: %d", code)
+	}
+	host := fixtureHostCredential(t, api.URL, token, "turn-host")
+	code, hostICE := doJSON(t, "GET", api.URL+"/api/ice", host, nil)
+	if code != http.StatusOK {
+		t.Fatalf("issue host TURN credentials: %d", code)
+	}
+	hostCreds := hostICE["ice_servers"].([]any)[1].(map[string]any)
+	hostUser, hostPassword := hostCreds["username"].(string), hostCreds["credential"].(string)
 	code, _ = doJSON(t, "DELETE", api.URL+"/api/auth/sessions/"+sessions["current_session_id"].(string), token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("revoke TURN fixture: %d", code)
 	}
-	if err := allocate(); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
+	if err := allocate(username, password); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
 		t.Fatalf("expected a TURN allocation rejection after revocation, got %v", err)
+	}
+	if err := allocate(hostUser, hostPassword); err != nil {
+		t.Fatalf("independent host TURN allocation: %v", err)
+	}
+	code, _ = doJSON(t, "DELETE", api.URL+"/api/devices/turn-host/host-credential", host, nil)
+	if code != http.StatusOK {
+		t.Fatalf("revoke TURN host: %d", code)
+	}
+	if err := allocate(hostUser, hostPassword); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
+		t.Fatalf("expected TURN rejection after host revocation, got %v", err)
 	}
 }
 

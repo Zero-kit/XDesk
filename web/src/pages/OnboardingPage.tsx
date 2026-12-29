@@ -1,5 +1,8 @@
+import { displayVersion } from "../lib/semver";
 import { useEffect, useState } from "react";
 import { tr } from "../i18n/index.ts";
+import type { MacAccess } from "../hooks/useHostRuntime";
+import { MacAccessPrompt } from "../components/host/MacAccessPrompt";
 import type { NavTab } from "../components/AppShell";
 import { Button, Card, SettingRow, Switch, DisclosureRow, InlineFeedback } from "../components/ui";
 import type { HealthInfo } from "../lib/api";
@@ -22,12 +25,15 @@ interface Props {
   health: HealthInfo | null;
   onRefreshHealth: () => Promise<void>;
   firstRun: boolean;
+  onFinish: () => void;
+  macAccess?: MacAccess;
   onNavigate: (tab: NavTab) => void;
   hostAllowed: boolean;
   onHostAllowed: (allowed: boolean) => void;
 }
 
-export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavigate, hostAllowed, onHostAllowed }: Props) {
+export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavigate, onFinish, macAccess, hostAllowed, onHostAllowed }: Props) {
+  const serverVersion = displayVersion(health?.version);
   const [checking, setChecking] = useState(false);
   const [clipboardReadable, setClipboardReadable] = useState<boolean | null>(null);
   const [checkingClipboard, setCheckingClipboard] = useState(false);
@@ -74,15 +80,15 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
       <div><h2 className="section-title">{tr("guideWelcome")}</h2><p className={guideDescription}>{tr("guideWelcomeHelp")}</p></div>
       <div className="flex gap-2">
         <Button variant="secondary" onClick={() => onNavigate("devices")}>{tr("guideLater")}</Button>
-        <Button variant="primary" onClick={() => onNavigate("devices")}>{tr("guideOpenDevices")}</Button>
+        <Button variant="primary" onClick={onFinish}>{tr("guideOpenDevices")}</Button>
       </div>
     </Card>}
     <Card>
       <h2 className="section-title">{tr("guideConnection")}</h2>
       <div className={guideRows}>
-        <SettingRow title={getServerBaseUrl()} description={health
-          ? tr("guideHealth", health.version.replace(/^v/, ""), health.rttMs ?? "—")
-          : tr("guideHealthUnknown")}
+        <SettingRow title={getServerBaseUrl()} description={health && serverVersion
+          ? tr("guideHealth", serverVersion, health.rttMs ?? "—")
+          : tr(health ? "serverOnline" : "guideHealthUnknown")}
           control={<Button disabled={checking} onClick={() => {
             setChecking(true);
             void onRefreshHealth().finally(() => setChecking(false));
@@ -99,10 +105,13 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
         </div>
         {hostAllowed && <div className="space-y-2 border-t border-border pt-3">
           {platform === "windows" && <p className={guideDescription}>{tr("guideWindowsVirtualDisplay")}</p>}
-          {platform === "macos" && <p className={guideDescription}>{tr("guideMacHostPermissions")}</p>}
-          <Button variant="secondary" size="sm" onClick={() => onNavigate("local-host")}>
-            {tr("hostSettings")}
-          </Button>
+          {macAccess
+            ? <MacAccessPrompt access={macAccess} onOpenSettings={() => onNavigate("local-host")} />
+            : platform === "macos" && <p className={guideDescription}>{tr("guideMacHostPermissions")}</p>}
+          {(!macAccess || macAccess.permissions) &&
+            <Button variant="secondary" size="sm" onClick={() => onNavigate("local-host")}>
+              {tr("hostSettings")}
+            </Button>}
         </div>}
         {hostAllowed && <>
           {platform === "windows" && <div className="mt-3 border-t border-border"><SettingRow title={tr("guideWindowsEncoderProbe")}
@@ -159,7 +168,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
       <h2 className="section-title">{tr("guideTools")}</h2>
       <p className={guideDescription}>{tr(mode === "desktop" ? "guideToolsDesktop" : "guideToolsWeb")}</p>
       <p className={guideDescription}>{tr("guidePermissionBoundary")}</p>
-      <Button variant="secondary" onClick={() => onNavigate("devices")}>{tr("guideOpenDevices")}</Button>
+      <Button variant="secondary" onClick={onFinish}>{tr("guideOpenDevices")}</Button>
     </Card>
     <Card className="space-y-2">
       <h2 className="section-title">{tr("guideShortcuts")}</h2>

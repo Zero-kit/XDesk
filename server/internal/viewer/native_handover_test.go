@@ -10,7 +10,12 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/quic-go/quic-go"
+
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/relaywire"
+	"xdesk/server/internal/viewer/decoder"
+	"xdesk/server/internal/viewer/relayqueue"
 )
 
 func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
@@ -50,6 +55,7 @@ func TestReconnectOwnsPromotedRouteCleanup(t *testing.T) {
 
 func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 	t.Helper()
+	key := endpointkey.Generate()
 	flags := byte(1)
 	idr := []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 0x22}
 	delta := []byte{0, 0, 1, 0x41, 0x24}
@@ -109,7 +115,8 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 				Token string `json:"auth_token"`
 				Opus  bool   `json:"opus_datagrams"`
 			}
-			if json.Unmarshal(offer.Payload, &request) != nil || request.Token == "" {
+			plain, err := endpointkey.Open(key, offer.SessionID, offer.Type, offer.Payload)
+			if err != nil || json.Unmarshal(plain, &request) != nil || request.Token == "" {
 				t.Error("invalid QUIC authentication request")
 				return
 			}
@@ -122,7 +129,8 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 			case <-ctx.Done():
 				return
 			}
-			if conn.WriteJSON(signalingMsg{Type: "quic.answer", SessionID: offer.SessionID, Payload: raw}) != nil {
+			sealed, err := endpointkey.Seal(key, offer.SessionID, "quic.answer", raw)
+			if err != nil || conn.WriteJSON(signalingMsg{Type: "quic.answer", SessionID: offer.SessionID, Payload: sealed}) != nil {
 				return
 			}
 			hc, err := qstream.AcceptHost(ctx, listener, request.Token, func(raw []byte) {
@@ -157,12 +165,17 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 			return
 		}
 		defer conn.Close()
-		send := func(data []byte) { _ = conn.WriteMessage(websocket.BinaryMessage, data) }
+		secure, err := relaywire.Connect(r.Context(), conn, "desktop/"+r.URL.Query().Get("session_id"), true, key)
+		if err != nil {
+			return
+		}
+
+		send := func(data []byte) { _ = secure.WriteMessage(websocket.BinaryMessage, data) }
 		send(append([]byte{3}, []byte(`{"type":"displays.list","active_id":1,"displays":[{"id":1,"is_main":true}]}`)...))
 		send(append([]byte{3}, []byte(`{"type":"privacy.state","enabled":true,"complete":true}`)...))
 		send([]byte{1, flags, 0, 0, 0, 0, 0x21})
 		for {
-			_, data, err := conn.ReadMessage()
+			_, data, err := secure.ReadMessage()
 			if err != nil {
 				return
 			}
@@ -196,7 +209,7 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 	if hevc {
 		play = func([]int16) {}
 	}
-	root := NewSession(Config{ServerURL: server.URL, DeviceID: "test", ParallelDirect: true, WaitForPresentation: true}, Callbacks{
+	root := NewSession(Config{ServerURL: server.URL, EndpointKey: key, DeviceID: "test", ParallelDirect: true, WaitForPresentation: true}, Callbacks{
 		OnPCM: play,
 		OnVideoFrame: func(frame []byte, _ string) {
 			frames <- frame[len(frame)-1]
@@ -443,15 +456,15 @@ func TestNativeHandoverRetainsRelayUntilPresentation(t *testing.T) {
 		t.Fatal("fallback relabeled an in-flight direct frame as relay output")
 	case <-time.After(20 * time.Millisecond):
 	}
-	q := decoderQueue{frames: make(chan encodedFrame, 1)}
-	q.push(root, []byte{0, 0, 1, 0x26, 1}, "H.265", false)
+	q := decoder.New[*attempt](1)
+	root.enqueueVideo(&q, []byte{0, 0, 1, 0x26, 1}, "H.265", false)
 	m.frameMu.Unlock()
 	select {
 	case <-finished:
 	case <-time.After(time.Second):
 		t.Fatal("relay did not resume after the direct callback returned")
 	}
-	if (<-q.frames).owner != child.attempt.Load() {
+	if (<-q.Frames()).Owner != child.attempt.Load() {
 		t.Fatal("the last direct frame crossed into the fallback decoder")
 	}
 	if root.routed() != root || m.warm != nil {
@@ -467,7 +480,8 @@ func TestNativeHandoverCancelsCandidateWhenPromoteCannotSend(t *testing.T) {
 	root.gotFirstFrame.Store(true)
 	root.mainDisplay.Store(true)
 	root.transportMode = "ws-relay"
-	root.relayWS = &relayWriter{queue: make(chan relayFrame, 2)}
+	conn := stallRelay(t, root)
+	close(conn.resume)
 
 	child := NewSession(Config{}, Callbacks{})
 	child.ctx, child.cancel = context.WithCancel(root.ctx)
@@ -480,18 +494,19 @@ func TestNativeHandoverCancelsCandidateWhenPromoteCannotSend(t *testing.T) {
 	if child.ctx.Err() == nil || root.routed() != root {
 		t.Fatal("failed promotion must cancel the candidate and keep the relay active")
 	}
-	for _, want := range []bool{true, false} {
-		select {
-		case frame := <-root.relayWS.queue:
-			var got struct {
-				Type    string `json:"type"`
-				Standby bool   `json:"standby"`
-			}
-			if err := json.Unmarshal(frame.packet[1:], &got); err != nil || got.Type != "stream.standby" || got.Standby != want {
-				t.Fatalf("expected relay standby=%t, got %s", want, frame.packet[1:])
-			}
-		default:
-			t.Fatal("missing relay standby control")
+	root.relayWS.Stop()
+	awaitRelaySignal(t, root.relayWS.Done())
+	if len(conn.packets) != 2 {
+		t.Fatalf("expected two standby packets, got %d", len(conn.packets))
+	}
+	for i, want := range []bool{true, false} {
+		packet := conn.packets[i]
+		var got struct {
+			Type    string `json:"type"`
+			Standby bool   `json:"standby"`
+		}
+		if err := json.Unmarshal(packet[1:], &got); err != nil || got.Type != "stream.standby" || got.Standby != want {
+			t.Fatalf("expected relay standby=%t, got %s", want, packet[1:])
 		}
 	}
 }
@@ -564,7 +579,7 @@ func TestStreamPrefsWSHEVC(t *testing.T) {
 	defer s.cancel()
 	s.connected.Store(true)
 	s.transportMode = "ws-relay"
-	s.relayWS = newRelayWriter(conn, &s.inputSent)
+	s.relayWS = relayqueue.New(conn, &s.inputSent)
 	defer s.closeRelay()
 
 	readPrefs := func() map[string]any {

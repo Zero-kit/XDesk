@@ -5,6 +5,11 @@ import (
 	"log"
 	"time"
 
+	"xdesk/server/internal/hostagent/capture"
+	"xdesk/server/internal/hostagent/controlwire"
+	hostinput "xdesk/server/internal/hostagent/input"
+	"xdesk/server/internal/hostagent/microphone"
+	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 )
@@ -39,8 +44,10 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	}
 	// Native WebRTC viewers use ctrl-reliable when input-rt isn't writable.
 	// Apply the same session and ordering checks as on the real-time channel.
-	if len(raw) > 0 && raw[0] == micTag {
-		hostMic.push(ps, raw)
+	if len(raw) > 0 && raw[0] == microphone.Tag {
+		if !ps.assistance() {
+			hostMic.Push(ps, raw)
+		}
 		return
 	}
 	if stream.IsBinaryInput(raw) {
@@ -51,75 +58,27 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if ps.standby.Load() || ps.probing.Load() || !a.permits(ps, "file.chunk") {
 			return
 		}
-		if id, idx, data, ok := stream.DecodeFileChunk(raw); ok {
-			if done, savedPath, err := ps.fileRecv.addChunk(id, idx, data); done {
-				if err != nil {
-					a.sendFileAck(ps, id, false, "", err.Error())
-				} else {
-					a.sendFileAck(ps, id, true, savedPath, "")
-				}
-			}
+		if ps.files != nil {
+			ps.files.Chunk(raw)
 		}
 		return
 	}
-	var pkt struct {
-		RelayCongested bool    `json:"relay_congested"`
-		Mic            uint32  `json:"mic"`
-		RefreshRate    int     `json:"refresh_rate"`
-		AddDisplay     bool    `json:"add_display"`
-		Width          int     `json:"width"`
-		Height         int     `json:"height"`
-		Hidden         *bool   `json:"hidden"`
-		GamepadSeq     uint32  `json:"gamepad_seq"`
-		Standby        *bool   `json:"standby"`
-		Type           string  `json:"type"`
-		VK             uint16  `json:"vk"`
-		Down           bool    `json:"down"`
-		Text           string  `json:"text"`
-		Hash           string  `json:"hash"`
-		PasteID        string  `json:"paste_id"`
-		ID             string  `json:"id"`
-		Name           string  `json:"name"`
-		NewName        string  `json:"new_name"`
-		Dir            string  `json:"dir"`
-		Path           string  `json:"path"`
-		Action         string  `json:"action"`
-		Enabled        *bool   `json:"enabled"`
-		Size           int64   `json:"size"`
-		Chunks         int     `json:"chunks"`
-		Index          int     `json:"index"`
-		Offset         int64   `json:"offset"`
-		SHA256         string  `json:"sha256"`
-		Rate           int     `json:"rate"`
-		Cols           int     `json:"cols"`
-		Rows           int     `json:"rows"`
-		Data           string  `json:"data"`
-		TS             float64 `json:"ts"`
-		Combo          string  `json:"combo"`
-		DisplayID      uint32  `json:"display_id"`
-		AudioEnabled   *bool   `json:"audio_enabled"`
-		ClipboardMode  *string `json:"clipboard_mode"`
-		videoPreferences
-		RTTMs        int64   `json:"rtt_ms"`
-		LossPct      float64 `json:"loss_pct"`
-		DroppedDelta int64   `json:"dropped_delta"`
-		Btn          int     `json:"btn"`
-		Dn           bool    `json:"dn"`
-		HasXY        bool    `json:"has_xy"`
-		PointerSeq   uint32  `json:"pointer_seq"`
-		X            float64 `json:"x"`
-		Y            float64 `json:"y"`
-	}
-	if err := json.Unmarshal(raw, &pkt); err != nil {
+	msg, err := controlwire.Parse(raw)
+	if err != nil {
 		return
 	}
-	if pkt.Type == "stream.standby" && ps.relayWS != nil && !ps.headless && pkt.Standby != nil {
-		old := ps.standby.Swap(*pkt.Standby)
-		if old != *pkt.Standby {
-			log.Printf("[transport] host session=%s WS standby=%t", ps.recoveryID, *pkt.Standby)
+	// Standby and the file clipboard are dispatched before the normal
+	// desktop/tool split, so enforce the narrower invitation first.
+	if ps.assistance() && !assistanceControl(msg.Type) {
+		return
+	}
+	if msg.Type == "stream.standby" && ps.relayWS != nil && !ps.headless && msg.Standby != nil {
+		old := ps.standby.Swap(*msg.Standby)
+		if old != *msg.Standby {
+			log.Printf("[transport] host session=%s WS standby=%t", ps.recoveryID, *msg.Standby)
 		}
-		if !old && *pkt.Standby {
-			hostMic.stop(ps, 0)
+		if !old && *msg.Standby {
+			hostMic.Stop(ps, 0)
 			a.inputs.release(ps)
 			ps.resetGamepads()
 			ps.setClipboardMode("off")
@@ -130,7 +89,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			default:
 			}
 		}
-		if old && !*pkt.Standby {
+		if old && !*msg.Standby {
 			if a.moveHandoverDisplays(ps, false) {
 				a.sendDisplayList(ps)
 			}
@@ -144,11 +103,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 		return
 	}
-	if ps.standby.Load() && pkt.Type != "relay.ping" {
+	if ps.standby.Load() && msg.Type != "relay.ping" {
 		return
 	}
 	if ps.probing.Load() {
-		switch pkt.Type {
+		switch msg.Type {
 		case "stream.promote":
 			displayChanged := a.moveHandoverDisplays(ps, true)
 			ps.probing.Store(false)
@@ -169,48 +128,61 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			return
 		}
 	}
-	if a.handleFileClipboard(ps, pkt.Type, raw) {
+	if a.handleFileClipboard(ps, msg.Type, raw) {
 		return
 	}
-	if !a.permits(ps, pkt.Type) {
+	if !a.permits(ps, msg.Type) {
 		if !ps.headless && a.cfg.DisableFiles {
-			switch pkt.Type {
+			switch msg.Type {
 			case "fs.list", "fs.mkdir", "fs.delete", "fs.rename", "fs.get", "file.start", "file.probe":
-				reply := pkt.Type + ".res"
-				if pkt.Type == "fs.get" {
+				reply := msg.Type + ".res"
+				if msg.Type == "fs.get" {
 					reply = "fs.file.ack"
 				}
-				if pkt.Type == "file.start" {
+				if msg.Type == "file.start" {
 					reply = "file.ack"
 				}
-				b, _ := messages.Marshal(map[string]any{"type": reply, "ok": false, "id": pkt.ID, "error": a.toolDenied("files")})
+				b, _ := messages.Marshal(map[string]any{"type": reply, "ok": false, "id": msg.ID, "error": a.toolDenied("files")})
 				a.sendCtrlJSON(ps, b)
 			}
 		}
 		return
 	}
-	switch pkt.Type {
-	case "gamepad.reset":
-		ps.resetGamepadsThrough(pkt.GamepadSeq)
-	case "tool.active":
-		a.auditTool(ps, ps.toolMode+".active")
-	case "relay.ping":
+	payload, err := msg.Payload()
+	if err != nil {
+		return
+	}
+	switch pkt := payload.(type) {
+	case nil:
+		switch msg.Type {
+		case "tool.active":
+			a.auditTool(ps, ps.toolMode+".active")
+		case "workspace.list":
+			a.sendWorkspace(ps)
+		case "app.start":
+			a.launchApp(ps, msg.ID)
+		case "display.list":
+			a.sendDisplayList(ps)
+		case "input.reset":
+			a.inputs.release(ps)
+		}
+	case *controlwire.Ping:
 		pong, _ := json.Marshal(map[string]any{
 			"type": "relay.pong",
 			"ts":   pkt.TS,
 		})
 		a.sendCtrlJSON(ps, pong)
-	case "abr.telemetry":
+	case *controlwire.Telemetry:
 		if ps.abr != nil {
 			if next, ok := ps.abr.ObserveTelemetry(pkt.RTTMs, pkt.LossPct, pkt.DroppedDelta, time.Now()); ok {
 				a.pushHotBitrate(ps, next)
 			}
 		}
-	case "clipboard.prefs", "audio.prefs", "stream.prefs":
-		if pkt.ClipboardMode != nil && pkt.Type != "audio.prefs" {
+	case *controlwire.Preferences:
+		if pkt.ClipboardMode != nil && msg.Type != "audio.prefs" {
 			ps.setClipboardMode(*pkt.ClipboardMode)
 		}
-		if pkt.Type == "clipboard.prefs" {
+		if msg.Type == "clipboard.prefs" {
 			return
 		}
 		if pkt.AudioEnabled != nil {
@@ -218,7 +190,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			changed := ps.audioMuted.Swap(wantMuted) != wantMuted
 			// Always notify both audio pipelines when state changes (or on explicit audio.prefs unmute)
 			// so toggling audio off -> on reliably restarts capture without channel-stealing races.
-			if changed || (pkt.Type == "audio.prefs" && !wantMuted) {
+			if changed || (msg.Type == "audio.prefs" && !wantMuted) {
 				select {
 				case ps.audioChange <- struct{}{}:
 				default:
@@ -229,33 +201,17 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 				}
 			}
 		}
-		if pkt.Type == "audio.prefs" {
+		if msg.Type == "audio.prefs" {
 			return
 		}
-		if a.applyVideoPreferences(ps, pkt.videoPreferences) {
+		if a.applyVideoPreferences(ps, pkt.VideoPreferences) {
 			a.startCapture(ps, false)
 		}
-	case "workspace.list":
-		a.sendWorkspace(ps)
-	case "app.start":
-		a.launchApp(ps, pkt.ID)
-	case "display.extend":
-		a.requestExtensionMode(ps, pkt.Width, pkt.Height, pkt.RefreshRate, pkt.AddDisplay, pkt.ID)
-	case "display.mode", "display.remove":
-		a.runDisplayOperation(ps, pkt.ID, func() {
-			if pkt.Type == "display.remove" {
-				a.removeExtension(ps, pkt.DisplayID)
-			} else {
-				a.configureExtension(ps, pkt.DisplayID, pkt.Width, pkt.Height, pkt.RefreshRate)
-			}
-		})
-	case "display.select":
-		a.selectDisplay(ps, pkt.DisplayID)
-	case "display.list":
-		a.sendDisplayList(ps)
-	case "capture.restart", "stream.visibility":
+	case *controlwire.Display:
+		a.handleDisplayControl(ps, msg.Type, msg.ID, pkt)
+	case *controlwire.Capture:
 		ps.capLock.Lock()
-		if pkt.Type == "capture.restart" {
+		if msg.Type == "capture.restart" {
 			if time.Since(ps.lastRestart) < 10*time.Second {
 				ps.capLock.Unlock()
 				return
@@ -273,7 +229,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 					fps = a.cfg.FPS
 				}
 				if ps.background {
-					fps = backgroundFPS
+					fps = capture.BackgroundFPS
 				}
 				if portal.setFPS(fps) {
 					ps.capLock.Unlock()
@@ -283,83 +239,70 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 		ps.capLock.Unlock()
 		a.startCapture(ps, false)
-	case "keyframe.req":
+	case *controlwire.Refresh:
 		a.recoverRelayVideo(ps, pkt.RelayCongested)
+	case *controlwire.Input:
+		a.handleInputControl(ps, msg.Type, pkt)
+	case *controlwire.Clipboard:
+		a.handleClipboardControl(ps, msg.Type, msg.ID, pkt)
+	case *controlwire.Files:
+		if ps.files != nil {
+			if run := ps.files.Command(msg.Type, msg.ID, pkt); run != nil {
+				go run()
+			}
+		}
+	case *controlwire.Microphone:
+		a.handleMicrophoneControl(ps, msg.Type, pkt)
+	case *controlwire.Power:
+		go a.handlePowerAction(ps, pkt.Action)
+	case *controlwire.Privacy:
+		if pkt.Enabled != nil && msg.ID != "" && len(msg.ID) <= 64 && !ps.headless && ps.privacyChanging.CompareAndSwap(false, true) {
+			// Platform display and audio operations can take seconds. Keep the
+			// control reader available for input and allow one request per peer.
+			go func(enabled bool, id string) {
+				defer ps.privacyChanging.Store(false)
+				a.setPeerPrivacy(ps, enabled, id)
+			}(*pkt.Enabled, msg.ID)
+		}
+	case *controlwire.Terminal:
+		a.handleTerminalControl(ps, msg.Type, msg.ID, pkt)
+	}
+}
+
+func (a *Agent) handleDisplayControl(ps *peerSession, kind, id string, pkt *controlwire.Display) {
+	switch kind {
+	case "display.extend":
+		a.requestExtensionMode(ps, pkt.Width, pkt.Height, pkt.RefreshRate, pkt.AddDisplay, id)
+	case "display.mode", "display.remove":
+		a.runDisplayOperation(ps, id, func() {
+			if kind == "display.remove" {
+				a.removeExtension(ps, pkt.DisplayID)
+			} else {
+				a.configureExtension(ps, pkt.DisplayID, pkt.Width, pkt.Height, pkt.RefreshRate)
+			}
+		})
+	case "display.select":
+		a.selectDisplay(ps, pkt.DisplayID)
+	}
+}
+
+func (a *Agent) handleInputControl(ps *peerSession, kind string, pkt *controlwire.Input) {
+	switch kind {
+	case "gamepad.reset":
+		ps.resetGamepadsThrough(pkt.GamepadSeq)
 	case "key":
 		if pkt.VK > 0 && pkt.VK <= 0xff {
 			ps.lastKeyMs.Store(time.Now().UnixMilli())
 			a.inputs.set(ps, heldControl{vk: pkt.VK}, pkt.Down)
 		}
 	case "input.type":
-		if text := sanitizeTypeText(pkt.Text); text != "" {
+		if text := hostinput.SanitizeText(pkt.Text); text != "" {
 			ps.lastKeyMs.Store(time.Now().UnixMilli())
 			portal := ps.portal.Load()
-			if !a.typedText.submit(func() { ps.injectText(text, portal) }) {
+			if !a.typedText.Submit(func() { ps.injectText(text, portal) }) {
 				payload, _ := messages.Marshal(map[string]any{"type": "input.notice", "message": "input_type_busy"})
 				ps.sendControl(ps.rootCtx, payload, false, false)
 			}
-		}
-	case "clipboard.text":
-		ps.applyClipboardText(pkt.PasteID, pkt.Text, WriteClipboardText)
-	case "clipboard.image.start":
-		ps.clipImgAsm.Start(pkt.ID, pkt.Hash, int(pkt.Size), pkt.Chunks)
-	case "clipboard.image.chunk":
-		pngBytes, hash, done := ps.clipImgAsm.Add(pkt.ID, pkt.Index, pkt.Data)
-		if done || pkt.PasteID != "" {
-			ps.applyClipboardImage(pkt.PasteID, pngBytes, hash, WriteClipboardImagePNG)
-		}
-	case "file.probe":
-		off := ps.fileRecv.probe(pkt.Name, pkt.Dir, pkt.Size, pkt.SHA256)
-		resp, _ := json.Marshal(map[string]any{
-			"type":   "file.probe.res",
-			"id":     pkt.ID,
-			"offset": off,
-		})
-		a.sendCtrlJSON(ps, resp)
-	case "file.start":
-		if err := ps.fileRecv.start(pkt.ID, pkt.Name, pkt.Dir, pkt.Size, pkt.Chunks, pkt.Offset, pkt.SHA256); err != nil {
-			a.sendFileAck(ps, pkt.ID, false, "", err.Error())
-		}
-	case "file.cancel":
-		ps.fileRecv.cancel(pkt.ID)
-	case "fs.list":
-		go a.handleFSList(ps, pkt.Path)
-	case "fs.get":
-		ctx, cleanup := ps.registerFSGet(pkt.ID, pkt.Rate)
-		go func() {
-			defer cleanup()
-			a.handleFSGet(ctx, ps, pkt.ID, pkt.Path, pkt.Offset)
-		}()
-	case "mic.start":
-		ps.startMic(pkt.Mic)
-	case "mic.stop":
-		if pkt.Mic != 0 {
-			hostMic.stop(ps, pkt.Mic)
-		}
-	case "fs.get.rate":
-		ps.fsCancelMu.Lock()
-		if download := ps.fsDownloads[pkt.ID]; download != nil {
-			download.rate = pkt.Rate
-		}
-		ps.fsCancelMu.Unlock()
-	case "fs.get.cancel":
-		ps.cancelFSGet(pkt.ID)
-	case "fs.mkdir":
-		go a.handleFSMkdir(ps, pkt.Dir, pkt.Name)
-	case "fs.delete":
-		go a.handleFSDelete(ps, pkt.Path)
-	case "fs.rename":
-		go a.handleFSRename(ps, pkt.Path, pkt.NewName)
-	case "system.power":
-		go a.handlePowerAction(ps, pkt.Action)
-	case "privacy.toggle":
-		if pkt.Enabled != nil && pkt.ID != "" && len(pkt.ID) <= 64 && !ps.headless && ps.privacyChanging.CompareAndSwap(false, true) {
-			// Platform display and audio operations can take seconds. Keep the
-			// control reader available for input and allow one request per peer.
-			go func(enabled bool, id string) {
-				defer ps.privacyChanging.Store(false)
-				a.setPeerPrivacy(ps, enabled, id)
-			}(*pkt.Enabled, pkt.ID)
 		}
 	case "mb":
 		if pkt.Btn < 0 || pkt.Btn >= 32 {
@@ -372,27 +315,17 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 		apply := func() { a.inputs.set(ps, heldControl{button: pkt.Btn}, pkt.Dn) }
 		if pkt.HasXY {
-			ps.pointer.button(pkt.PointerSeq, pkt.X, pkt.Y, ps.mouseAbsolute, apply)
+			ps.pointer.Button(pkt.PointerSeq, pkt.X, pkt.Y, ps.mouseAbsolute, apply)
 		} else {
 			apply()
 		}
-	case "pty.open":
-		a.handlePTYOpen(ps, pkt.ID, pkt.Cols, pkt.Rows)
-	case "pty.input":
-		a.handlePTYInput(ps, pkt.ID, pkt.Data)
-	case "pty.resize":
-		a.handlePTYResize(ps, pkt.ID, pkt.Cols, pkt.Rows)
-	case "pty.close":
-		a.handlePTYClose(ps, pkt.ID)
-	case "input.reset":
-		a.inputs.release(ps)
 	case "shortcut":
 		if w, h, ok := extensionShortcut(pkt.Combo); ok {
 			a.requestExtension(ps, w, h)
 			return
 		}
 		if pkt.Combo == "Ctrl+Alt+Del" {
-			if !SendCtrlAltDel() {
+			if !winservice.SendCtrlAltDel() {
 				notice, _ := messages.Marshal(map[string]any{"type": "shortcut.notice", "message": "secure_attention_unavailable"})
 				a.sendCtrlJSON(ps, notice)
 			}
@@ -402,5 +335,43 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	}
 }
 
-// Only capture settings may be applied from relay signaling. Keep input,
-// clipboard and tool commands on their own authorized channels.
+func (a *Agent) handleClipboardControl(ps *peerSession, kind, id string, pkt *controlwire.Clipboard) {
+	switch kind {
+	case "clipboard.text":
+		ps.applyClipboardText(pkt.PasteID, pkt.Text, WriteClipboardText)
+	case "clipboard.image.start":
+		ps.clipImgAsm.Start(id, pkt.Hash, int(pkt.Size), pkt.Chunks)
+	case "clipboard.image.chunk":
+		pngBytes, hash, done := ps.clipImgAsm.Add(id, pkt.Index, pkt.Data)
+		if done || pkt.PasteID != "" {
+			ps.applyClipboardImage(pkt.PasteID, pngBytes, hash, WriteClipboardImagePNG)
+		}
+	}
+}
+
+func (a *Agent) handleMicrophoneControl(ps *peerSession, kind string, pkt *controlwire.Microphone) {
+	switch kind {
+	case "mic.start":
+		ps.startMic(pkt.Mic)
+	case "mic.stop":
+		if pkt.Mic != 0 {
+			hostMic.Stop(ps, pkt.Mic)
+		}
+	}
+}
+
+func (a *Agent) handleTerminalControl(ps *peerSession, kind, id string, pkt *controlwire.Terminal) {
+	if ps.terminal == nil {
+		return
+	}
+	switch kind {
+	case "pty.open":
+		ps.terminal.Open(id, pkt.Cols, pkt.Rows)
+	case "pty.input":
+		ps.terminal.Input(id, pkt.Data)
+	case "pty.resize":
+		ps.terminal.Resize(id, pkt.Cols, pkt.Rows)
+	case "pty.close":
+		ps.terminal.Close(id)
+	}
+}

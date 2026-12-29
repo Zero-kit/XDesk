@@ -1,19 +1,27 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compareSemver } from "../src/lib/semver.ts";
+import { compareSemver, displayVersion } from "../src/lib/semver.ts";
 import { APP_VERSION } from "../src/lib/product.ts";
 import { localPlatform } from "../src/lib/platform.ts";
 import { checkForUpdates } from "../src/lib/updater.ts";
 
+test("server labels show the release once without build metadata or raw digests", () => {
+  const hash = "a1".repeat(32);
+  for (const raw of ["v0.6.4-dev.3", "0.6.4-dev.3", "V0.6.4-dev.3+" + hash]) {
+    assert.equal(displayVersion(raw), "0.6.4-dev.3");
+  }
+  for (const raw of [undefined, null, hash, "sha256:" + hash, ""]) assert.equal(displayVersion(raw), "");
+});
+
 test("compareSemver orders core and prerelease versions properly", () => {
-  assert.equal(compareSemver("1.2.3", "1.2.3-rc.1"), 1);
-  assert.equal(compareSemver("1.2.3-rc.1", "1.2.3"), -1);
-  assert.equal(compareSemver("1.2.3-rc.2", "1.2.3-rc.1"), 1);
-  assert.equal(compareSemver("1.2.3-rc.10", "1.2.3-rc.2"), 1);
-  assert.equal(compareSemver("1.2.3-rc.1", "1.2.3-rc.1"), 0);
+  const cases = readFileSync(new URL("../../config/testdata/semver.tsv", import.meta.url), "utf8");
+  for (const line of cases.trim().split(/\r?\n/)) {
+    const [a, b, expected] = line.split("\t");
+    assert.equal(compareSemver(a, b), Number(expected), line);
+    assert.equal(compareSemver(b, a), expected === "0" ? 0 : -Number(expected), line);
+  }
   assert.equal(compareSemver("v1.2.4", "1.2.3"), 1);
-  assert.equal(compareSemver("1.2.3-alpha.1", "1.2.3-beta.1"), -1);
-  assert.equal(compareSemver("1.2.3-1", "1.2.3-alpha"), -1);
 });
 
 test("desktop update waits for the matching platform checksum manifest", async (t) => {
@@ -33,13 +41,13 @@ test("desktop update waits for the matching platform checksum manifest", async (
   };
   let assets = [installer];
   t.mock.method(globalThis, "fetch", async (url) => {
-    assert.match(url, /\.github\.io\/.+\/manifest-stable\.json$/);
+    assert.equal(url, "https://desk.test/api/releases/stable");
     return Response.json({
       schema: 1,
       releases: [{ tag_name: "v999.0.0-dev.1", assets }, { tag_name, assets }],
     });
   });
-  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.window = { setTimeout, clearTimeout, location: { origin: "https://desk.test", search: "" } };
   t.after(() => { delete globalThis.window; });
 
   for (const releaseAssets of [
@@ -72,25 +80,26 @@ test("update checks ignore drafts in stable and preview manifests", async (t) =>
       schema: 1,
       releases: [
         { tag_name: "v999.0.0", draft: true },
+        { tag_name: "v999.0.0foo" },
         { tag_name: "v998.0.0-rc.2", draft: true },
         { tag_name: "v3.0.0-rc.1" },
         { tag_name: "v2.0.0" },
       ],
     });
   });
-  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.window = { setTimeout, clearTimeout, location: { origin: "https://desk.test", search: "" } };
   t.after(() => { delete globalThis.window; });
 
   assert.equal((await checkForUpdates(undefined, "stable")).latestVersion, "2.0.0");
   assert.equal((await checkForUpdates(undefined, "preview")).latestVersion, "3.0.0-rc.1");
   assert.equal((await checkForUpdates(APP_VERSION, "preview")).latestVersion, "2.0.0");
-  assert.match(requests[1], /manifest-preview\.json$/);
+  assert.equal(requests[1], "https://desk.test/api/releases/preview");
 });
 
 test("Windows ignores ordinary executables and component installers in the current manifest", async t => {
   const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: {userAgent: "Windows", platform: "Win32"} });
-  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.window = { setTimeout, clearTimeout, location: { origin: "https://desk.test", search: "" } };
   t.after(() => {
     if (nav) Object.defineProperty(globalThis, "navigator", nav);
     else delete globalThis.navigator;

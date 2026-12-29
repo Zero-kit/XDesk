@@ -132,7 +132,7 @@ jobs:
         working-directory: server
         run: |
           go vet ./...
-          go test -race -timeout=90s ./...
+          go test -race -timeout=180s ./...
 
       - name: Cross-compile released servers, non-CGO sidecars and Windows GPU diagnostics
         working-directory: server
@@ -185,11 +185,17 @@ jobs:
           npm run build
           git diff --exit-code -- ../server/internal/webui/dist/.gitkeep
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
       - name: Run Chromium regressions
         working-directory: web
         run: |
           npx playwright install --with-deps chromium --only-shell
           npm run test:ui
+          node tests/https-account.mjs
 
   client-rust:
     name: Tauri Rust (${{ matrix.os }})

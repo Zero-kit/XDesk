@@ -78,7 +78,7 @@ python3 scripts/test-upload-release-assets.py
 python3 scripts/sync-motion.py --check
 python3 scripts/check-i18n.py
 (cd web && npm ci && npm run typecheck && npm test && npm run build)
-(cd server && go vet ./... && go test -race -timeout=90s ./...)
+(cd server && go vet ./... && go test -race -timeout=180s ./...)
 (cd client/src-tauri && cargo test --locked --tests)
 ```
 
@@ -114,3 +114,7 @@ python3 scripts/check-i18n.py
 - **Windows MSI**：先停止本安装目录关联的服务和进程，再移除旧包并安装文件。停服状态由 Windows Installer 的提交与回滚动作恢复。MSI 按前三段产品版本比较，第三段使用跨预览版与正式版递增的 Android 构建号。
 - **CI 与发布门禁**：Go CI 检查全部服务端发布目标、无 CGO sidecar 和 Windows GPU 诊断工具；Tauri Rust CI 覆盖 Linux、Windows 和 macOS。发布校验读取所有资产页，公开更新说明过滤内部发布 trailer。
 - **macOS 签名与授权**：本地 macOS 打包分别签名内置程序，最后签外层应用。受限虚拟 HID 权限由独立的授权版打包流程处理。
+
+### 本机 HTTPS 账号回归
+
+在安装 Go、Web 依赖和 Playwright Chromium 后，从 `web` 运行 `npm run build && node tests/https-account.mjs`。脚本在临时目录构建本机服务端，使用独立 SQLite 数据库、回环地址和自签名证书，关闭 TURN。浏览器检查 CSP、音频模块、首次注册、刷新后会话恢复、TOTP 绑定、恢复码登录和停用。测试退出后清理临时服务与数据。

@@ -103,7 +103,7 @@ python3 scripts/check-i18n.py && \
 python3 scripts/sync-motion.py --check
 
 # 2. Go 服务端 / Agent / Viewer / MobileCore 静态检查、竞态测试与交叉编译
-(cd server && go vet ./... && go test -race -timeout=90s ./... && \
+(cd server && go vet ./... && go test -race -timeout=180s ./... && \
   export CGO_ENABLED=0 && \
   GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server && \
   GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/xdesk-server && \

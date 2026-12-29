@@ -7,6 +7,16 @@
     fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; \
 } } while (0)
 
+// FFmpeg may report a profile fallback. Inspect the emitted Annex B SPS.
+static int sps_profile(const XDeskEncodedPacket *pkt) {
+    const uint8_t *p = pkt->data;
+    for (size_t i = 0; i + 4 < pkt->size; ++i) {
+        if (!p[i] && !p[i+1] && p[i+2] == 1 && (p[i+3] & 31) == 7)
+            return p[i+4];
+    }
+    return -1;
+}
+
 int main(void) {
     XDeskEncCandidate candidates[32];
     int count = xdesk_enc_probe(candidates, 32);
@@ -69,5 +79,36 @@ int main(void) {
         CHECK(xdesk_enc_encode_nv12(ctx, y, 320, uv, 320, 2, &pkt) == XDESK_OK);
         xdesk_enc_close(ctx);
     }
+    // Replay identical moving texture at two targets on one public handle.
+    // Compare packet bytes over media time, including encoder skips.
+    cfg.fps = 30;
+    cfg.bitrate_kbps = 1200;
+    cfg.gop_frames = 60;
+    XDeskEncContext *enc = xdesk_enc_open(&cfg);
+    CHECK(enc);
+    int64_t bytes[2] = {0};
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass) CHECK(xdesk_enc_set_bitrate(enc, 600) == XDESK_OK);
+        uint32_t seed = 7;
+        int emitted = 0;
+        for (int f = 0; f < 300; ++f) {
+            for (size_t j = 0; j < sizeof(y); ++j) {
+                seed = seed * 1664525u + 1013904223u;
+                y[j] = 16 + ((seed >> 27) + (j % 320 + f * 7) % 180);
+            }
+            XDeskEncodedPacket packet;
+            int rc = xdesk_enc_encode_nv12(enc, y, 320, uv, 320, pass * 300 + f, &packet);
+            if (rc == XDESK_ERR_AGAIN && f > 0) continue;
+            CHECK(rc == XDESK_OK && packet.size > 0);
+            if (f == 0) CHECK(packet.is_keyframe && sps_profile(&packet) == 66);
+            bytes[pass] += packet.size;
+            emitted++;
+        }
+        printf("target %d kbps, output %.1f kbps, %d/300 frames\n",
+               pass ? 600 : 1200, bytes[pass] * 8.0 / 10000, emitted);
+        CHECK(emitted > 1);
+    }
+    xdesk_enc_close(enc);
+    CHECK(bytes[0] > bytes[1]);
     return 0;
 }

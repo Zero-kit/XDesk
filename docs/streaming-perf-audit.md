@@ -56,3 +56,16 @@
 libplacebo 7.360.1 在 Mesa llvmpipe 软件 Vulkan 上通过了黑、白、红三个像素的 YUV444P 到 RGBA 离屏校验。该检查主动回读结果，未覆盖硬解、DMA-BUF 导入或物理 GPU 呈现。真机复测时先核对脚本输出的 Vulkan 设备名。
 
 同一虚拟机用 `scripts/vmaf-baseline.sh` 对合成 H.264 样本做离线校验。按 2500、5000、8000、15000 kbps 排列，SSIM 分别为 0.9688、0.9784、0.9846、0.9927，PSNR 分别为 34.96、37.38、39.17、43.29 dB。该环境缺少 libvmaf，VMAF 留空。线上弱网画质需使用实际采集和传输链路另测。
+
+## X11 进程内编码的合成回归
+
+在 Alpine 3.24.4 ARM64 虚拟机使用 FFmpeg 8.0（libavcodec 62.11.100）和 OpenH264 2.6.0，按 [C11 构建说明](../server/media/xdesk_media/README.md) 启用 `XDESK_TEST_OPENH264`，运行 `ctest --test-dir build/xdesk_media -V`。三次独立运行得到相同的下表结果。
+
+`test_encoder.c` 在同一编码句柄上依次重放相同的 320×240 NV12 合成移动纹理。固定种子 7，30 fps，GOP 60。每段送入 300 帧，按 10 秒媒体时间统计所有编码包的字节数，包含关键帧，跳帧也计入时间分母。
+
+| 目标 kbps | 编码输出 kbps | 出帧 | 跳帧 |
+| ---: | ---: | ---: | ---: |
+| 1200 | 1214.3 | 290 | 10 |
+| 600 | 602.5 | 295 | 5 |
+
+OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包均为关键帧，SPS 的 `profile_idc` 都是 66。另用 Xvfb 320×240、15 fps 验证 Host 收到调码请求后重新输出 SPS、PPS 和 IDR。以上只覆盖软件编码和虚拟显示，未测网络接收码率、重开耗时、实际呈现帧率或双设备延迟。

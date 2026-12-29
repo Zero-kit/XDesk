@@ -151,7 +151,8 @@ XDESK_MEDIA_API int xdesk_enc_encode_hwframe(
 /*
  * Serialize with encode/close. A change opens a replacement on the same
  * backend before retiring the old encoder. Failure preserves the old session.
- * The next frame requests an IDR. Hardware pools and custom reference hooks
+ * The next frame requests an IDR. Caller-supplied hardware pools are retained.
+ * Custom reference hooks
  * require caller-managed reconfiguration (XDESK_ERR_UNSUPPORTED).
  */
 XDESK_MEDIA_API int xdesk_enc_set_bitrate(XDeskEncContext *ctx, int32_t kbps);

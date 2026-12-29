@@ -8,7 +8,7 @@ This C11 library is optional. Default builds retain their existing capture paths
 2. `xdesk_enc_open` opens a session with the selected backend. Unconsumed options and mismatched formats or dimensions fail initialization. Host memory accepts NV12. Hardware input requires a reference-counted `AVFrame` from the configured hardware pool.
 3. `xdesk_enc_get_caps` returns `XDESK_ERR_AGAIN` until a non-empty packet is received. Results describe only the current session. Validate sustained FPS, output color and latency separately on the target hardware.
 
-The requested VBV size is one frame of target bitrate rounded up, with a 64,000-bit minimum. For host-memory input, a bitrate change opens a replacement encoder on the same backend before swapping it in. Failure leaves the old encoder intact. Successful replacement resets caps until the first packet and requests a keyframe. Hardware pools and sessions with invalidation hooks return `XDESK_ERR_UNSUPPORTED` for a changed target. The optional reference invalidation hook is caller-provided.
+The requested VBV size is one frame of target bitrate rounded up, with a 64,000-bit minimum. A bitrate change opens a replacement encoder on the same backend before swapping it in. Failure leaves the old encoder intact. Successful replacement resets caps until the first packet and requests a keyframe. Caller-supplied hardware frame pools keep their own reference across replacements. Sessions with invalidation hooks return `XDESK_ERR_UNSUPPORTED` for a changed target. The optional reference invalidation hook is caller-provided.
 
 ## Building
 
@@ -34,7 +34,7 @@ export LD_LIBRARY_PATH="$PWD/build/xdesk_media:$LD_LIBRARY_PATH"
 (cd server && go build -tags xdesk_media -o ../build/xdesk-host ./cmd/xdesk-host)
 ```
 
-Set `XDESK_MEDIA_X11=1` when launching this binary. The loader needs both shared libraries even with the switch off. This path captures the X11 root with GetImage, converts BGRX to NV12 on CPU and uses software AVC. It declines remote cursor, Wayland, AV1, HDR and 4:4:4. OpenH264 may skip frames for rate control. Live targets are coalesced to at most one reopen per second. Reopening can interrupt output. Verify actual received bitrate and stalls on a moving scene before rollout.
+Set `XDESK_MEDIA_X11=1` when launching this binary. The loader needs both shared libraries even with the switch off. This path captures the X11 root with GetImage, converts BGRX to NV12 on CPU and requests AVC in catalog order (NVENC, QSV, VAAPI, then OpenH264 on Linux). VAAPI uses a hardware frame pool with one upload per captured frame. This X11 path still has CPU capture and conversion. The reported backend comes from the first encoded packet. The minimal CI build only includes OpenH264. Use an LGPL FFmpeg build with the target encoder and the corresponding device driver for hardware tests. It declines remote cursor, Wayland, AV1, HDR and 4:4:4. OpenH264 may skip frames for rate control. Live targets are coalesced to at most one reopen per second. Reopening can interrupt output. Verify actual received bitrate and stalls on a moving scene before rollout.
 
 ### Windows (MSVC + LGPL FFmpeg)
 

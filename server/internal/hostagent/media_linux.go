@@ -81,17 +81,17 @@ func tryMediaX11(ctx context.Context, track SampleWriter, fps, rate int) bool {
 		return false
 	}
 	rate = ctrl.openBitrate(rate)
-	cfg := C.XDeskEncConfig{width: C.int32_t(w), height: C.int32_t(h), fps: C.int32_t(fps), bitrate_kbps: C.int32_t(rate), gop_frames: C.int32_t(fps * 2), codec: C.XDESK_CODEC_H264, prefer_backend: C.XDESK_BACKEND_OPENH264}
+	cfg := C.XDeskEncConfig{width: C.int32_t(w), height: C.int32_t(h), fps: C.int32_t(fps), bitrate_kbps: C.int32_t(rate), gop_frames: C.int32_t(fps * 2), codec: C.XDESK_CODEC_H264, prefer_backend: C.XDESK_BACKEND_AUTO}
 	enc := C.xdesk_enc_open(&cfg)
 	if enc == nil {
 		return false
 	}
 	defer C.xdesk_enc_close(enc)
-	const pipeline = "X11 + xdesk_media (OpenH264)"
+
 	if cw, ok := track.(interface{ SetActiveCodecName(string) }); ok {
 		cw.SetActiveCodecName(codecH264)
 	}
-	writer := observeCapture(ctx, track, pipeline, fps, rate, 0, codecH264)
+	var writer SampleWriter
 	frame := make([]byte, w*h*3/2)
 	ptr := func(buf []byte) *C.uint8_t { return (*C.uint8_t)(unsafe.Pointer(&buf[0])) }
 	period := time.Second / time.Duration(fps)
@@ -128,7 +128,7 @@ func tryMediaX11(ctx context.Context, track SampleWriter, fps, rate int) bool {
 				return false
 			}
 			rate, pending, lastChange = pending, 0, time.Now()
-			writer = observeCapture(ctx, track, pipeline, fps, rate, 0, codecH264)
+			writer = nil
 		}
 		raw, err := xproto.GetImage(conn, xproto.ImageFormatZPixmap, xproto.Drawable(screen.Root), 0, 0, uint16(w), uint16(h), 0xffffffff).Reply()
 		if err != nil || raw == nil || len(raw.Data) != w*h*4 {
@@ -147,6 +147,14 @@ func tryMediaX11(ctx context.Context, track SampleWriter, fps, rate int) bool {
 		now := time.Now()
 		duration := now.Sub(lastOutput)
 		lastOutput = now
+		if writer == nil {
+			var caps C.XDeskEncCaps
+			if C.xdesk_enc_get_caps(enc, &caps) != C.XDESK_OK {
+				return false
+			}
+			pipeline := "X11 + xdesk_media (" + C.GoString(&caps.encoder.name[0]) + ")"
+			writer = observeCapture(ctx, track, pipeline, fps, rate, 0, codecH264)
+		}
 		data := C.GoBytes(unsafe.Pointer(pkt.data), C.int(pkt.size))
 		if ctx.Err() != nil || writer.WriteSample(media.Sample{Data: data, Duration: duration}) != nil {
 			return true

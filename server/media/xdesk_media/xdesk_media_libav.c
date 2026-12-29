@@ -141,8 +141,9 @@ static int spec_matches_config(const XDeskEncoderSpec *spec, const XDeskEncConfi
 static enum AVPixelFormat choose_pixel_format(const XDeskEncoderSpec *spec, const XDeskEncConfig *cfg) {
     if (cfg->hw_frames_ctx == NULL) {
         /* The host-memory entry point accepts only 8-bit NV12. */
-        if (cfg->chroma_444 || cfg->hdr10 || spec->backend == XDESK_BACKEND_VAAPI)
+        if (cfg->chroma_444 || cfg->hdr10)
             return AV_PIX_FMT_NONE;
+        if (spec->backend == XDESK_BACKEND_VAAPI) return AV_PIX_FMT_VAAPI;
         return spec->backend == XDESK_BACKEND_OPENH264 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_NV12;
     }
     const AVBufferRef *ref = cfg->hw_frames_ctx;
@@ -335,6 +336,23 @@ XDESK_MEDIA_API int xdesk_enc_probe(XDeskEncCandidate *out, int max_count) {
     return count;
 }
 
+/* For X11 system memory capture only. A supplied pool bypasses this upload. */
+static AVBufferRef *vaapi_upload_pool(int width, int height) {
+    AVBufferRef *device = NULL;
+    if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VAAPI, NULL, NULL, 0) < 0)
+        return NULL;
+    AVBufferRef *pool = av_hwframe_ctx_alloc(device);
+    av_buffer_unref(&device);
+    if (!pool) return NULL;
+    AVHWFramesContext *hw = (AVHWFramesContext *)pool->data;
+    hw->format = AV_PIX_FMT_VAAPI;
+    hw->sw_format = AV_PIX_FMT_NV12;
+    hw->width = width;
+    hw->height = height;
+    if (av_hwframe_ctx_init(pool) < 0) av_buffer_unref(&pool);
+    return pool;
+}
+
 XDESK_MEDIA_API XDeskEncContext *xdesk_enc_open(const XDeskEncConfig *cfg) {
     if (!xdesk_libav_allowed() || cfg == NULL || cfg->width <= 0 || cfg->height <= 0 ||
         cfg->fps <= 0 || cfg->fps > INT_MAX / 2 || cfg->bitrate_kbps <= 0 ||
@@ -388,8 +406,10 @@ XDESK_MEDIA_API XDeskEncContext *xdesk_enc_open(const XDeskEncConfig *cfg) {
             avctx->color_range     = AVCOL_RANGE_MPEG;
         }
 
-        if (cfg->hw_frames_ctx != NULL) {
-            avctx->hw_frames_ctx = av_buffer_ref((AVBufferRef *)cfg->hw_frames_ctx);
+        if (cfg->hw_frames_ctx || pix_fmt == AV_PIX_FMT_VAAPI) {
+            avctx->hw_frames_ctx = cfg->hw_frames_ctx
+                ? av_buffer_ref((AVBufferRef *)cfg->hw_frames_ctx)
+                : vaapi_upload_pool(cfg->width, cfg->height);
             if (avctx->hw_frames_ctx == NULL) {
                 avcodec_free_context(&avctx);
                 continue;
@@ -434,6 +454,8 @@ XDESK_MEDIA_API XDeskEncContext *xdesk_enc_open(const XDeskEncConfig *cfg) {
 
         ctx->avctx         = avctx;
         ctx->cfg           = *cfg;
+        /* The caller can drop its AVBufferRef as soon as open returns. */
+        if (cfg->hw_frames_ctx) ctx->cfg.hw_frames_ctx = avctx->hw_frames_ctx;
         ctx->input_pix_fmt = pix_fmt;
         ctx->caps = (XDeskEncCaps){
             .encoder = candidate(spec), .width = cfg->width, .height = cfg->height,
@@ -448,7 +470,7 @@ XDESK_MEDIA_API XDeskEncContext *xdesk_enc_open(const XDeskEncConfig *cfg) {
             return NULL;
         }
 
-        if (cfg->hw_frames_ctx == NULL) {
+        if (!avctx->hw_frames_ctx) {
             ctx->frame->format = pix_fmt;
             ctx->frame->width  = cfg->width;
             ctx->frame->height = cfg->height;
@@ -497,6 +519,21 @@ XDESK_MEDIA_API int xdesk_enc_encode_nv12(
 ) {
     if (ctx == NULL || y_plane == NULL || uv_plane == NULL || out_pkt == NULL) {
         return XDESK_ERR_INVALID_ARG;
+    }
+    if (ctx->input_pix_fmt == AV_PIX_FMT_VAAPI && !ctx->cfg.hw_frames_ctx) {
+        int w = ctx->cfg.width, h = ctx->cfg.height;
+        if ((w & 1) || (h & 1) || y_stride < w || uv_stride < w)
+            return XDESK_ERR_INVALID_ARG;
+        AVFrame src = { .format = AV_PIX_FMT_NV12, .width = w, .height = h,
+            .data = { (uint8_t *)y_plane, (uint8_t *)uv_plane },
+            .linesize = { y_stride, uv_stride } };
+        src.extended_data = src.data;
+        int rc = XDESK_ERR_ENCODE_FAILED;
+        if (av_hwframe_get_buffer(ctx->avctx->hw_frames_ctx, ctx->frame, 0) >= 0 &&
+            av_hwframe_transfer_data(ctx->frame, &src, 0) >= 0)
+            rc = submit_frame(ctx, pts, out_pkt);
+        av_frame_unref(ctx->frame);
+        return rc;
     }
     if (ctx->avctx->hw_frames_ctx || (ctx->input_pix_fmt != AV_PIX_FMT_NV12 && ctx->input_pix_fmt != AV_PIX_FMT_YUV420P)) {
         return XDESK_ERR_UNSUPPORTED;
@@ -580,7 +617,7 @@ XDESK_MEDIA_API int xdesk_enc_set_bitrate(XDeskEncContext *ctx, int32_t kbps) {
     /* Reopen alongside the running encoder. Do not claim that updating an
      * AVCodecContext field acknowledges a rate change on every driver.
      * Hooks can own backend-specific resources; leave those sessions alone. */
-    if (ctx->invalidate_hook || ctx->avctx->hw_frames_ctx)
+    if (ctx->invalidate_hook)
         return XDESK_ERR_UNSUPPORTED;
     XDeskEncConfig next_cfg = ctx->cfg;
     next_cfg.prefer_backend = ctx->caps.encoder.backend;

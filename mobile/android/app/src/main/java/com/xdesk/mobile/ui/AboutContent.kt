@@ -7,6 +7,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -16,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -25,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +38,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,19 +47,24 @@ import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.R
 import com.xdesk.mobile.data.HealthInfo
+import com.xdesk.mobile.ui.components.validSha256
 import com.xdesk.mobile.data.UpdateChannel
 import com.xdesk.mobile.data.apiJson
 import com.xdesk.mobile.data.apkSha256
 import com.xdesk.mobile.data.cachedUpdateVersions
 import com.xdesk.mobile.messageLocale
 import com.xdesk.mobile.msgText
+import com.xdesk.mobile.ui.components.DigestCard
 import com.xdesk.mobile.ui.components.XDeskBrandMark
+import com.xdesk.mobile.ui.components.ZincStatusPill
 import com.xdesk.mobile.ui.theme.XDeskColors
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AboutContent(health: HealthInfo?) {
     val colors = XDeskColors
@@ -63,51 +75,67 @@ internal fun AboutContent(health: HealthInfo?) {
     var historyOpen by remember { mutableStateOf(false) }
     var expandedVersions by remember { mutableStateOf<Set<String>?>(null) }
 
+    val build = remember(health) { AboutBuild(health) }
+    var detailsOpen by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    // Hash the installed APK once, on demand, away from the main thread.
+    val apk = remember(context) { lazy { File(context.applicationInfo.sourceDir).apkSha256() } }
+
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         XDeskBrandMark()
-        Column(Modifier.weight(1f)) {
-            Text(msgText(R.string.about_xdesk), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(msgText(R.string.about_product_description), color = colors.muted, fontSize = 11.sp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(msgText(R.string.about_xdesk), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                AboutBadge(msgText(if (previewBuild) R.string.preview_channel else R.string.stable_channel))
+            }
+            Text(msgText(R.string.about_product_description), color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp)
         }
-        AboutBadge(
-            label = "v${BuildConfig.VERSION_NAME}",
-            secondary = if (previewBuild) msgText(R.string.preview_channel) else null,
+    }
+    Column {
+        VersionPair(
+            msgText(R.string.about_client_version), build.clientVersion,
+            msgText(R.string.about_server_version), build.serverVersion ?: msgText(R.string.about_unavailable),
         )
-    }
-    val apkDigest by produceState<String?>(null, context) {
-        value = withContext(Dispatchers.IO) {
-            File(context.applicationInfo.sourceDir).apkSha256()
+        AboutRow(expanded = detailsOpen, onClick = { detailsOpen = !detailsOpen }) {
+            Text(msgText(R.string.about_build_details), Modifier.weight(1f), color = colors.muted, fontSize = 12.sp)
+            AboutChevron(detailsOpen)
         }
-    }
-    val details = buildString {
-        appendLine("XDesk ${BuildConfig.VERSION_NAME} · APK #${BuildConfig.VERSION_CODE}")
-        appendLine("SHA-256 ${apkDigest ?: "—"}")
-        appendLine("SQLite ${health?.schemaVersion ?: "—"} · RTT ${health?.rttMs ?: "—"} ms")
-        append("Server SHA-256 ${health?.buildSha256 ?: "—"}")
-    }
-    Text(details, color = colors.muted, fontSize = 11.sp)
-    AboutRow(onClick = {
-        val copied = runCatching {
-            val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
-            clipboard.setPrimaryClip(ClipData.newPlainText("XDesk", details))
-        }.isSuccess
-        Toast.makeText(context, msgText(if (copied) R.string.diagnostics_copied else R.string.diagnostics_failed), Toast.LENGTH_SHORT).show()
-    }) {
-        Text(msgText(R.string.copy_diagnostics), color = colors.text, fontSize = 13.sp)
+        if (detailsOpen) BuildDetails(build, apk)
     }
     HorizontalDivider(color = colors.border)
-    AboutRow(onClick = { uriHandler.openUri(sourceUrl) }) {
-        Text(msgText(R.string.project_source), Modifier.weight(1f), color = colors.text, fontSize = 13.sp)
-        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
-    }
-    AboutRow(onClick = { historyOpen = !historyOpen }) {
-        AboutChevron(historyOpen)
-        Text(msgText(R.string.release_history), Modifier.weight(1f), color = colors.text, fontSize = 13.sp,
-            fontWeight = FontWeight.Medium)
+    Column {
+        AboutRow(onClick = {
+            scope.launch {
+                val details = build.diagnostics(withContext(Dispatchers.IO) { apk.value })
+                val copied = runCatching {
+                    val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("XDesk", details))
+                }.isSuccess
+                val result = if (copied) R.string.diagnostics_copied else R.string.diagnostics_failed
+                Toast.makeText(context, msgText(result), Toast.LENGTH_SHORT).show()
+            }
+        }) {
+            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp))
+            Text(msgText(R.string.copy_diagnostics), color = colors.text, fontSize = 13.sp)
+        }
+        AboutRow(onClick = { uriHandler.openUri(sourceUrl) }) {
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp))
+            Text(msgText(R.string.project_source), color = colors.text, fontSize = 13.sp)
+        }
+        AboutRow(expanded = historyOpen, onClick = { historyOpen = !historyOpen }) {
+            Icon(Icons.Default.History, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp))
+            Text(msgText(R.string.release_history), Modifier.weight(1f), color = colors.text, fontSize = 13.sp,
+                fontWeight = FontWeight.Medium)
+            AboutChevron(historyOpen)
+        }
     }
     if (historyOpen) {
         val history = remember(context) {
@@ -146,11 +174,45 @@ internal fun AboutContent(health: HealthInfo?) {
 }
 
 @Composable
+private fun BuildDetails(build: AboutBuild, apk: Lazy<String?>) {
+    val apkDigest by produceState<String?>(null, apk) {
+        value = withContext(Dispatchers.IO) { validSha256(apk.value).orEmpty() }
+    }
+    val unavailable = msgText(R.string.about_unavailable)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BuildDetail(msgText(R.string.about_version_code), BuildConfig.VERSION_CODE.toString())
+        build.schema?.let { BuildDetail(msgText(R.string.about_schema_version), it.toString()) }
+        build.rtt?.let { BuildDetail(msgText(R.string.about_round_trip), "$it ms") }
+        val apkLabel = msgText(R.string.about_apk_digest)
+        val hash = apkDigest
+        when {
+            hash == null -> BuildDetail(apkLabel, msgText(R.string.loading))
+            hash.isEmpty() -> BuildDetail(apkLabel, unavailable)
+            else -> DigestCard(value = hash, label = apkLabel)
+        }
+        build.serverDigest?.let { DigestCard(value = it, label = msgText(R.string.about_server_digest)) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BuildDetail(label: String, value: String) {
+    FlowRow(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(label, Modifier.padding(end = 10.dp), color = XDeskColors.muted, fontSize = 12.sp, lineHeight = 17.sp)
+        Text(value, color = XDeskColors.text, fontSize = 12.sp, lineHeight = 17.sp)
+    }
+}
+
+@Composable
 private fun AboutVersion(entry: ReleaseHistoryEntry, expandedVersions: Set<String>, onToggle: (String) -> Unit) {
     val colors = XDeskColors
     val version = entry.version
     val expanded = version in expandedVersions
-    AboutRow(onClick = { onToggle(version) }) {
+    AboutRow(expanded = expanded, onClick = { onToggle(version) }) {
         AboutChevron(expanded)
         val label = if ('-' in version) "v$version · ${msgText(R.string.preview_channel)}" else "v$version"
         Text(label, Modifier.weight(1f), color = colors.text, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
@@ -166,9 +228,16 @@ private fun AboutVersion(entry: ReleaseHistoryEntry, expandedVersions: Set<Strin
 }
 
 @Composable
-private fun AboutRow(onClick: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+private fun AboutRow(
+    expanded: Boolean? = null,
+    onClick: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp))
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp))
+            .semantics {
+                if (expanded != null) stateDescription = msgText(if (expanded) R.string.about_expanded else R.string.about_collapsed)
+            }
             .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -183,18 +252,9 @@ private fun AboutChevron(expanded: Boolean) {
 }
 
 @Composable
-private fun AboutBadge(label: String, secondary: String? = null) {
+private fun AboutBadge(label: String) {
     val colors = XDeskColors
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = colors.surfaceSubtle,
-        border = BorderStroke(1.dp, colors.borderStrong),
-    ) {
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            if (secondary != null) Text(secondary, color = colors.muted, fontSize = 10.sp)
-        }
-    }
+    ZincStatusPill(label, colors.surfaceSubtle, colors.borderStrong, colors.muted, rounded = true)
 }
 
 @Serializable

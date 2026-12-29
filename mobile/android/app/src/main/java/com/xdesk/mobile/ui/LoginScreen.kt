@@ -9,40 +9,29 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.data.isLanServer
 import com.xdesk.mobile.data.normalizeServerUrl
 import com.xdesk.mobile.ui.components.XDeskBrandMark
-import com.xdesk.mobile.ui.components.ZincButtonVariant
-import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.data.ServerPin
 import com.xdesk.mobile.data.probeServerPin
@@ -90,8 +79,9 @@ internal data class LoginServer(
         return copy(probing = null, candidate = observed)
     }
 
-    fun confirmPin(): LoginServer {
-        if (candidate == null || candidate.url != draft?.let(::normalizeServerUrl)) return this
+    fun resolvePin(observed: ServerPin, accept: Boolean): LoginServer {
+        if (candidate != observed || observed.url != draft?.let(::normalizeServerUrl)) return this
+        if (!accept) return copy(candidate = null)
         return copy(draftPin = candidate, candidate = null, addressError = 0)
     }
 
@@ -136,7 +126,6 @@ internal fun LoginServer.connectionWarning(): Int? = when {
     else -> null
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LoginScreen(
     initialServerUrl: String,
@@ -159,15 +148,11 @@ fun LoginScreen(
         mutableStateOf(if (initial.url.isBlank()) initial.edit(initial.url) else initial)
     }
     val serverUrl = server.url
-    val cleartext = serverUrl.startsWith("http://")
-    val connectionWarning = server.connectionWarning()
     val lanGranted = lanAction == null
     val needsLan = !lanGranted && isLanServer(serverUrl)
-    val serverDraft = server.draft
-    val editingServer = serverDraft != null
+    val editingServer = server.draft != null
     val health = server.health
     val target = server.checkUrl(lanGranted)
-    val checkingHealth = !editingServer && target != null
 
     var isRegister by remember(serverUrl) { mutableStateOf(false) }
     val isSetup = isRegister && health?.registrationOpen == false
@@ -179,6 +164,15 @@ fun LoginScreen(
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
 
+    server.candidate?.let { observed ->
+        key(observed) {
+            ServerCertificateDialog(
+                pin = observed,
+                onDismiss = { server = server.resolvePin(observed, accept = false) },
+                onConfirm = { server = server.resolvePin(observed, accept = true) },
+            )
+        }
+    }
     val probe = server.probing
     if (probe != null) {
         val request = server
@@ -296,233 +290,7 @@ fun LoginScreen(
                             )
                         }
 
-                        // Server status pill with inline edit toggle
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(6.dp),
-                            color = colors.surfaceSubtle,
-                            border = BorderStroke(1.dp, colors.borderStrong),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                FlowRow(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            if (connectionWarning != null) Icons.Default.LockOpen else Icons.Default.Lock,
-                                            contentDescription = null,
-                                            tint = if (connectionWarning != null) colors.warning else colors.muted,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            serverUrl.ifBlank { msgText(R.string.server_address_not_set) },
-                                            color = colors.muted,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    val h = health
-                                    val online = h != null && !needsLan
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .background(
-                                                    when {
-                                                        checkingHealth -> colors.warning
-                                                        online -> colors.online
-                                                        else -> colors.danger
-                                                    },
-                                                    CircleShape,
-                                                ),
-                                        )
-                                        Text(
-                                            when {
-                                                needsLan -> msgText(R.string.lan_permission_pending)
-                                                checkingHealth -> msgText(R.string.checking)
-                                                online -> msgText(R.string.online_ms, h.rttMs)
-                                                else -> msgText(R.string.offline)
-                                            },
-                                            color = when {
-                                                checkingHealth -> colors.muted
-                                                online -> colors.online
-                                                else -> colors.danger
-                                            },
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (!editingServer && server.failed && !needsLan) {
-                                        ZincIconButton(
-                                            onClick = { server = server.copy(failed = false) },
-                                            modifier = Modifier.size(32.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Refresh,
-                                                contentDescription = msgText(R.string.retry),
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                    ZincIconButton(
-                                        onClick = { server = server.edit(if (editingServer) null else serverUrl) },
-                                        enabled = !loading,
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(
-                                            if (editingServer) Icons.Default.Close else Icons.Default.Edit,
-                                            contentDescription = msgText(if (editingServer) R.string.cancel else R.string.custom_server_address),
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!editingServer && server.pin != null) {
-                            Text(
-                                msgText(if (server.failed) R.string.pinned_server_failed else R.string.server_pin_active),
-                                color = if (server.failed) colors.danger else colors.muted,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        if (!editingServer && connectionWarning != null) {
-                            Text(
-                                msgText(connectionWarning),
-                                modifier = Modifier.fillMaxWidth(),
-                                color = colors.warning,
-                                fontSize = 12.sp,
-                            )
-                        }
-
-                        // Collapsible server URL editor
-                        if (!editingServer && (needsLan || server.failed && !cleartext)) {
-                            lanAction?.Prompt()
-                        }
-                        if (serverDraft != null) {
-                            val draftUrl = remember(serverDraft) { normalizeServerUrl(serverDraft) }
-                            val draftNeedsLan = !lanGranted && draftUrl != null &&
-                                isLanServer(draftUrl)
-                            val testing = target != null || server.probing != null || server.candidate != null
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(6.dp),
-                                color = colors.bg,
-                                border = BorderStroke(1.dp, colors.border),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        msgText(R.string.server_address_hint),
-                                        color = colors.muted,
-                                        fontSize = 11.sp,
-                                    )
-                                    ZincInput(
-                                        value = serverDraft,
-                                        onValueChange = { server = server.edit(it) },
-                                        placeholder = "desk.example.com:8080",
-                                        height = 34.dp,
-                                    )
-                                    if (draftUrl?.startsWith("http://") == true) {
-                                        Text(msgText(R.string.server_http_warning), color = colors.warning, fontSize = 12.sp)
-                                    }
-                                    if (draftUrl?.startsWith("https://") == true) {
-                                        val candidate = server.candidate
-                                        val selected = server.draftPin
-                                        val fingerprint = candidate ?: selected
-                                        if (fingerprint != null) {
-                                            Text(
-                                                msgText(if (candidate != null) R.string.confirm_server_certificate else R.string.server_pin_selected),
-                                                color = if (candidate != null) colors.warning else colors.muted,
-                                                fontSize = 12.sp,
-                                            )
-                                            Text("SHA-256\n" + fingerprint.display, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                                        }
-                                        if (candidate != null) {
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                TextButton(onClick = { server = server.copy(candidate = null) }) {
-                                                    Text(msgText(R.string.cancel))
-                                                }
-                                                TextButton(onClick = { server = server.confirmPin() }) {
-                                                    Text(msgText(R.string.trust_certificate))
-                                                }
-                                            }
-                                        } else {
-                                            TextButton(
-                                                enabled = !testing && !draftNeedsLan,
-                                                onClick = {
-                                                    server = if (selected == null) server.probe(lanGranted)
-                                                        else server.copy(draftPin = null, addressError = 0)
-                                                },
-                                            ) {
-                                                Text(msgText(if (selected == null) R.string.inspect_certificate else R.string.use_system_trust))
-                                            }
-                                        }
-                                    }
-                                    val error = server.addressError
-                                    if (error != 0) {
-                                        Text(msgText(error), color = colors.danger, fontSize = 12.sp)
-                                    }
-                                    if (draftNeedsLan || error == R.string.server_check_failed && draftUrl?.startsWith("https://") == true) {
-                                        lanAction?.Prompt()
-                                    }
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank()) {
-                                            ZincButton(
-                                                onClick = { server = server.test(BuildConfig.DEFAULT_SERVER_URL, lanGranted) },
-                                                enabled = !testing,
-                                                variant = ZincButtonVariant.Outline,
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            ) {
-                                                Text(
-                                                    msgText(R.string.reset),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                )
-                                            }
-                                        }
-                                        ZincButton(
-                                            onClick = { server = server.test(serverDraft, lanGranted) },
-                                            enabled = !testing && !draftNeedsLan,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        ) {
-                                            Text(
-                                                msgText(if (testing && server.candidate == null) R.string.checking else R.string.test_and_save),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        LoginServerPanel(server, loading, lanAction) { server = it }
                     }
 
                     // Form fields matching LoginPage.tsx labels & placeholders

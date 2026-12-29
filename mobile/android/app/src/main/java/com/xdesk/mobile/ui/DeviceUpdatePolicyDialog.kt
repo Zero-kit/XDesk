@@ -259,9 +259,13 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
             Text(message, color = colors.danger, fontSize = 12.sp)
         }
         if (reviewed != null) task?.let { current ->
-            Text(msgText(R.string.remote_update_review_version,
-                versionWithBuild(reviewed.version, reviewed.buildCode),
-                versionWithBuild(current.version, current.buildCode)), color = colors.text, fontSize = 12.sp)
+            VersionPair(
+                firstLabel = msgText(R.string.remote_update_reported),
+                firstValue = versionWithBuild(reviewed.version, reviewed.buildCode).ifBlank { msgText(R.string.about_unavailable) },
+                secondLabel = msgText(R.string.remote_update_previous_target),
+                secondValue = versionWithBuild(current.version, current.buildCode).ifBlank { msgText(R.string.about_unavailable) },
+            )
+            Text(msgText(R.string.remote_update_review_version), color = colors.muted, fontSize = 12.sp, lineHeight = 18.sp)
             if (reviewed.satisfied) {
                 Text(msgText(R.string.remote_update_target_met), color = colors.online, fontSize = 12.sp)
             }

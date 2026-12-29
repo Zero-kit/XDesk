@@ -342,6 +342,13 @@
     <string name="desktop_login_subtitle">登录后即可连接你的设备。</string>
     <string name="server_address_not_set">"未设置服务端地址"</string>
     <string name="server_address_invalid">请输入有效的服务端地址，不要包含账号密码、查询参数或片段。</string>
+    <string name="http_unencrypted">连接未加密</string>
+    <string name="verify_server_certificate">核对服务器证书</string>
+    <string name="certificate_fingerprint">证书指纹 · SHA-256</string>
+    <string name="certificate_trust_scope">测试并保存成功后，证书仅在 XDesk 中对该服务器生效，不影响系统信任设置。</string>
+    <string name="copy_digest">复制%1$s</string>
+    <string name="digest_copied">已复制</string>
+    <string name="digest_copy_failed">复制失败，请重试。</string>
     <string name="server_http_warning">HTTP 会明文传输密码和会话数据，建议使用 HTTPS。</string>
     <string name="lan_permission_pending">待授权</string>
     <string name="lan_permission_reason">允许访问局域网后，可以连接内网服务器或与同一网络的设备直连。拒绝授权仍可使用公网服务器。</string>
@@ -476,7 +483,7 @@
     <string name="guide_android_inputs">串流时自动识别已连接的手柄与外接键鼠。虚拟按键可以从串流工具栏打开。</string>
     <string name="guide_update_title">XDesk 更新</string>
     <string name="guide_download_update">下载更新</string>
-    <string name="guide_verify_update">正在核对 APK 的 SHA-256 摘要…</string>
+    <string name="guide_verify_update">正在校验安装包…</string>
     <string name="guide_install_update">安装更新</string>
     <string name="install_update_failed">无法打开 Android 安装器。</string>
     <string name="remote_update_scheduled">已安排远程更新 · v%1$s</string>
@@ -495,7 +502,9 @@
     <string name="remote_update_retry">重试更新</string>
     <string name="remote_update_confirm_exit">请先确认「%1$s」上的旧安装器或安装会话已退出。确认后会刷新设备上报的版本，待你核对后再安排更新。</string>
     <string name="remote_update_refresh_version">已退出，刷新版本</string>
-    <string name="remote_update_review_version">设备上报 %1$s，上次目标为 %2$s。安排更新将按当前渠道创建新任务，可能中断连接。</string>
+    <string name="remote_update_reported">设备上报版本</string>
+    <string name="remote_update_previous_target">上次目标版本</string>
+    <string name="remote_update_review_version">将按当前渠道创建新任务，更新可能中断连接。</string>
     <string name="remote_update_target_met">设备已达到上次目标版本，无需重试。</string>
     <string name="remote_update_review_required">请在更新渠道中核对最新任务和设备上报的版本。</string>
     <string name="remote_update_canceled">更新已取消</string>
@@ -567,4 +576,29 @@
     <string name="account_pairing_update">请更新服务端和两端的 XDesk，在被控设备上重新确认授权。</string>
     <string name="pairing_required">连接信息已失效，请返回设备列表重新连接。</string>
     <string name="pairing_store_failed">无法保存连接信息，请检查设备锁后重试。</string>
+
+    <string name="about_client_version">客户端版本</string>
+    <string name="about_server_version">服务端版本</string>
+    <string name="about_build_details">构建详情</string>
+    <string name="about_version_code">Android 构建号</string>
+    <string name="about_schema_version">SQLite 结构版本</string>
+    <string name="about_round_trip">往返延迟</string>
+    <string name="about_apk_digest">APK SHA-256</string>
+    <string name="about_server_digest">服务端 SHA-256</string>
+    <string name="about_unavailable">暂不可用</string>
+    <string name="about_expanded">已展开</string>
+    <string name="about_collapsed">已收起</string>
+
+    <string name="update_installed_version">当前版本</string>
+    <string name="update_available_version">新版本</string>
+    <string name="update_installed_build">当前构建</string>
+    <string name="update_available_build">新构建</string>
+    <string name="update_new_build">更新至构建 %1$d</string>
+    <string name="update_highlights">更新内容</string>
+    <string name="update_important_help">建议尽快安排时间安装此版本。</string>
+    <string name="update_checksum">APK 校验值</string>
+    <string name="update_view_progress">查看进度</string>
+    <string name="update_hide_progress">隐藏进度</string>
+    <string name="update_apk_ready">APK 校验已通过，可以安装。</string>
+    <string name="update_downloaded">正在下载… %1$.1f MB</string>
 </resources>

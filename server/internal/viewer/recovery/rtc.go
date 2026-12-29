@@ -1,7 +1,7 @@
-package viewer
+// Package recovery provides viewer-side NACK handling, gap timing, and RTP repair statistics.
+package recovery
 
 import (
-	"os"
 	"time"
 
 	"github.com/pion/interceptor"
@@ -11,11 +11,9 @@ import (
 
 const nackInterval = 15 * time.Millisecond
 
-var baselineRecovery = os.Getenv("XDESK_RECOVERY_BASELINE") == "1"
-
 // Mirror Pion v4's RegisterDefaultInterceptors, replacing only ConfigureNack.
 // Adding a second generator to the default chain would duplicate requests.
-func registerRecovery(m *webrtc.MediaEngine, i *interceptor.Registry) error {
+func Register(m *webrtc.MediaEngine, i *interceptor.Registry) error {
 	gen, err := nack.NewGeneratorInterceptor(nack.GeneratorInterval(nackInterval), nack.GeneratorMaxNacksPerPacket(3))
 	if err != nil {
 		return err
@@ -38,12 +36,12 @@ func registerRecovery(m *webrtc.MediaEngine, i *interceptor.Registry) error {
 }
 
 // RTT variation is a proxy for path jitter. Only gaps consume this budget.
-type gapBudget struct {
+type GapBudget struct {
 	at             time.Time
 	rtt, variation time.Duration
 }
 
-func (b *gapBudget) observe(now time.Time, rtt time.Duration) {
+func (b *GapBudget) Observe(now time.Time, rtt time.Duration) {
 	if b.at.IsZero() || now.Sub(b.at) > 3*time.Second {
 		b.variation = 0
 	} else {
@@ -51,7 +49,7 @@ func (b *gapBudget) observe(now time.Time, rtt time.Duration) {
 	}
 	b.at, b.rtt = now, rtt
 }
-func (b gapBudget) wait(now time.Time) time.Duration {
+func (b GapBudget) Wait(now time.Time) time.Duration {
 	if b.at.IsZero() || now.Sub(b.at) > 3*time.Second {
 		return 75 * time.Millisecond
 	}

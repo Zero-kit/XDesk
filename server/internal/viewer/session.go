@@ -18,6 +18,7 @@ import (
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/recovery"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
@@ -175,7 +176,7 @@ type Session struct {
 	rttHistory      []int
 	pingAt          time.Time
 	pingSequence    int64 // retained across route resets to reject late replies
-	gapBudget       gapBudget
+	gapBudget       recovery.GapBudget
 	wsRelaySince    time.Time
 	connected       atomic.Bool
 	gotFirstFrame   atomic.Bool

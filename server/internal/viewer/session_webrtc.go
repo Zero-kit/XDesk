@@ -16,6 +16,7 @@ import (
 	"xdesk/server/internal/rtcmedia"
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/reassembly"
+	"xdesk/server/internal/viewer/recovery"
 )
 
 func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) error {
@@ -38,7 +39,7 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 	if traceRecovery {
 		i.Add(&a.recovery)
 	}
-	register := registerRecovery
+	register := recovery.Register
 	if baselineRecovery {
 		register = webrtc.RegisterDefaultInterceptors
 	}
@@ -337,7 +338,7 @@ func (f *videoFeedback) request(now time.Time, needPLI bool, frames [][]byte, co
 func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *attempt, ssrc uint32, codecLabel string, requestPLI func()) {
 	asm := reassembly.New(codecLabel, 30*time.Millisecond)
 	if traceRecovery {
-		asm.OnTimeout = a.recovery.timeout
+		asm.OnTimeout = a.recovery.Timeout
 	}
 	if !s.hidden.Load() {
 		requestPLI()
@@ -370,13 +371,13 @@ func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *
 			s.mediaBytes.Add(uint64(len(pkt.Payload)))
 			if !baselineRecovery && !now.Before(nextBudget) {
 				s.modeMu.RLock()
-				asm.MaxWait = s.gapBudget.wait(now)
+				asm.MaxWait = s.gapBudget.Wait(now)
 				s.modeMu.RUnlock()
 				nextBudget = now.Add(100 * time.Millisecond)
 			}
 			if traceRecovery {
 				discarded := asm.Discards(pkt)
-				a.recovery.packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.MaxWait)
+				a.recovery.Packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.MaxWait)
 			}
 			frames, needPLI = asm.Push(pkt, now)
 		}

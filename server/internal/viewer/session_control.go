@@ -155,7 +155,7 @@ func (s *Session) handleControlText(raw []byte) {
 		if s.pingAt.After(s.lastPongAt) && pkt.TS == s.pingSequence {
 			now := time.Now()
 			rtt := now.Sub(s.pingAt)
-			s.gapBudget.observe(now, rtt)
+			s.gapBudget.Observe(now, rtt)
 			rttMs := rtt.Milliseconds()
 			s.lastRTTMs = rttMs
 			s.lastPongAt = now

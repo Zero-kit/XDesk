@@ -69,7 +69,7 @@ func TestRTPDeadlineSilentGapAndDeferredPLI(t *testing.T) {
 		frames = append(frames, data[len(data)-1])
 	}})
 	s.droppedFrames.Store(7) // decoder drops must survive a network drop
-	s.gapBudget.observe(time.Now(), time.Millisecond)
+	s.gapBudget.Observe(time.Now(), time.Millisecond)
 	var requests []time.Time
 	s.readVideoPackets(track, func() bool { return true }, s.attempt.Load(), 1, "H.264", func() {
 		requests = append(requests, time.Now())
@@ -164,7 +164,7 @@ func TestRTPDeadlineReusesTimerAcrossLongFrame(t *testing.T) {
 		track.send(t, makeFUA(seq, 1, seq == 249, 0x7c, flags, 1))
 	}
 	s := NewSession(Config{}, Callbacks{OnVideoFrame: func([]byte, string) { _ = track.Close() }})
-	s.gapBudget.observe(time.Now(), 120*time.Millisecond)
+	s.gapBudget.Observe(time.Now(), 120*time.Millisecond)
 	s.readVideoPackets(track, func() bool { return true }, s.attempt.Load(), 1, "H.264", func() {})
 	// First-frame retry, one tail deadline for all 250 fragments, then idle.
 	if s.frameCounter.Load() != 1 || len(track.deadlines) != 3 || !track.deadlines[2].IsZero() {

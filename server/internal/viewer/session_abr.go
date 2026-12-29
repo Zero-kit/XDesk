@@ -11,6 +11,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/recovery"
 )
 
 func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
@@ -439,7 +440,7 @@ func (s *Session) resetRouteMetrics() {
 	s.lastModeLabel, s.lastModeID = "", ""
 	s.lastRTTMs = -1
 	s.pingAt = time.Time{}
-	s.gapBudget = gapBudget{}
+	s.gapBudget = recovery.GapBudget{}
 	s.wsRelaySince = time.Time{}
 	s.modeMu.Unlock()
 }

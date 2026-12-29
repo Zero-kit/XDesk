@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	audioenc "xdesk/server/internal/hostagent/audio"
+	"xdesk/server/internal/hostagent/wincom"
 
 	"context"
 	"errors"
@@ -15,11 +16,10 @@ import (
 )
 
 var (
-	coCreateInstance        = ole32DLL.NewProc("CoCreateInstance")
-	clsidMMDeviceEnumerator = guid{0xbcde0395, 0xe52f, 0x467c, [8]byte{0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}}
-	iidMMDeviceEnumerator   = guid{0xa95664d2, 0x9614, 0x4f35, [8]byte{0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}}
-	iidAudioClient          = guid{0x1cb9ad4c, 0xdbfa, 0x4c32, [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
-	iidAudioCaptureClient   = guid{0xc8adbd64, 0xe71e, 0x48a0, [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
+	clsidMMDeviceEnumerator = windows.GUID{Data1: 0xbcde0395, Data2: 0xe52f, Data3: 0x467c, Data4: [8]byte{0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}}
+	iidMMDeviceEnumerator   = windows.GUID{Data1: 0xa95664d2, Data2: 0x9614, Data3: 0x4f35, Data4: [8]byte{0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}}
+	iidAudioClient          = windows.GUID{Data1: 0x1cb9ad4c, Data2: 0xdbfa, Data3: 0x4c32, Data4: [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
+	iidAudioCaptureClient   = windows.GUID{Data1: 0xc8adbd64, Data2: 0xe71e, Data3: 0x48a0, Data4: [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
 )
 
 func mutedAudio(track SampleWriter) bool {
@@ -75,43 +75,43 @@ func checkLoopbackHR(method string, hr uintptr) error {
 	if uint32(hr) == 0x88890004 { // AUDCLNT_E_DEVICE_INVALIDATED
 		return errPlaybackInvalidated
 	}
-	return checkHR(method, hr)
+	return wincom.CheckHR(method, hr)
 }
 
-func defaultRender(devices *comObj) (*comObj, string, error) {
+func defaultRender(devices *wincom.Object) (*wincom.Object, string, error) {
 	// eRender, eConsole
-	dev, err := devices.object("GetDefaultAudioEndpoint", 4, 0, 0)
+	dev, err := devices.GetObject("GetDefaultAudioEndpoint", 4, 0, 0)
 	if err != nil {
 		return nil, "", err
 	}
 	var id *uint16
-	if err = dev.invoke("IMMDevice.GetId", 5, unsafe.Pointer(&id)); err != nil {
-		dev.release()
+	if err = dev.Invoke("IMMDevice.GetId", 5, unsafe.Pointer(&id)); err != nil {
+		dev.Release()
 		return nil, "", err
 	}
-	defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(id)))
+	defer wincom.TaskMemFree.Call(uintptr(unsafe.Pointer(id)))
 	return dev, windows.UTF16PtrToString(id), nil
 }
 
 func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if err := checkHR("CoInitializeEx", hr); err != nil {
+	hr, _, _ := wincom.InitializeEx.Call(0, 0)
+	if err := wincom.CheckHR("CoInitializeEx", hr); err != nil {
 		return err
 	}
-	defer procCoUninitialize.Call()
-	var devices *comObj
-	hr, _, _ = coCreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, 1, uintptr(unsafe.Pointer(&iidMMDeviceEnumerator)), uintptr(unsafe.Pointer(&devices)))
-	if err := checkHR("CoCreateInstance(MMDeviceEnumerator)", hr); err != nil {
+	defer wincom.Uninitialize.Call()
+	var devices *wincom.Object
+	hr, _, _ = wincom.CreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, 1, uintptr(unsafe.Pointer(&iidMMDeviceEnumerator)), uintptr(unsafe.Pointer(&devices)))
+	if err := wincom.CheckHR("CoCreateInstance(MMDeviceEnumerator)", hr); err != nil {
 		return err
 	}
-	defer devices.release()
+	defer devices.Release()
 	dev, id, err := defaultRender(devices)
 	if err != nil {
 		return err
 	}
-	defer dev.release()
+	defer dev.Release()
 	stop, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return err
@@ -138,11 +138,11 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 		events = append(events, ready)
 	}
 
-	client, err := dev.object("IMMDevice.Activate", 3, unsafe.Pointer(&iidAudioClient), 23, 0)
+	client, err := dev.GetObject("IMMDevice.Activate", 3, unsafe.Pointer(&iidAudioClient), 23, 0)
 	if err != nil {
 		return err
 	}
-	defer client.release()
+	defer client.Release()
 	// WAVEFORMATEX (PCM16). Let the shared audio engine handle the endpoint's
 	// native sample rate, channel count and floating point conversion.
 	format := [9]uint16{1, 2, 48000, 0, 192000 & 0xffff, 192000 >> 16, 4, 16, 0}
@@ -152,28 +152,28 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 		flags |= 0x00040000 // EVENTCALLBACK
 		bufferDuration = 0
 	}
-	hr = client.call(3, 0, flags, bufferDuration, int64(0), unsafe.Pointer(&format), 0)
+	hr = client.Call(3, 0, flags, bufferDuration, int64(0), unsafe.Pointer(&format), 0)
 	if err := checkLoopbackHR("IAudioClient.Initialize", hr); err != nil {
 		return err
 	}
 	if eventDriven {
-		if err := checkLoopbackHR("IAudioClient.SetEventHandle", client.call(13, uintptr(ready))); err != nil {
+		if err := checkLoopbackHR("IAudioClient.SetEventHandle", client.Call(13, uintptr(ready))); err != nil {
 			return err
 		}
 	}
-	capture, err := client.object("GetService(IAudioCaptureClient)", 14, unsafe.Pointer(&iidAudioCaptureClient))
+	capture, err := client.GetObject("GetService(IAudioCaptureClient)", 14, unsafe.Pointer(&iidAudioCaptureClient))
 	if err != nil {
 		return err
 	}
-	defer capture.release()
+	defer capture.Release()
 	p, err := audioenc.NewPacketizer()
 	if err != nil {
 		return err
 	}
-	if err := checkLoopbackHR("IAudioClient.Start", client.call(10)); err != nil {
+	if err := checkLoopbackHR("IAudioClient.Start", client.Call(10)); err != nil {
 		return err
 	}
-	defer client.call(11)
+	defer client.Call(11)
 	markAudioError(track, false)
 	log.Print("[audio] WASAPI loopback started: 48 kHz stereo Opus, 20 ms")
 	const checkInterval = 500 * time.Millisecond
@@ -197,7 +197,7 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 			if err != nil {
 				return err
 			}
-			current.release()
+			current.Release()
 			if next != id {
 				return errPlaybackDeviceChanged
 			}
@@ -212,7 +212,7 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 			}
 			var data *byte
 			var frames, status uint32
-			hr = capture.call(3, unsafe.Pointer(&data), unsafe.Pointer(&frames), unsafe.Pointer(&status), 0, 0)
+			hr = capture.Call(3, unsafe.Pointer(&data), unsafe.Pointer(&frames), unsafe.Pointer(&status), 0, 0)
 			if uint32(hr) == 0x08890001 {
 				break
 			} // AUDCLNT_S_BUFFER_EMPTY
@@ -223,7 +223,7 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 				break
 			}
 			if frames > 48000 || (data == nil && status&2 == 0) {
-				capture.call(4, frames)
+				capture.Call(4, frames)
 				return fmt.Errorf("invalid WASAPI packet (%d frames)", frames)
 			}
 			n := int(frames) * 4
@@ -237,7 +237,7 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 				copy(pcm, unsafe.Slice(data, n))
 			}
 			// Return endpoint memory before encoding or writing to the network.
-			if err = checkLoopbackHR("IAudioCaptureClient.ReleaseBuffer", capture.call(4, frames)); err != nil {
+			if err = checkLoopbackHR("IAudioCaptureClient.ReleaseBuffer", capture.Call(4, frames)); err != nil {
 				return err
 			}
 			if status&1 != 0 {
@@ -255,18 +255,18 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 func endpointMute(id string, mute bool) (string, bool, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if err := checkHR("CoInitializeEx", hr); err != nil {
+	hr, _, _ := wincom.InitializeEx.Call(0, 0)
+	if err := wincom.CheckHR("CoInitializeEx", hr); err != nil {
 		return "", false, err
 	}
-	defer procCoUninitialize.Call()
-	var devices *comObj
-	hr, _, _ = coCreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, 1, uintptr(unsafe.Pointer(&iidMMDeviceEnumerator)), uintptr(unsafe.Pointer(&devices)))
-	if err := checkHR("MMDeviceEnumerator", hr); err != nil {
+	defer wincom.Uninitialize.Call()
+	var devices *wincom.Object
+	hr, _, _ = wincom.CreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, 1, uintptr(unsafe.Pointer(&iidMMDeviceEnumerator)), uintptr(unsafe.Pointer(&devices)))
+	if err := wincom.CheckHR("MMDeviceEnumerator", hr); err != nil {
 		return "", false, err
 	}
-	defer devices.release()
-	var dev *comObj
+	defer devices.Release()
+	var dev *wincom.Object
 	var err error
 	if id == "" {
 		dev, id, err = defaultRender(devices)
@@ -275,20 +275,20 @@ func endpointMute(id string, mute bool) (string, bool, error) {
 		if e != nil {
 			return "", false, e
 		}
-		dev, err = devices.object("GetDevice", 5, unsafe.Pointer(ptr))
+		dev, err = devices.GetObject("GetDevice", 5, unsafe.Pointer(ptr))
 	}
 	if err != nil {
 		return "", false, err
 	}
-	defer dev.release()
-	iid := guid{0x5cdf2c82, 0x841e, 0x4546, [8]byte{0x97, 0x22, 0x0c, 0xf7, 0x40, 0x78, 0x22, 0x9a}}
-	vol, err := dev.object("IAudioEndpointVolume", 3, unsafe.Pointer(&iid), 23, 0)
+	defer dev.Release()
+	iid := windows.GUID{Data1: 0x5cdf2c82, Data2: 0x841e, Data3: 0x4546, Data4: [8]byte{0x97, 0x22, 0x0c, 0xf7, 0x40, 0x78, 0x22, 0x9a}}
+	vol, err := dev.GetObject("IAudioEndpointVolume", 3, unsafe.Pointer(&iid), 23, 0)
 	if err != nil {
 		return "", false, err
 	}
-	defer vol.release()
+	defer vol.Release()
 	var state int32
-	if err = vol.invoke("GetMute", 15, unsafe.Pointer(&state)); err != nil {
+	if err = vol.Invoke("GetMute", 15, unsafe.Pointer(&state)); err != nil {
 		return "", false, err
 	}
 	if (state != 0) == mute {
@@ -301,10 +301,10 @@ func endpointMute(id string, mute bool) (string, bool, error) {
 		}
 		flag = 1
 	}
-	err = vol.invoke("SetMute", 14, flag, 0)
+	err = vol.Invoke("SetMute", 14, flag, 0)
 	if mute && err != nil {
 		var actualState int32
-		if readErr := vol.invoke("GetMute", 15, unsafe.Pointer(&actualState)); readErr == nil && actualState == 0 {
+		if readErr := vol.Invoke("GetMute", 15, unsafe.Pointer(&actualState)); readErr == nil && actualState == 0 {
 			clearPrivacyUndo(privacyUndo{Kind: "windows-audio", Target: id})
 		}
 	}

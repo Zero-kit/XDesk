@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/wincom"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -53,9 +55,9 @@ func init() {
 
 // Only DXGI_ERROR_NOT_FOUND signals the end of an enumeration. Treating
 // access loss or a device reset as an empty desktop can create a second screen.
-func enumDisplayObject(parent *comObj, index int) (*comObj, error) {
-	var v *comObj
-	hr := uint32(parent.call(7, index, unsafe.Pointer(&v)))
+func enumDisplayObject(parent *wincom.Object, index int) (*wincom.Object, error) {
+	var v *wincom.Object
+	hr := uint32(parent.Call(7, index, unsafe.Pointer(&v)))
 	if hr == 0x887a0002 {
 		return nil, nil
 	}
@@ -67,19 +69,19 @@ func enumDisplayObject(parent *comObj, index int) (*comObj, error) {
 
 // Enumerate actual attached DXGI outputs. Device names stay independent of
 // adapter enumeration order. A zero ID always requests the current primary.
-func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func(winOutput, *comObj, *comObj) bool) error {
+func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func(winOutput, *wincom.Object, *wincom.Object) bool) error {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		return fmt.Errorf("DXGI requires a 64-bit host")
 	}
 	if err := procFactory.Find(); err != nil {
 		return err
 	}
-	var f *comObj
+	var f *wincom.Object
 	hr, _, _ := procFactory.Call(uintptr(unsafe.Pointer(&iidFactory)), uintptr(unsafe.Pointer(&f)))
-	if err := checkHR("CreateDXGIFactory1", hr); err != nil {
+	if err := wincom.CheckHR("CreateDXGIFactory1", hr); err != nil {
 		return err
 	}
-	defer f.release()
+	defer f.Release()
 	for i := 0; ; i++ {
 		a, e := enumDisplayObject(f, i)
 		if e != nil || a == nil {
@@ -88,16 +90,16 @@ func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func
 		for j := 0; ; j++ {
 			o, e := enumDisplayObject(a, j)
 			if e != nil {
-				a.release()
+				a.Release()
 				return e
 			}
 			if o == nil {
 				break
 			}
 			var d outputDesc
-			if hr := o.call(7, unsafe.Pointer(&d)); int32(hr) < 0 {
-				o.release()
-				a.release()
+			if hr := o.Call(7, unsafe.Pointer(&d)); int32(hr) < 0 {
+				o.Release()
+				a.Release()
 				return fmt.Errorf("DXGI output description HRESULT=0x%08x", uint32(hr))
 			}
 			if d.Attached != 0 && d.Right > d.Left && d.Bottom > d.Top {
@@ -108,8 +110,8 @@ func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func
 				}
 				adapter, ok := adapters[id]
 				if !ok {
-					o.release()
-					a.release()
+					o.Release()
+					a.Release()
 					return fmt.Errorf("display topology changed during enumeration")
 				}
 				if adapter.owned {
@@ -136,14 +138,14 @@ func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func
 					info.Modes = supportedWindowsModes(adapter.ownedID, d.Name)
 				}
 				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation, strings.ToUpper(name), d.Monitor, 0}, a, o) {
-					o.release()
-					a.release()
+					o.Release()
+					a.Release()
 					return nil
 				}
 			}
-			o.release()
+			o.Release()
 		}
-		a.release()
+		a.Release()
 	}
 }
 
@@ -155,7 +157,7 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 	adapters := windowsAdapters()
 	var outputs []winOutput
 	cache := winDisplayTopology{outputs: make(map[uint32]winOutput)}
-	err := walkOutputs(adapters, true, func(d winOutput, _, _ *comObj) bool {
+	err := walkOutputs(adapters, true, func(d winOutput, _, _ *wincom.Object) bool {
 		outputs = append(outputs, d)
 		cache.outputs[d.ID] = d
 		cache.bounds = cache.bounds.Union(image.Rect(d.left, d.top, d.left+d.Width, d.top+d.Height))
@@ -216,19 +218,19 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 
 func findOutput(id uint32, owner *desktopGPU) (winOutput, error) {
 	var selected winOutput
-	err := walkOutputs(windowsAdapters(), false, func(d winOutput, a, o *comObj) bool {
+	err := walkOutputs(windowsAdapters(), false, func(d winOutput, a, o *wincom.Object) bool {
 		if d.ID != id && !(id == 0 && d.IsMain) {
 			return false
 		}
 		selected = d
 		if owner == nil {
 			var desc adapterDesc
-			if int32(a.call(8, unsafe.Pointer(&desc))) >= 0 {
+			if int32(a.Call(8, unsafe.Pointer(&desc))) >= 0 {
 				selected.vendor = desc.Vendor
 			}
 		} else {
-			a.call(1)
-			o.call(1)
+			a.Call(1)
+			o.Call(1)
 			owner.keep(a)
 			owner.keep(o)
 			owner.adapter = a

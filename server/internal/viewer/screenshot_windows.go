@@ -131,35 +131,35 @@ func (r *winRenderer) snapshotBackBuffer() winScreenshot {
 	if r.presentedCount == 0 || !r.drawCurrentVideo() {
 		return winScreenshot{err: errors.New(Localized("暂无可截取的视频画面", "No frame to capture"))}
 	}
-	backBuffer, err := r.swapChain.object("GetBuffer(screenshot)", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
+	backBuffer, err := r.swapChain.Object("GetBuffer(screenshot)", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
 	if err != nil {
 		return winScreenshot{err: err}
 	}
-	defer backBuffer.release()
+	defer backBuffer.Release()
 	var desc d3d11Texture2DDesc
-	backBuffer.call(10, unsafe.Pointer(&desc))
+	backBuffer.Call(10, unsafe.Pointer(&desc))
 	if desc.Width == 0 || desc.Height == 0 || desc.Width > 8192 || desc.Height > 8192 ||
 		(desc.Format != 87 && desc.Format != 24) {
 		return winScreenshot{err: errors.New(Localized("画面格式无效", "Invalid screenshot frame format"))}
 	}
 	desc.Usage, desc.CPUAccessFlags = 3, 0x20000 // STAGING, CPU read
 	desc.BindFlags, desc.MiscFlags = 0, 0
-	staging, err := r.dev.object("CreateTexture2D(screenshot)", 5, unsafe.Pointer(&desc), 0)
+	staging, err := r.dev.Object("CreateTexture2D(screenshot)", 5, unsafe.Pointer(&desc), 0)
 	if err != nil {
 		return winScreenshot{err: err}
 	}
-	defer staging.release()
-	r.dc.call(33, 0, 0, 0) // Unbind the render target before copying it.
-	r.dc.call(47, staging, backBuffer)
+	defer staging.Release()
+	r.dc.Call(33, 0, 0, 0) // Unbind the render target before copying it.
+	r.dc.Call(47, staging, backBuffer)
 	var mapped struct {
 		data                 unsafe.Pointer
 		rowPitch, depthPitch uint32
 	}
-	if err := r.dc.invoke("Map(screenshot)", 14, staging, 0, 1, 0, unsafe.Pointer(&mapped)); err != nil {
+	if err := r.dc.Invoke("Map(screenshot)", 14, staging, 0, 1, 0, unsafe.Pointer(&mapped)); err != nil {
 		r.checkDeviceRemoved()
 		return winScreenshot{err: err}
 	}
-	defer r.dc.call(15, staging, 0)
+	defer r.dc.Call(15, staging, 0)
 	rowBytes := int(desc.Width) * 4
 	if mapped.data == nil || mapped.rowPitch < uint32(rowBytes) {
 		return winScreenshot{err: errors.New(Localized("读取像素失败", "Could not read pixels"))}

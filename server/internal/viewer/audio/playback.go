@@ -1,4 +1,4 @@
-// Package audio decodes Opus and handles loss and reordering before PCM playback.
+// Package audio decodes Opus and handles loss, reordering and native PCM output.
 package audio
 
 import (

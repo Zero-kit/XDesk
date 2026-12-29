@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"xdesk/server/internal/viewer/audio"
 	"xdesk/server/internal/viewer/desktop"
 	"xdesk/server/internal/viewer/inputqueue"
 	"xdesk/server/internal/viewer/viewport"
@@ -713,9 +714,11 @@ func RunNativeUI(ctx context.Context, title string, s *Session) {
 	clearWinCursorCache()
 
 	renderer.stop()
-	stopWinAudioLoop()
+	audio.StopOutput()
 	s.Close()
 }
+
+func PlayNativePCM(pcm []int16) { audio.PlayPCM(pcm) }
 
 func changeWinMouseMode(hwnd uintptr, s *Session, mode string) {
 	if s == nil || s.ViewOnly() {

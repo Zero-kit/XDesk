@@ -75,7 +75,7 @@ func TestWinHDR10DecoderTransitions(t *testing.T) {
 		}
 		if !r.useSW && !r.useAYUV {
 			var desc d3d11Texture2DDesc
-			r.nv12Tex.call(10, unsafe.Pointer(&desc))
+			r.nv12Tex.Call(10, unsafe.Pointer(&desc))
 			if hdr10 != (desc.Format == winvideo.FormatP010) {
 				t.Fatalf("HDR10=%t, unexpected DXGI texture format %d", hdr10, desc.Format)
 			}

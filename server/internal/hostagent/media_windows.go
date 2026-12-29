@@ -10,6 +10,8 @@ import (
 	"time"
 	"unsafe"
 
+	"xdesk/server/internal/hostagent/wincom"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -122,7 +124,7 @@ func (s *d3dSource) encode(pts int64, force bool) ([]byte, error) {
 	if force {
 		syscall.SyscallN(s.request, s.handle)
 	}
-	var tex *comObj
+	var tex *wincom.Object
 	rc, _, _ := syscall.SyscallN(s.acquire, s.handle, uintptr(unsafe.Pointer(&tex)))
 	if int32(rc) != 0 || tex == nil {
 		return nil, errors.New("no D3D11 encoder surface")

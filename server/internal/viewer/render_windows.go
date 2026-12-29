@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/viewer/viewport"
+	"xdesk/server/internal/viewer/wincom"
 	"xdesk/server/internal/winvideo"
 )
 
@@ -210,19 +211,19 @@ func (r *winRenderer) initVideoDevice() error {
 			uintptr(unsafe.Pointer(&r.dev)), 0, uintptr(unsafe.Pointer(&r.dc)),
 		)
 	}
-	if err := checkHR("D3D11CreateDevice", hr); err != nil {
+	if err := wincom.CheckHR("D3D11CreateDevice", hr); err != nil {
 		return err
 	}
 
-	if mt, err := r.dev.queryInterface(&iidMultithread); err == nil {
-		mt.call(5, 1) // SetMultithreadProtected(TRUE)
-		mt.release()
+	if mt, err := r.dev.QueryInterface(&iidMultithread); err == nil {
+		mt.Call(5, 1) // SetMultithreadProtected(TRUE)
+		mt.Release()
 	}
 
 	var token uint32
 	hr, _, _ = procMFCreateDXGIManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&r.dxgiMgr)))
-	if checkHR("MFCreateDXGIDeviceManager", hr) == nil && r.dxgiMgr != nil {
-		_ = r.dxgiMgr.invoke("ResetDevice", 7, r.dev, token)
+	if wincom.CheckHR("MFCreateDXGIDeviceManager", hr) == nil && r.dxgiMgr != nil {
+		_ = r.dxgiMgr.Invoke("ResetDevice", 7, r.dev, token)
 	}
 
 	return nil
@@ -232,23 +233,23 @@ func (r *winRenderer) initD3D11() error {
 	if err := r.initVideoDevice(); err != nil {
 		return err
 	}
-	dxgiDev, err := r.dev.queryInterface(&iidIDXGIDevice)
+	dxgiDev, err := r.dev.QueryInterface(&iidIDXGIDevice)
 	if err != nil {
 		return err
 	}
-	defer dxgiDev.release()
+	defer dxgiDev.Release()
 
-	adapter, err := dxgiDev.object("GetAdapter", 7)
+	adapter, err := dxgiDev.Object("GetAdapter", 7)
 	if err != nil {
 		return err
 	}
-	defer adapter.release()
+	defer adapter.Release()
 
-	factory, err := adapter.object("GetParent(IDXGIFactory2)", 6, unsafe.Pointer(&iidIDXGIFactory2))
+	factory, err := adapter.Object("GetParent(IDXGIFactory2)", 6, unsafe.Pointer(&iidIDXGIFactory2))
 	if err != nil {
 		return err
 	}
-	defer factory.release()
+	defer factory.Release()
 
 	r.resizeMu.Lock()
 	w, h := r.wantW, r.wantH
@@ -266,7 +267,7 @@ func (r *winRenderer) initD3D11() error {
 		SwapEffect:  4, // DXGI_SWAP_EFFECT_FLIP_DISCARD
 		AlphaMode:   3, // DXGI_ALPHA_MODE_IGNORE
 	}
-	r.swapChain, err = factory.object("CreateSwapChainForHwnd", 15, r.dev, r.hwnd, unsafe.Pointer(&desc), 0, 0)
+	r.swapChain, err = factory.Object("CreateSwapChainForHwnd", 15, r.dev, r.hwnd, unsafe.Pointer(&desc), 0, 0)
 	if err != nil {
 		return err
 	}
@@ -280,23 +281,23 @@ func (r *winRenderer) initD3D11() error {
 
 func (r *winRenderer) createRTV() error {
 	if r.rtv != nil {
-		r.rtv.release()
+		r.rtv.Release()
 		r.rtv = nil
 	}
-	bb, err := r.swapChain.object("GetBuffer", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
+	bb, err := r.swapChain.Object("GetBuffer", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
 	if err != nil {
 		return err
 	}
-	defer bb.release()
-	r.rtv, err = r.dev.object("CreateRenderTargetView", 9, bb, 0)
+	defer bb.Release()
+	r.rtv, err = r.dev.Object("CreateRenderTargetView", 9, bb, 0)
 	return err
 }
 
-func compileHLSL(entry, target string) (*comObj, error) {
+func compileHLSL(entry, target string) (*wincom.Object, error) {
 	src := []byte(nv12HLSL)
 	ep := append([]byte(entry), 0)
 	tg := append([]byte(target), 0)
-	var blob, errBlob *comObj
+	var blob, errBlob *wincom.Object
 	hr, _, _ := procD3DCompile.Call(
 		uintptr(unsafe.Pointer(&src[0])),
 		uintptr(len(src)),
@@ -308,9 +309,9 @@ func compileHLSL(entry, target string) (*comObj, error) {
 		uintptr(unsafe.Pointer(&errBlob)),
 	)
 	if errBlob != nil {
-		errBlob.release()
+		errBlob.Release()
 	}
-	if err := checkHR("D3DCompile("+entry+")", hr); err != nil {
+	if err := wincom.CheckHR("D3DCompile("+entry+")", hr); err != nil {
 		return nil, err
 	}
 	return blob, nil
@@ -321,10 +322,10 @@ func (r *winRenderer) initShaders() error {
 	if err != nil {
 		return err
 	}
-	defer vsBlob.release()
-	vsPtr := vsBlob.call(3)
-	vsLen := vsBlob.call(4)
-	r.vs, err = r.dev.object("CreateVertexShader", 12, vsPtr, vsLen, 0)
+	defer vsBlob.Release()
+	vsPtr := vsBlob.Call(3)
+	vsLen := vsBlob.Call(4)
+	r.vs, err = r.dev.Object("CreateVertexShader", 12, vsPtr, vsLen, 0)
 	if err != nil {
 		return err
 	}
@@ -333,16 +334,16 @@ func (r *winRenderer) initShaders() error {
 	if err != nil {
 		return err
 	}
-	defer psBlob.release()
-	psPtr := psBlob.call(3)
-	psLen := psBlob.call(4)
-	r.ps, err = r.dev.object("CreatePixelShader", 15, psPtr, psLen, 0)
+	defer psBlob.Release()
+	psPtr := psBlob.Call(3)
+	psLen := psBlob.Call(4)
+	r.ps, err = r.dev.Object("CreatePixelShader", 15, psPtr, psLen, 0)
 	if err != nil {
 		return err
 	}
 	if ps444Blob, err444 := compileHLSL("PSMainAYUV", "ps_5_0"); err444 == nil {
-		r.psAYUV, _ = r.dev.object("CreatePixelShader(AYUV)", 15, ps444Blob.call(3), ps444Blob.call(4), 0)
-		ps444Blob.release()
+		r.psAYUV, _ = r.dev.Object("CreatePixelShader(AYUV)", 15, ps444Blob.Call(3), ps444Blob.Call(4), 0)
+		ps444Blob.Release()
 	}
 
 	sampDesc := d3d11SamplerDesc{
@@ -354,13 +355,13 @@ func (r *winRenderer) initShaders() error {
 		ComparisonFunc: 1,
 		MaxLOD:         3.402823466e+38,
 	}
-	r.sampler, err = r.dev.object("CreateSamplerState", 23, unsafe.Pointer(&sampDesc))
+	r.sampler, err = r.dev.Object("CreateSamplerState", 23, unsafe.Pointer(&sampDesc))
 	if err != nil {
 		return err
 	}
 
 	sampDesc.Filter = 0 // MIN_MAG_MIP_POINT
-	r.pointSampler, err = r.dev.object("CreateSamplerState(point)", 23, unsafe.Pointer(&sampDesc))
+	r.pointSampler, err = r.dev.Object("CreateSamplerState(point)", 23, unsafe.Pointer(&sampDesc))
 	if err != nil {
 		return err
 	}
@@ -370,7 +371,7 @@ func (r *winRenderer) initShaders() error {
 		Usage:     0,
 		BindFlags: 4, // D3D11_BIND_CONSTANT_BUFFER
 	}
-	r.cbuf, err = r.dev.object("CreateBuffer", 3, unsafe.Pointer(&cbDesc), 0)
+	r.cbuf, err = r.dev.Object("CreateBuffer", 3, unsafe.Pointer(&cbDesc), 0)
 	return err
 }
 
@@ -400,21 +401,21 @@ func (r *winRenderer) resizeBackBuffer(w, h uint32, hdr bool) bool {
 		return false
 	}
 	if r.rtv != nil {
-		r.rtv.release()
+		r.rtv.Release()
 		r.rtv = nil
 	}
 	// Unbind RTVs before ResizeBuffers.
 	var nullRTV uintptr
-	r.dc.call(33, 1, unsafe.Pointer(&nullRTV), 0)
+	r.dc.Call(33, 1, unsafe.Pointer(&nullRTV), 0)
 	format := uint32(87) // DXGI_FORMAT_B8G8R8A8_UNORM
 	if hdr {
 		format = 24 // DXGI_FORMAT_R10G10B10A2_UNORM
 	}
-	hr := r.swapChain.call(13, uint32(2), w, h, format, uint32(0))
+	hr := r.swapChain.Call(13, uint32(2), w, h, format, uint32(0))
 	if r.deviceLost(hr) {
 		return false
 	}
-	err := checkHR("ResizeBuffers", hr)
+	err := wincom.CheckHR("ResizeBuffers", hr)
 	if err == nil {
 		r.swapW, r.swapH = w, h
 		if hdr || r.swapPQ {
@@ -468,16 +469,16 @@ func (r *winRenderer) ensurePlanarTexture(w, h uint32, hdr bool) error {
 		yDesc.Format, uvDesc.Format = 56, 35 // R16_UNORM, R16G16_UNORM
 	}
 	var err error
-	r.nv12Tex, err = r.dev.object("CreateTexture2D(planar)", 5, unsafe.Pointer(&desc), 0)
+	r.nv12Tex, err = r.dev.Object("CreateTexture2D(planar)", 5, unsafe.Pointer(&desc), 0)
 	if err != nil {
 		return err
 	}
-	r.srvY, err = r.dev.object("CreateSRV(Y)", 7, r.nv12Tex, unsafe.Pointer(&yDesc))
+	r.srvY, err = r.dev.Object("CreateSRV(Y)", 7, r.nv12Tex, unsafe.Pointer(&yDesc))
 	if err != nil {
 		r.releaseNV12()
 		return err
 	}
-	r.srvUV, err = r.dev.object("CreateSRV(UV)", 7, r.nv12Tex, unsafe.Pointer(&uvDesc))
+	r.srvUV, err = r.dev.Object("CreateSRV(UV)", 7, r.nv12Tex, unsafe.Pointer(&uvDesc))
 	if err != nil {
 		r.releaseNV12()
 		return err
@@ -505,7 +506,7 @@ func (r *winRenderer) deviceLost(hr uintptr) bool {
 
 func (r *winRenderer) checkDeviceRemoved() bool {
 	if !r.gpuLost && r.dev != nil {
-		r.gpuLost = int32(r.dev.call(39)) < 0 // ID3D11Device::GetDeviceRemovedReason
+		r.gpuLost = int32(r.dev.Call(39)) < 0 // ID3D11Device::GetDeviceRemovedReason
 	}
 	return r.gpuLost
 }
@@ -515,8 +516,8 @@ func (r *winRenderer) clearBlack() {
 		return
 	}
 	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
-	r.dc.call(50, r.rtv, unsafe.Pointer(&bg[0]))
-	r.deviceLost(r.swapChain.call(8, 0, 0))
+	r.dc.Call(50, r.rtv, unsafe.Pointer(&bg[0]))
+	r.deviceLost(r.swapChain.Call(8, 0, 0))
 }
 
 func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
@@ -535,12 +536,12 @@ func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
 		BindFlags:   8, // SHADER_RESOURCE
 	}
 	var err error
-	r.ayuvTex, err = r.dev.object("CreateTexture2D(AYUV)", 5, unsafe.Pointer(&desc), 0)
+	r.ayuvTex, err = r.dev.Object("CreateTexture2D(AYUV)", 5, unsafe.Pointer(&desc), 0)
 	if err != nil {
 		return err
 	}
 	srvDesc := d3d11SRVDesc{Format: 28, ViewDimension: 4, MipLevels: 1} // DXGI_FORMAT_R8G8B8A8_UNORM
-	r.srvAYUV, err = r.dev.object("CreateSRV(AYUV)", 7, r.ayuvTex, unsafe.Pointer(&srvDesc))
+	r.srvAYUV, err = r.dev.Object("CreateSRV(AYUV)", 7, r.ayuvTex, unsafe.Pointer(&srvDesc))
 	if err != nil {
 		r.releaseAYUV()
 		return err
@@ -559,7 +560,7 @@ func (r *winRenderer) drawNV12() bool {
 	if !r.drawCurrentVideo() {
 		return false
 	}
-	hr := r.swapChain.call(8, 0, 0)
+	hr := r.swapChain.Call(8, 0, 0)
 	if !r.deviceLost(hr) && int32(hr) < 0 && r.swapPQ {
 		r.mftOutputFailed = true
 	}
@@ -594,12 +595,12 @@ func (r *winRenderer) drawCurrentVideo() bool {
 	return true
 }
 
-func (r *winRenderer) drawVideoTexture(srvY, srvUV *comObj, texW, texH uint32, useAYUV, hdr bool) {
+func (r *winRenderer) drawVideoTexture(srvY, srvUV *wincom.Object, texW, texH uint32, useAYUV, hdr bool) {
 	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
-	r.dc.call(50, r.rtv, unsafe.Pointer(&bg[0]))
+	r.dc.Call(50, r.rtv, unsafe.Pointer(&bg[0]))
 
-	rtvs := [1]*comObj{r.rtv}
-	r.dc.call(33, 1, unsafe.Pointer(&rtvs[0]), 0)
+	rtvs := [1]*wincom.Object{r.rtv}
+	r.dc.Call(33, 1, unsafe.Pointer(&rtvs[0]), 0)
 
 	rot := int(r.rotation.Load())
 	swap := rot == 90 || rot == 270
@@ -618,7 +619,7 @@ func (r *winRenderer) drawVideoTexture(srvY, srvUV *comObj, texW, texH uint32, u
 	x, y, w, h, exact := viewport.Fit(int(r.swapW), int(r.swapH), int(dispW), int(dispH))
 	vp := d3d11Viewport{TopLeftX: float32(x), TopLeftY: float32(y), Width: float32(w), Height: float32(h), MaxDepth: 1}
 
-	r.dc.call(44, 1, unsafe.Pointer(&vp))
+	r.dc.Call(44, 1, unsafe.Pointer(&vp))
 
 	params := shaderParams{
 		UVScaleX:  float32(visW / float64(texW)),
@@ -630,37 +631,37 @@ func (r *winRenderer) drawVideoTexture(srvY, srvUV *comObj, texW, texH uint32, u
 	if !exact {
 		params.Sharpen = 0.10
 	}
-	r.dc.call(48, r.cbuf, 0, 0, unsafe.Pointer(&params), 0, 0)
+	r.dc.Call(48, r.cbuf, 0, 0, unsafe.Pointer(&params), 0, 0)
 
 	sampler := r.sampler
 	if exact {
 		sampler = r.pointSampler
 	}
-	samps := [1]*comObj{sampler}
-	cbs := [1]*comObj{r.cbuf}
-	r.dc.call(17, 0)                               // IASetInputLayout(nil)
-	r.dc.call(24, 4)                               // PRIMITIVE_TOPOLOGY_TRIANGLELIST
-	r.dc.call(11, r.vs, 0, 0)                      // VSSetShader
-	r.dc.call(16, 0, 1, unsafe.Pointer(&cbs[0]))   // PSSetConstantBuffers
-	r.dc.call(10, 0, 1, unsafe.Pointer(&samps[0])) // PSSetSamplers
+	samps := [1]*wincom.Object{sampler}
+	cbs := [1]*wincom.Object{r.cbuf}
+	r.dc.Call(17, 0)                               // IASetInputLayout(nil)
+	r.dc.Call(24, 4)                               // PRIMITIVE_TOPOLOGY_TRIANGLELIST
+	r.dc.Call(11, r.vs, 0, 0)                      // VSSetShader
+	r.dc.Call(16, 0, 1, unsafe.Pointer(&cbs[0]))   // PSSetConstantBuffers
+	r.dc.Call(10, 0, 1, unsafe.Pointer(&samps[0])) // PSSetSamplers
 	if useAYUV {
-		srvs := [3]*comObj{nil, nil, r.srvAYUV}
-		r.dc.call(9, r.psAYUV, 0, 0)
-		r.dc.call(8, 0, 3, unsafe.Pointer(&srvs[0]))
-		r.dc.call(13, 3, 0)
+		srvs := [3]*wincom.Object{nil, nil, r.srvAYUV}
+		r.dc.Call(9, r.psAYUV, 0, 0)
+		r.dc.Call(8, 0, 3, unsafe.Pointer(&srvs[0]))
+		r.dc.Call(13, 3, 0)
 		var nullSRVs [3]uintptr
-		r.dc.call(8, 0, 3, unsafe.Pointer(&nullSRVs[0]))
+		r.dc.Call(8, 0, 3, unsafe.Pointer(&nullSRVs[0]))
 	} else {
-		srvs := [2]*comObj{srvY, srvUV}
+		srvs := [2]*wincom.Object{srvY, srvUV}
 		ps := r.ps
 		if hdr {
 			ps = r.psP010
 		}
-		r.dc.call(9, ps, 0, 0)
-		r.dc.call(8, 0, 2, unsafe.Pointer(&srvs[0]))
-		r.dc.call(13, 3, 0)
+		r.dc.Call(9, ps, 0, 0)
+		r.dc.Call(8, 0, 2, unsafe.Pointer(&srvs[0]))
+		r.dc.Call(13, 3, 0)
 		var nullSRVs [2]uintptr
-		r.dc.call(8, 0, 2, unsafe.Pointer(&nullSRVs[0]))
+		r.dc.Call(8, 0, 2, unsafe.Pointer(&nullSRVs[0]))
 	}
 
 }
@@ -679,23 +680,23 @@ func (r *winRenderer) ensureSWTextures(w, h uint32) error {
 		Format: 49, SampleCount: 1, Usage: 2, BindFlags: 8, CPUAccessFlags: 0x10000,
 	}
 	var err error
-	r.swTexY, err = r.dev.object("CreateTexture2D(SW_Y)", 5, unsafe.Pointer(&yDesc), 0)
+	r.swTexY, err = r.dev.Object("CreateTexture2D(SW_Y)", 5, unsafe.Pointer(&yDesc), 0)
 	if err != nil {
 		return err
 	}
-	r.swTexUV, err = r.dev.object("CreateTexture2D(SW_UV)", 5, unsafe.Pointer(&uvDesc), 0)
+	r.swTexUV, err = r.dev.Object("CreateTexture2D(SW_UV)", 5, unsafe.Pointer(&uvDesc), 0)
 	if err != nil {
 		r.releaseSW()
 		return err
 	}
 	ySRV := d3d11SRVDesc{Format: 61, ViewDimension: 4, MipLevels: 1}
 	uvSRV := d3d11SRVDesc{Format: 49, ViewDimension: 4, MipLevels: 1}
-	r.swSrvY, err = r.dev.object("CreateSRV(SW_Y)", 7, r.swTexY, unsafe.Pointer(&ySRV))
+	r.swSrvY, err = r.dev.Object("CreateSRV(SW_Y)", 7, r.swTexY, unsafe.Pointer(&ySRV))
 	if err != nil {
 		r.releaseSW()
 		return err
 	}
-	r.swSrvUV, err = r.dev.object("CreateSRV(SW_UV)", 7, r.swTexUV, unsafe.Pointer(&uvSRV))
+	r.swSrvUV, err = r.dev.Object("CreateSRV(SW_UV)", 7, r.swTexUV, unsafe.Pointer(&uvSRV))
 	if err != nil {
 		r.releaseSW()
 		return err
@@ -706,45 +707,45 @@ func (r *winRenderer) ensureSWTextures(w, h uint32) error {
 
 func (r *winRenderer) releaseSW() {
 	if r.swSrvY != nil {
-		r.swSrvY.release()
+		r.swSrvY.Release()
 		r.swSrvY = nil
 	}
 	if r.swSrvUV != nil {
-		r.swSrvUV.release()
+		r.swSrvUV.Release()
 		r.swSrvUV = nil
 	}
 	if r.swTexY != nil {
-		r.swTexY.release()
+		r.swTexY.Release()
 		r.swTexY = nil
 	}
 	if r.swTexUV != nil {
-		r.swTexUV.release()
+		r.swTexUV.Release()
 		r.swTexUV = nil
 	}
 }
 
 func (r *winRenderer) releaseNV12() {
 	if r.srvY != nil {
-		r.srvY.release()
+		r.srvY.Release()
 		r.srvY = nil
 	}
 	if r.srvUV != nil {
-		r.srvUV.release()
+		r.srvUV.Release()
 		r.srvUV = nil
 	}
 	if r.nv12Tex != nil {
-		r.nv12Tex.release()
+		r.nv12Tex.Release()
 		r.nv12Tex = nil
 	}
 }
 
 func (r *winRenderer) releaseAYUV() {
 	if r.srvAYUV != nil {
-		r.srvAYUV.release()
+		r.srvAYUV.Release()
 		r.srvAYUV = nil
 	}
 	if r.ayuvTex != nil {
-		r.ayuvTex.release()
+		r.ayuvTex.Release()
 		r.ayuvTex = nil
 	}
 }
@@ -752,56 +753,56 @@ func (r *winRenderer) releaseAYUV() {
 func (r *winRenderer) releaseAll() {
 	r.releaseMFT()
 	r.forgetOutput()
-	r.psP010.release()
+	r.psP010.Release()
 	r.psP010 = nil
 	r.releaseNV12()
 	r.releaseAYUV()
 	r.releaseSW()
 	if r.cbuf != nil {
-		r.cbuf.release()
+		r.cbuf.Release()
 		r.cbuf = nil
 	}
 	if r.pointSampler != nil {
-		r.pointSampler.release()
+		r.pointSampler.Release()
 		r.pointSampler = nil
 	}
 	if r.sampler != nil {
-		r.sampler.release()
+		r.sampler.Release()
 		r.sampler = nil
 	}
 	if r.psAYUV != nil {
-		r.psAYUV.release()
+		r.psAYUV.Release()
 		r.psAYUV = nil
 	}
 	if r.ps != nil {
-		r.ps.release()
+		r.ps.Release()
 		r.ps = nil
 	}
 	if r.vs != nil {
-		r.vs.release()
+		r.vs.Release()
 		r.vs = nil
 	}
 	if r.rtv != nil {
-		r.rtv.release()
+		r.rtv.Release()
 		r.rtv = nil
 	}
 	if r.swapChain != nil {
-		r.swapChain.release()
+		r.swapChain.Release()
 		r.swapChain = nil
 	}
 	if r.dxgiMgr != nil {
-		r.dxgiMgr.release()
+		r.dxgiMgr.Release()
 		r.dxgiMgr = nil
 	}
 	if r.dc != nil {
 		// Flush deferred destruction before replacing a flip-model swap chain.
-		r.dc.call(110) // ID3D11DeviceContext::ClearState
-		r.dc.call(111) // ID3D11DeviceContext::Flush
-		r.dc.release()
+		r.dc.Call(110) // ID3D11DeviceContext::ClearState
+		r.dc.Call(111) // ID3D11DeviceContext::Flush
+		r.dc.Release()
 		r.dc = nil
 	}
 	if r.dev != nil {
-		r.dev.release()
+		r.dev.Release()
 		r.dev = nil
 	}
 }

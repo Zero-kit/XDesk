@@ -7,6 +7,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/viewer/wincom"
 )
 
 var (
@@ -14,18 +16,18 @@ var (
 	createDWriteFactory    = windows.NewLazySystemDLL("dwrite.dll").NewProc("DWriteCreateFactory")
 	chromeGetCurrentObject = gdi32DLL.NewProc("GetCurrentObject")
 	chromeGetObjectW       = gdi32DLL.NewProc("GetObjectW")
-	iidD2DFactory          = guid{0x06152247, 0x6f50, 0x465a, [8]byte{0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07}}
-	iidDWriteFactory       = guid{0xb859ee5a, 0xd838, 0x4b5b, [8]byte{0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48}}
+	iidD2DFactory          = wincom.GUID{Data1: 0x06152247, Data2: 0x6f50, Data3: 0x465a, Data4: [8]byte{0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07}}
+	iidDWriteFactory       = wincom.GUID{Data1: 0xb859ee5a, Data2: 0xd838, Data3: 0x4b5b, Data4: [8]byte{0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48}}
 	chrome                 chromeRenderer // Window thread only.
 )
 
 type chromeRenderer struct {
 	firstFrame                     bool
 	frameFailed                    bool
-	factory, writer, target, brush *comObj
+	factory, writer, target, brush *wincom.Object
 	dc                             uintptr
 	unavailable                    bool
-	formats                        map[chromeFontKey]*comObj
+	formats                        map[chromeFontKey]*wincom.Object
 	brushColor                     uintptr
 	brushSet                       bool
 }
@@ -65,7 +67,7 @@ func beginWinChrome(dc uintptr, size winRect, bg uintptr) bool {
 			chrome.unavailable = true
 			return false
 		}
-		chrome.formats = make(map[chromeFontKey]*comObj)
+		chrome.formats = make(map[chromeFontKey]*wincom.Object)
 	}
 	if chrome.target == nil {
 		// Draw in pixels at 96 logical DPI. Win32 layout has already scaled
@@ -76,21 +78,21 @@ func beginWinChrome(dc uintptr, size winRect, bg uintptr) bool {
 			usage, feature      uint32
 		}{format: 87, alpha: 3, dpiX: 96, dpiY: 96} // BGRA8, ignore alpha
 		var err error
-		chrome.target, err = chrome.factory.object("CreateDCRenderTarget", 16, unsafe.Pointer(&props))
+		chrome.target, err = chrome.factory.Object("CreateDCRenderTarget", 16, unsafe.Pointer(&props))
 		if err != nil {
 			chrome.unavailable = true
 			return false
 		}
-		chrome.target.call(34, 1) // ClearType on the opaque chrome surface.
+		chrome.target.Call(34, 1) // ClearType on the opaque chrome surface.
 	}
-	if chrome.target.invoke("BindDC", 57, dc, unsafe.Pointer(&size)) != nil {
+	if chrome.target.Invoke("BindDC", 57, dc, unsafe.Pointer(&size)) != nil {
 		return false
 	}
 	chrome.dc = dc
 	chrome.frameFailed = false
 	color := rgbaChrome(bg)
-	chrome.target.call(48) // BeginDraw
-	chrome.target.call(47, unsafe.Pointer(&color))
+	chrome.target.Call(48) // BeginDraw
+	chrome.target.Call(47, unsafe.Pointer(&color))
 	return true
 }
 
@@ -132,7 +134,7 @@ func endWinChrome(dc, hwnd uintptr) bool {
 		return true
 	} // The caller used the GDI fallback.
 	chrome.dc = 0
-	err := chrome.target.invoke("EndDraw", 49, 0, 0)
+	err := chrome.target.Invoke("EndDraw", 49, 0, 0)
 	if err == nil && !chrome.frameFailed {
 		if !chrome.firstFrame {
 			log.Print("[viewer/win] toolbar, menu and metrics renderer=Direct2D+DirectWrite")
@@ -146,11 +148,11 @@ func endWinChrome(dc, hwnd uintptr) bool {
 	}
 
 	if chrome.brush != nil {
-		chrome.brush.release()
+		chrome.brush.Release()
 		chrome.brush = nil
 	}
 	chrome.brushSet = false
-	chrome.target.release()
+	chrome.target.Release()
 	chrome.target = nil
 	procInvalidateRect.Call(hwnd, 0, 0)
 	return false
@@ -158,29 +160,29 @@ func endWinChrome(dc, hwnd uintptr) bool {
 
 func releaseWinChrome() {
 	for _, format := range chrome.formats {
-		format.release()
+		format.Release()
 	}
-	for _, obj := range []*comObj{chrome.brush, chrome.target, chrome.writer, chrome.factory} {
+	for _, obj := range []*wincom.Object{chrome.brush, chrome.target, chrome.writer, chrome.factory} {
 		if obj != nil {
-			obj.release()
+			obj.Release()
 		}
 	}
 	chrome = chromeRenderer{}
 }
 
-func chromeColorBrush(color uintptr) *comObj {
+func chromeColorBrush(color uintptr) *wincom.Object {
 	if chrome.brushSet && chrome.brushColor == color {
 		return chrome.brush
 	}
 	rgba := rgbaChrome(color)
 	if chrome.brush == nil {
 		var err error
-		chrome.brush, err = chrome.target.object("CreateSolidColorBrush", 8, unsafe.Pointer(&rgba), 0)
+		chrome.brush, err = chrome.target.Object("CreateSolidColorBrush", 8, unsafe.Pointer(&rgba), 0)
 		if err != nil {
 			return nil
 		}
 	} else {
-		chrome.brush.call(8, unsafe.Pointer(&rgba)) // ID2D1SolidColorBrush::SetColor
+		chrome.brush.Call(8, unsafe.Pointer(&rgba)) // ID2D1SolidColorBrush::SetColor
 	}
 	chrome.brushColor, chrome.brushSet = color, true
 	return chrome.brush
@@ -202,7 +204,7 @@ func chromeRoundBox(dc uintptr, rc winRect, radius int32, fill, border uintptr, 
 		rx, ry float32
 	}{chromeBoxGeometry(rc), float32(radius), float32(radius)}
 	if brush := chromeColorBrush(fill); brush != nil {
-		chrome.target.call(19, unsafe.Pointer(&shape), brush)
+		chrome.target.Call(19, unsafe.Pointer(&shape), brush)
 	}
 	if hasBorder {
 		shape.bounds.l += 0.5
@@ -212,7 +214,7 @@ func chromeRoundBox(dc uintptr, rc winRect, radius int32, fill, border uintptr, 
 		shape.rx = max(0, shape.rx-0.5)
 		shape.ry = max(0, shape.ry-0.5)
 		if brush := chromeColorBrush(border); brush != nil {
-			chrome.target.callWithABI(18, chromeRoundBoxEntry, unsafe.Pointer(&shape), brush, math.Float32bits(1), 0)
+			chrome.target.CallWithABI(18, chromeRoundBoxEntry, unsafe.Pointer(&shape), brush, math.Float32bits(1), 0)
 		}
 	}
 	return true
@@ -224,7 +226,7 @@ func chromeFill(dc uintptr, rc winRect, color uintptr) bool {
 	}
 	if brush := chromeColorBrush(color); brush != nil {
 		r := chromeBoxGeometry(rc)
-		chrome.target.call(17, unsafe.Pointer(&r), brush)
+		chrome.target.Call(17, unsafe.Pointer(&r), brush)
 	}
 	return true
 }
@@ -236,7 +238,7 @@ func chromeEllipse(dc uintptr, x, y, w, h int32, color uintptr) bool {
 	rx, ry := float32(w)/2, float32(h)/2
 	ellipse := [4]float32{float32(x) + rx, float32(y) + ry, rx, ry}
 	if brush := chromeColorBrush(color); brush != nil {
-		chrome.target.call(21, unsafe.Pointer(&ellipse), brush)
+		chrome.target.Call(21, unsafe.Pointer(&ellipse), brush)
 	}
 	return true
 }
@@ -251,13 +253,13 @@ func chromeLine(dc uintptr, x, y, x2, y2, width int32, color uintptr) bool {
 	}
 	if brush := chromeColorBrush(color); brush != nil {
 		offset := float32(width%2) * 0.5
-		chrome.target.callWithABI(15, chromeLineEntry, packedChromePoint(float32(x)+offset, float32(y)+offset),
+		chrome.target.CallWithABI(15, chromeLineEntry, packedChromePoint(float32(x)+offset, float32(y)+offset),
 			packedChromePoint(float32(x2)+offset, float32(y2)+offset), brush, math.Float32bits(float32(width)), 0)
 	}
 	return true
 }
 
-func chromeFormat(dc uintptr, flags uintptr) *comObj {
+func chromeFormat(dc uintptr, flags uintptr) *wincom.Object {
 	if chrome.dc != dc || chrome.writer == nil {
 		return nil
 	}
@@ -279,7 +281,7 @@ func chromeFormat(dc uintptr, flags uintptr) *comObj {
 	}
 	if len(chrome.formats) >= 128 {
 		for k, f := range chrome.formats {
-			f.release()
+			f.Release()
 			delete(chrome.formats, k)
 		}
 	}
@@ -287,7 +289,7 @@ func chromeFormat(dc uintptr, flags uintptr) *comObj {
 	if key.english {
 		locale = "en-US"
 	}
-	f, err := chrome.writer.objectWithABI("CreateTextFormat", 15, chromeTextFormatEntry, unsafe.Pointer(&font.face[0]), 0, font.weight, 0, 5, math.Float32bits(float32(size)), unsafe.Pointer(utf16Ptr(locale)))
+	f, err := chrome.writer.ObjectWithABI("CreateTextFormat", 15, chromeTextFormatEntry, unsafe.Pointer(&font.face[0]), 0, font.weight, 0, 5, math.Float32bits(float32(size)), unsafe.Pointer(utf16Ptr(locale)))
 	if err != nil {
 		return nil
 	}
@@ -295,19 +297,19 @@ func chromeFormat(dc uintptr, flags uintptr) *comObj {
 	if flags&dtCenter != 0 {
 		align = 2
 	}
-	f.call(3, align)
+	f.Call(3, align)
 	if flags&dtVCenter != 0 {
-		f.call(4, 2)
+		f.Call(4, 2)
 	}
 	if flags&dtSingleLine != 0 {
-		f.call(5, 1)
+		f.Call(5, 1)
 	}
 	if flags&dtEndEllipsis != 0 {
-		sign, err := chrome.writer.object("CreateEllipsisTrimmingSign", 20, f)
+		sign, err := chrome.writer.Object("CreateEllipsisTrimmingSign", 20, f)
 		if err == nil {
 			trim := [3]uint32{1}
-			f.call(9, unsafe.Pointer(&trim), sign)
-			sign.release()
+			f.Call(9, unsafe.Pointer(&trim), sign)
+			sign.Release()
 		}
 	}
 	chrome.formats[key] = f
@@ -321,7 +323,7 @@ func chromeText(dc uintptr, text []uint16, rc winRect, color, flags uintptr) boo
 	format, brush := chromeFormat(dc, flags), chromeColorBrush(color)
 	if format != nil && brush != nil {
 		r := chromeBoxGeometry(rc)
-		chrome.target.call(27, unsafe.Pointer(&text[0]), len(text)-1, format, unsafe.Pointer(&r), brush, 2, 0)
+		chrome.target.Call(27, unsafe.Pointer(&text[0]), len(text)-1, format, unsafe.Pointer(&r), brush, 2, 0)
 	} else {
 		chrome.frameFailed = true
 	}
@@ -334,16 +336,16 @@ func measureChromeText(dc uintptr, text []uint16) (int32, bool) {
 		return 0, false
 	}
 	limit := math.Float32bits(16384)
-	layout, err := chrome.writer.objectWithABI("CreateTextLayout", 18, chromeTextLayoutEntry, unsafe.Pointer(&text[0]), len(text)-1, format, limit, limit)
+	layout, err := chrome.writer.ObjectWithABI("CreateTextLayout", 18, chromeTextLayoutEntry, unsafe.Pointer(&text[0]), len(text)-1, format, limit, limit)
 	if err != nil {
 		return 0, false
 	}
-	defer layout.release()
+	defer layout.Release()
 	var metrics struct {
 		left, top, width, trailing, height, layoutW, layoutH float32
 		depth, lines                                         uint32
 	}
-	if layout.invoke("GetMetrics", 60, unsafe.Pointer(&metrics)) != nil {
+	if layout.Invoke("GetMetrics", 60, unsafe.Pointer(&metrics)) != nil {
 		return 0, false
 	}
 	return int32(math.Ceil(float64(metrics.trailing))), true

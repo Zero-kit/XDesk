@@ -12,7 +12,10 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
 	"xdesk/server/internal/hostagent/encode"
+	"xdesk/server/internal/hostagent/wincom"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -34,14 +37,14 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 	go func() {
 		runtime.LockOSThread()
 		syncInputDesktop()
-		hr, _, _ := procCoInitializeEx.Call(0, 0)
-		if e := checkHR("CoInitializeEx", hr); e != nil {
+		hr, _, _ := wincom.InitializeEx.Call(0, 0)
+		if e := wincom.CheckHR("CoInitializeEx", hr); e != nil {
 			errCh <- e
 			return
 		}
-		defer procCoUninitialize.Call()
+		defer wincom.Uninitialize.Call()
 		hr, _, _ = procMFStartup.Call(0x00020070, 0)
-		if e := checkHR("MFStartup", hr); e != nil {
+		if e := wincom.CheckHR("MFStartup", hr); e != nil {
 			errCh <- e
 			return
 		}
@@ -99,10 +102,10 @@ func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps int, kbps
 	return g.tryEncoders(ctx, track, fps, kbps, false)
 }
 
-func mfAttributes() (*comObj, error) {
-	var a *comObj
+func mfAttributes() (*wincom.Object, error) {
+	var a *wincom.Object
 	hr, _, _ := procAttributes.Call(uintptr(unsafe.Pointer(&a)), 1)
-	return a, checkHR("MFCreateAttributes", hr)
+	return a, wincom.CheckHR("MFCreateAttributes", hr)
 }
 
 var errResizeMFT = errors.New("reopen D3D capture at a different scale")
@@ -124,9 +127,9 @@ func (g *desktopGPU) tryEncoderList(ctx context.Context, track SampleWriter, fps
 	if e != nil {
 		return e
 	}
-	defer attrs.release()
+	defer attrs.Release()
 	// MFT_ENUM_ADAPTER_LUID is an 8-byte blob, not an integer attribute.
-	if e = attrs.invoke("Set adapter LUID", 26, unsafe.Pointer(&mfAdapter), unsafe.Pointer(&g.desc.LUID), 8); e != nil {
+	if e = attrs.Invoke("Set adapter LUID", 26, unsafe.Pointer(&mfAdapter), unsafe.Pointer(&g.desc.LUID), 8); e != nil {
 		return e
 	}
 	in := mftRegisterTypeInfo{mfMediaTypeVideo, g.inputFormat()}
@@ -139,15 +142,15 @@ func (g *desktopGPU) tryEncoderList(ctx context.Context, track SampleWriter, fps
 			codec = "HEVC Main10 HDR"
 		}
 	}
-	var list **comObj
+	var list **wincom.Object
 	var n uint32
 	// MFT_ENUM_FLAG_HARDWARE only. A GUID passed by value is indirect on Win64.
 	hr, _, _ := procMFTEnum2.Call(uintptr(unsafe.Pointer(&mfCategoryVideoEncoder)), 4, uintptr(unsafe.Pointer(&in)), uintptr(unsafe.Pointer(&out)), uintptr(unsafe.Pointer(attrs)), uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&n)))
-	if e = checkHR("MFTEnum2", hr); e != nil {
+	if e = wincom.CheckHR("MFTEnum2", hr); e != nil {
 		return e
 	}
 	if list != nil {
-		defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(list)))
+		defer wincom.TaskMemFree.Call(uintptr(unsafe.Pointer(list)))
 	}
 	if n == 0 || list == nil {
 		return fmt.Errorf("no %s hardware MFT on %s", codec, g.name())
@@ -155,7 +158,7 @@ func (g *desktopGPU) tryEncoderList(ctx context.Context, track SampleWriter, fps
 	candidates := unsafe.Slice(list, n)
 	defer func() {
 		for _, a := range candidates {
-			a.release()
+			a.Release()
 		}
 	}()
 	for i, a := range candidates {
@@ -176,16 +179,16 @@ func (g *desktopGPU) tryEncoderList(ctx context.Context, track SampleWriter, fps
 
 type gpuEncoder struct {
 	comScope
-	mft, events, pool, api *comObj
+	mft, events, pool, api *wincom.Object
 	info                   mftOutputStreamInfo
 }
 
-func (enc *gpuEncoder) set(key *guid, vt uint16, value uint32) bool {
+func (enc *gpuEncoder) set(key *windows.GUID, vt uint16, value uint32) bool {
 	if enc.api == nil {
 		return false
 	}
 	v := variantUI4{Vt: vt, Val: value}
-	return int32(enc.api.call(9, unsafe.Pointer(key), unsafe.Pointer(&v))) == 0 // ICodecAPI::SetValue
+	return int32(enc.api.Call(9, unsafe.Pointer(key), unsafe.Pointer(&v))) == 0 // ICodecAPI::SetValue
 }
 
 // Preserve mean <= peak throughout the transition. The peak is optional on
@@ -209,25 +212,25 @@ func (enc *gpuEncoder) retune(old, next int) bool {
 	return true
 }
 
-func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec guid) error {
+func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec windows.GUID) error {
 	m := enc.mft
-	attr, e := m.object("GetAttributes", 8)
+	attr, e := m.GetObject("GetAttributes", 8)
 	if e != nil {
 		return e
 	}
-	defer attr.release()
-	if e = attr.invoke("MF_TRANSFORM_ASYNC_UNLOCK", 21, unsafe.Pointer(&mfUnlock), 1); e != nil {
+	defer attr.Release()
+	if e = attr.Invoke("MF_TRANSFORM_ASYNC_UNLOCK", 21, unsafe.Pointer(&mfUnlock), 1); e != nil {
 		return e
 	}
 	var aware uint32
-	if int32(attr.call(7, unsafe.Pointer(&mfAware), unsafe.Pointer(&aware))) < 0 || aware == 0 {
+	if int32(attr.Call(7, unsafe.Pointer(&mfAware), unsafe.Pointer(&aware))) < 0 || aware == 0 {
 		return fmt.Errorf("encoder lacks D3D11 surface input")
 	}
-	attr.call(21, unsafe.Pointer(&mfLowLatency), 1)
+	attr.Call(21, unsafe.Pointer(&mfLowLatency), 1)
 	if enc.events, e = enc.query(m, &iidEvents); e != nil {
 		return e
 	}
-	if e = m.invoke("MFT_MESSAGE_SET_D3D_MANAGER", 23, 2, g.manager); e != nil {
+	if e = m.Invoke("MFT_MESSAGE_SET_D3D_MANAGER", 23, 2, g.manager); e != nil {
 		return e
 	}
 	enc.api, _ = enc.query(m, &iidICodecAPI)
@@ -252,12 +255,12 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec guid) error
 		}
 		if g.hdr10 {
 			if err := describeHDR10(out); err != nil {
-				out.release()
+				out.Release()
 				return err
 			}
 		}
-		e = m.invoke("SetOutputType", 16, 0, out, 0)
-		out.release()
+		e = m.Invoke("SetOutputType", 16, 0, out, 0)
+		out.Release()
 		if e == nil {
 			break
 		}
@@ -269,110 +272,110 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec guid) error
 	if e != nil {
 		return e
 	}
-	defer in.release()
+	defer in.Release()
 	if g.hdr10 {
 		if err := describeHDR10(in); err != nil {
 			return err
 		}
 	}
-	if e = m.invoke("SetInputType", 15, 0, in, 0); e != nil {
+	if e = m.Invoke("SetInputType", 15, 0, in, 0); e != nil {
 		return e
 	}
-	if e = m.invoke("GetOutputStreamInfo", 7, 0, unsafe.Pointer(&enc.info)); e != nil {
+	if e = m.Invoke("GetOutputStreamInfo", 7, 0, unsafe.Pointer(&enc.info)); e != nil {
 		return e
 	}
 	// Let MF recycle input textures only after the async encoder releases them.
-	var pool *comObj
+	var pool *wincom.Object
 	hr, _, _ := procAllocator.Call(uintptr(unsafe.Pointer(&iidAllocator)), uintptr(unsafe.Pointer(&pool)))
-	if e = checkHR("MFCreateVideoSampleAllocatorEx", hr); e != nil {
+	if e = wincom.CheckHR("MFCreateVideoSampleAllocatorEx", hr); e != nil {
 		return e
 	}
 	enc.pool = enc.keep(pool)
-	if e = pool.invoke("SetDirectXManager", 3, g.manager); e != nil {
+	if e = pool.Invoke("SetDirectXManager", 3, g.manager); e != nil {
 		return e
 	}
 	attr2, e := mfAttributes()
 	if e != nil {
 		return e
 	}
-	defer attr2.release()
-	if e = attr2.invoke("MF_SA_D3D11_BINDFLAGS", 21, unsafe.Pointer(&mfBindFlags), 0x20); e != nil {
+	defer attr2.Release()
+	if e = attr2.Invoke("MF_SA_D3D11_BINDFLAGS", 21, unsafe.Pointer(&mfBindFlags), 0x20); e != nil {
 		return e
 	}
-	if e = pool.invoke("InitializeSampleAllocatorEx", 7, 3, 8, attr2, in); e != nil {
+	if e = pool.Invoke("InitializeSampleAllocatorEx", 7, 3, 8, attr2, in); e != nil {
 		return e
 	}
-	if e = m.invoke("Begin streaming", 23, 0x10000000, 0); e != nil {
+	if e = m.Invoke("Begin streaming", 23, 0x10000000, 0); e != nil {
 		return e
 	}
-	return m.invoke("Start stream", 23, 0x10000003, 0)
+	return m.Invoke("Start stream", 23, 0x10000003, 0)
 }
 
 func (enc *gpuEncoder) event() (uint32, error) {
-	var ev *comObj
-	hr := enc.events.call(3, 1, unsafe.Pointer(&ev)) // MF_EVENT_FLAG_NO_WAIT
+	var ev *wincom.Object
+	hr := enc.events.Call(3, 1, unsafe.Pointer(&ev)) // MF_EVENT_FLAG_NO_WAIT
 	if uint32(hr) == 0xc00d3e80 {
 		return 0, nil
 	}
-	if e := checkHR("GetEvent", hr); e != nil {
+	if e := wincom.CheckHR("GetEvent", hr); e != nil {
 		return 0, e
 	}
-	defer ev.release()
+	defer ev.Release()
 	var kind, status uint32
-	if e := ev.invoke("GetType", 33, unsafe.Pointer(&kind)); e != nil {
+	if e := ev.Invoke("GetType", 33, unsafe.Pointer(&kind)); e != nil {
 		return 0, e
 	}
-	if e := ev.invoke("GetStatus", 35, unsafe.Pointer(&status)); e != nil {
+	if e := ev.Invoke("GetStatus", 35, unsafe.Pointer(&status)); e != nil {
 		return 0, e
 	}
-	return kind, checkHR("MFT event", uintptr(status))
+	return kind, wincom.CheckHR("MFT event", uintptr(status))
 }
 func (enc *gpuEncoder) submit(g *desktopGPU, pts, dur int64, force bool) error {
-	sample, e := enc.pool.object("AllocateSample", 6)
+	sample, e := enc.pool.GetObject("AllocateSample", 6)
 	if e != nil {
 		return e
 	}
-	defer sample.release()
+	defer sample.Release()
 	if e = g.convert(sample); e != nil {
 		return e
 	}
-	if e = sample.invoke("SetSampleTime", 36, pts); e != nil {
+	if e = sample.Invoke("SetSampleTime", 36, pts); e != nil {
 		return e
 	}
-	if e = sample.invoke("SetSampleDuration", 38, dur); e != nil {
+	if e = sample.Invoke("SetSampleDuration", 38, dur); e != nil {
 		return e
 	}
 	if force {
 		enc.set(&codecApiAVEncVideoForceKeyFrame, 19, 1)
 	}
-	return enc.mft.invoke("ProcessInput", 24, 0, sample, 0)
+	return enc.mft.Invoke("ProcessInput", 24, 0, sample, 0)
 }
 
 func (enc *gpuEncoder) output() ([]byte, error) {
 	var out mftOutputDataBuffer
 	if enc.info.DwFlags&0x300 == 0 { // neither PROVIDES_SAMPLES nor CAN_PROVIDE_SAMPLES
-		var s, b *comObj
+		var s, b *wincom.Object
 		hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&s)))
-		if e := checkHR("MFCreateSample", hr); e != nil {
+		if e := wincom.CheckHR("MFCreateSample", hr); e != nil {
 			return nil, e
 		}
 		out.PSample = s
-		defer s.release()
+		defer s.Release()
 		hr, _, _ = procMFCreateMemoryBuffer.Call(uintptr(max(enc.info.CbSize, 4<<20)), uintptr(unsafe.Pointer(&b)))
-		if e := checkHR("MFCreateMemoryBuffer", hr); e != nil {
+		if e := wincom.CheckHR("MFCreateMemoryBuffer", hr); e != nil {
 			return nil, e
 		}
-		defer b.release()
-		if e := s.invoke("AddBuffer", 42, b); e != nil {
+		defer b.Release()
+		if e := s.Invoke("AddBuffer", 42, b); e != nil {
 			return nil, e
 		}
 	}
 	owned := out.PSample
 	var status uint32
-	e := enc.mft.invoke("ProcessOutput", 25, 0, 1, unsafe.Pointer(&out), unsafe.Pointer(&status))
-	defer out.PEvents.release()
+	e := enc.mft.Invoke("ProcessOutput", 25, 0, 1, unsafe.Pointer(&out), unsafe.Pointer(&status))
+	defer out.PEvents.Release()
 	if out.PSample != owned {
-		defer out.PSample.release()
+		defer out.PSample.Release()
 	}
 	if e != nil {
 		return nil, e
@@ -380,17 +383,17 @@ func (enc *gpuEncoder) output() ([]byte, error) {
 	if out.PSample == nil {
 		return nil, fmt.Errorf("empty output sample")
 	}
-	buf, e := out.PSample.object("ConvertToContiguousBuffer", 41)
+	buf, e := out.PSample.GetObject("ConvertToContiguousBuffer", 41)
 	if e != nil {
 		return nil, e
 	}
-	defer buf.release()
+	defer buf.Release()
 	var ptr *byte
 	var size uint32
-	if e = buf.invoke("Lock bitstream", 3, unsafe.Pointer(&ptr), 0, unsafe.Pointer(&size)); e != nil {
+	if e = buf.Invoke("Lock bitstream", 3, unsafe.Pointer(&ptr), 0, unsafe.Pointer(&size)); e != nil {
 		return nil, e
 	}
-	defer buf.call(4)
+	defer buf.Call(4)
 	if ptr == nil || size == 0 || size > stream.MaxVideoFrameSize {
 		return nil, fmt.Errorf("invalid bitstream size %d", size)
 	}
@@ -399,20 +402,20 @@ func (enc *gpuEncoder) output() ([]byte, error) {
 
 // Keep capture and event handling on the same MTA thread. Never wait on DXGI
 // for a desktop change while an encoded packet is outstanding.
-func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, fps int, kbps *int, codec string, subtype guid) error {
-	m, e := a.object("ActivateObject", 33, unsafe.Pointer(&iidIMFTransform))
+func (g *desktopGPU) encode(ctx context.Context, a *wincom.Object, track SampleWriter, fps int, kbps *int, codec string, subtype windows.GUID) error {
+	m, e := a.GetObject("ActivateObject", 33, unsafe.Pointer(&iidIMFTransform))
 	if e != nil {
 		return e
 	}
-	defer m.release()
+	defer m.Release()
 	enc := gpuEncoder{mft: m}
 	defer enc.close()
-	defer a.call(34) // ShutdownObject
+	defer a.Call(34) // ShutdownObject
 	if e = enc.configure(g, fps, *kbps, subtype); e != nil {
 		return e
 	}
-	defer m.call(23, 0x10000001, 0)
-	defer m.call(23, 0, 0)
+	defer m.Call(23, 0x10000001, 0)
+	defer m.Call(23, 0, 0)
 	name := fmt.Sprintf("DXGI + D3D11 + Hardware MFT %s (%s)", codec, g.name())
 	writer := observeCapture(ctx, track, name, fps, *kbps, g.rotation, annexBCodec(subtype == mfVideoFormatHEVC))
 	var announced atomic.Bool

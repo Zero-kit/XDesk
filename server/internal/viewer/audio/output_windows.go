@@ -1,6 +1,6 @@
 //go:build windows
 
-package viewer
+package audio
 
 import (
 	"errors"
@@ -8,75 +8,26 @@ import (
 	"log"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/viewer/wincom"
 )
 
-type winAudioRing struct {
-	mu   sync.Mutex
-	buf  []int16
-	r, w int
-	used int
-}
-
-func newWinAudioRing(capacity int) *winAudioRing {
-	return &winAudioRing{buf: make([]int16, capacity)}
-}
-
-func (r *winAudioRing) reset() {
-	r.mu.Lock()
-	r.r, r.w, r.used = 0, 0, 0
-	r.mu.Unlock()
-}
-
-func (r *winAudioRing) push(samples []int16) {
-	if len(samples) == 0 {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	capN := len(r.buf)
-	if len(samples) >= capN {
-		samples = samples[len(samples)-capN:]
-		r.r, r.w, r.used = 0, 0, 0
-	}
-	// Keep latency bounded: drop oldest if buffer would overflow.
-	if r.used+len(samples) > capN {
-		drop := r.used + len(samples) - capN
-		r.r = (r.r + drop) % capN
-		r.used -= drop
-	}
-	for _, s := range samples {
-		r.buf[r.w] = s
-		r.w = (r.w + 1) % capN
-	}
-	r.used += len(samples)
-}
-
-func (r *winAudioRing) popInto(dst []int16) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	n := len(dst)
-	if n > r.used {
-		n = r.used
-	}
-	capN := len(r.buf)
-	for i := 0; i < n; i++ {
-		dst[i] = r.buf[r.r]
-		r.r = (r.r + 1) % capN
-	}
-	r.used -= n
-	return n
-}
+var (
+	// WASAPI GUIDs
+	clsidMMDeviceEnumerator = wincom.GUID{Data1: 0xbcde0395, Data2: 0xe52f, Data3: 0x467c, Data4: [8]byte{0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}}
+	iidMMDeviceEnumerator   = wincom.GUID{Data1: 0xa95664d2, Data2: 0x9614, Data3: 0x4f35, Data4: [8]byte{0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}}
+	iidAudioClient          = wincom.GUID{Data1: 0x1cb9ad4c, Data2: 0xdbfa, Data3: 0x4c32, Data4: [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
+	iidAudioRenderClient    = wincom.GUID{Data1: 0xf294acfc, Data2: 0x3146, Data3: 0x4483, Data4: [8]byte{0xa7, 0xbf, 0xad, 0xdc, 0xa7, 0xc2, 0x60, 0xe2}}
+)
 
 var (
 	winAudioOnce sync.Once
 	// ~120ms @ 48kHz stereo = 48000 * 2 * 0.12 = 11520 int16 samples.
-	winAudioBuf             = newWinAudioRing(11520)
-	winAudioPlayed          atomic.Bool
+	winAudioBuf             = newPCMRing(11520)
 	winAudioMu              sync.Mutex
 	winAudioStop            windows.Handle
 	winAudioWake            windows.Handle
@@ -111,7 +62,7 @@ func startWinAudioLoop() {
 	})
 }
 
-func stopWinAudioLoop() {
+func StopOutput() {
 	winAudioMu.Lock()
 	defer winAudioMu.Unlock()
 	winAudioClosed = true
@@ -120,7 +71,7 @@ func stopWinAudioLoop() {
 	}
 }
 
-func PlayNativePCM(pcm []int16) {
+func PlayPCM(pcm []int16) {
 	if len(pcm) == 0 {
 		winAudioBuf.reset()
 		return
@@ -134,18 +85,18 @@ func PlayNativePCM(pcm []int16) {
 	winAudioMu.Unlock()
 }
 
-func defaultRenderEndpoint(devices *comObj) (*comObj, string, error) {
+func defaultRenderEndpoint(devices *wincom.Object) (*wincom.Object, string, error) {
 	// eRender=0, eConsole=0
-	dev, err := devices.object("GetDefaultAudioEndpoint", 4, 0, 0)
+	dev, err := devices.Object("GetDefaultAudioEndpoint", 4, 0, 0)
 	if err != nil {
 		return nil, "", err
 	}
 	var id *uint16
-	if err = dev.invoke("IMMDevice.GetId", 5, unsafe.Pointer(&id)); err != nil {
-		dev.release()
+	if err = dev.Invoke("IMMDevice.GetId", 5, unsafe.Pointer(&id)); err != nil {
+		dev.Release()
 		return nil, "", err
 	}
-	defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(id)))
+	defer wincom.Free(unsafe.Pointer(id))
 	return dev, windows.UTF16PtrToString(id), nil
 }
 
@@ -178,42 +129,34 @@ func runWinWASAPIRenderLoop(stop, wake windows.Handle) {
 	}
 }
 
-func callWinAudio(client *comObj, method string, slot int, args ...any) error {
-	hr := client.call(slot, args...)
+func callWinAudio(client *wincom.Object, method string, slot int, args ...any) error {
+	hr := client.Call(slot, args...)
 	if uint32(hr) == 0x88890004 { // AUDCLNT_E_DEVICE_INVALIDATED
 		return errAudioEndpointInvalid
 	}
-	return checkHR(method, hr)
+	return wincom.CheckHR(method, hr)
 }
 
 func runWinWASAPISession(stop, wake windows.Handle) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if err := checkHR("CoInitializeEx", hr); err != nil {
+	if err := wincom.Initialize(); err != nil {
 		return err
 	}
-	defer procCoUninitialize.Call()
+	defer wincom.Uninitialize()
 
-	var devices *comObj
-	hr, _, _ = procCoCreateInstance.Call(
-		uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)),
-		0,
-		1,
-		uintptr(unsafe.Pointer(&iidMMDeviceEnumerator)),
-		uintptr(unsafe.Pointer(&devices)),
-	)
-	if err := checkHR("CoCreateInstance(MMDeviceEnumerator)", hr); err != nil {
+	devices, err := wincom.CreateInstance("CoCreateInstance(MMDeviceEnumerator)", &clsidMMDeviceEnumerator, &iidMMDeviceEnumerator)
+	if err != nil {
 		return err
 	}
-	defer devices.release()
+	defer devices.Release()
 
 	dev, devID, err := defaultRenderEndpoint(devices)
 	if err != nil {
 		return err
 	}
-	defer dev.release()
+	defer dev.Release()
 
 	// Release the audio client before closing its event handle.
 	ready, err := windows.CreateEvent(nil, 0, 0, nil)
@@ -221,11 +164,11 @@ func runWinWASAPISession(stop, wake windows.Handle) error {
 		return err
 	}
 	defer windows.CloseHandle(ready)
-	client, err := dev.object("IMMDevice.Activate", 3, unsafe.Pointer(&iidAudioClient), 23, 0)
+	client, err := dev.Object("IMMDevice.Activate", 3, unsafe.Pointer(&iidAudioClient), 23, 0)
 	if err != nil {
 		return err
 	}
-	defer client.release()
+	defer client.Release()
 
 	// WAVEFORMATEX: PCM16, 2ch, 48000Hz, 192000 bytes/sec, blockAlign=4, bits=16
 	format := [9]uint16{1, 2, 48000, 0, 192000 & 0xffff, 192000 >> 16, 4, 16, 0}
@@ -238,19 +181,19 @@ func runWinWASAPISession(stop, wake windows.Handle) error {
 	}
 
 	var bufFrames uint32
-	if err = client.invoke("IAudioClient.GetBufferSize", 4, unsafe.Pointer(&bufFrames)); err != nil {
+	if err = client.Invoke("IAudioClient.GetBufferSize", 4, unsafe.Pointer(&bufFrames)); err != nil {
 		return err
 	}
-	render, err := client.object("GetService(IAudioRenderClient)", 14, unsafe.Pointer(&iidAudioRenderClient))
+	render, err := client.Object("GetService(IAudioRenderClient)", 14, unsafe.Pointer(&iidAudioRenderClient))
 	if err != nil {
 		return err
 	}
-	defer render.release()
+	defer render.Release()
 
 	started := false
 	defer func() {
 		if started {
-			client.call(11)
+			client.Call(11)
 		}
 	}()
 	const checkInterval = 500 * time.Millisecond
@@ -287,7 +230,7 @@ func runWinWASAPISession(stop, wake windows.Handle) error {
 			if err != nil {
 				return err
 			}
-			cur.release()
+			cur.Release()
 			if nextID != devID {
 				return errAudioEndpointChanged
 			}
@@ -328,6 +271,5 @@ func runWinWASAPISession(stop, wake windows.Handle) error {
 			started = true
 		}
 		lastPCM = time.Now()
-		winAudioPlayed.Store(true)
 	}
 }

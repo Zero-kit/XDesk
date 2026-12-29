@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AVFoundation -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework ImageIO -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
+#cgo LDFLAGS: -framework AVFoundation -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework ImageIO -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/audio"
 	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/viewer/desktop"
 )
@@ -525,13 +526,7 @@ func xdeskViewerOnMouseMode(mode C.int) {
 	}
 }
 
-func PlayNativePCM(pcm []int16) {
-	if len(pcm) == 0 {
-		C.xdesk_viewer_pcm(nil, 0)
-		return
-	}
-	C.xdesk_viewer_pcm((*C.int16_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)/2))
-}
+func PlayNativePCM(pcm []int16) { audio.PlayPCM(pcm) }
 
 //export xdeskViewerSelectDisplay
 func xdeskViewerSelectDisplay(id C.uint32_t) {

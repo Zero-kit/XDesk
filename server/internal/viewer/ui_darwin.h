@@ -14,8 +14,7 @@ extern void xdeskViewerSaveWindowState(int x, int y, int w, int h, int maximized
 void xdesk_viewer_refresh_theme(int theme);
 void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio_enabled, int theme);
 void xdesk_viewer_close(void);
-int xdesk_played_audio(void);
-void xdesk_viewer_pcm(const int16_t *samples, int frames);
+#include "audio/output_darwin.h"
 extern int xdeskViewerCycleDisplay(void);
 extern void xdeskViewerOpenDisplay(uint32_t id);
 extern void xdeskViewerSelectDisplay(uint32_t id);

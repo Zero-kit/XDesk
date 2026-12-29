@@ -6,20 +6,21 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/hostagent/wincom"
 	"xdesk/server/internal/product"
 )
 
 var (
 	d3d11DLL  = syscall.NewLazyDLL("d3d11.dll")
 	mfplatDLL = syscall.NewLazyDLL("mfplat.dll")
-	ole32DLL  = syscall.NewLazyDLL("ole32.dll")
 	dxgiDLL   = syscall.NewLazyDLL("dxgi.dll")
 
 	procD3D11CreateDevice    = d3d11DLL.NewProc("D3D11CreateDevice")
@@ -29,127 +30,49 @@ var (
 	procMFCreateMediaType    = mfplatDLL.NewProc("MFCreateMediaType")
 	procMFCreateSample       = mfplatDLL.NewProc("MFCreateSample")
 	procMFCreateMemoryBuffer = mfplatDLL.NewProc("MFCreateMemoryBuffer")
-	procCoInitializeEx       = ole32DLL.NewProc("CoInitializeEx")
-	procCoTaskMemFree        = ole32DLL.NewProc("CoTaskMemFree")
 
-	procFactory        = dxgiDLL.NewProc("CreateDXGIFactory1")
-	procCoUninitialize = ole32DLL.NewProc("CoUninitialize")
-	procAttributes     = mfplatDLL.NewProc("MFCreateAttributes")
-	procManager        = mfplatDLL.NewProc("MFCreateDXGIDeviceManager")
-	procAllocator      = mfplatDLL.NewProc("MFCreateVideoSampleAllocatorEx")
+	procFactory    = dxgiDLL.NewProc("CreateDXGIFactory1")
+	procAttributes = mfplatDLL.NewProc("MFCreateAttributes")
+	procManager    = mfplatDLL.NewProc("MFCreateDXGIDeviceManager")
+	procAllocator  = mfplatDLL.NewProc("MFCreateVideoSampleAllocatorEx")
 )
-
-type guid struct {
-	Data1 uint32
-	Data2 uint16
-	Data3 uint16
-	Data4 [8]byte
-}
 
 var (
-	iidIDXGIOutput1                 = guid{0x00cddea8, 0x939b, 0x4b83, [8]byte{0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc}}
-	iidID3D11Texture2D              = guid{0x6f15aaf2, 0xd208, 0x4e89, [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
-	iidIMFTransform                 = guid{0xbf94c121, 0x5b05, 0x4e6f, [8]byte{0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d}}
-	iidICodecAPI                    = guid{0x901db4c7, 0x31ce, 0x41a2, [8]byte{0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}}
-	mfCategoryVideoEncoder          = guid{0xf79eac7d, 0xe545, 0x4387, [8]byte{0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a}}
-	mfMediaTypeVideo                = guid{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
-	mfVideoFormatH264               = guid{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
-	mfVideoFormatNV12               = guid{0x3231564e, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
-	mfMtMajorType                   = guid{0x48eba18e, 0xf8c9, 0x4687, [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
-	mfMtSubtype                     = guid{0xf7e34c9a, 0x42e8, 0x4714, [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
-	mfMtAvgBitrate                  = guid{0x20332624, 0xfb0d, 0x4d9e, [8]byte{0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e}}
-	mfMtInterlaceMode               = guid{0xe2724bb8, 0xe676, 0x4806, [8]byte{0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}}
-	mfMtFrameSize                   = guid{0x1652c33d, 0xd6b2, 0x4012, [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
-	mfMtFrameRate                   = guid{0xc459a2e8, 0x3d2c, 0x4e44, [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
-	mfMtPixelAspectRatio            = guid{0xc6376a1e, 0x8d0a, 0x4027, [8]byte{0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}}
-	mfMtMpeg2Profile                = guid{0xad76a80b, 0x2d5c, 0x4e0b, [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
-	mfLowLatency                    = guid{0x9c27891a, 0xed7a, 0x40e1, [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
-	codecApiAVEncMPVDefaultBP       = guid{0x8d390aac, 0xdc5c, 0x4200, [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
-	codecApiAVEncMPVGOPSize         = guid{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
-	codecApiAVEncVideoForceKeyFrame = guid{0x398c1b98, 0x8353, 0x475a, [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
-	codecApiAVEncCommonMeanBitRate  = guid{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
-	codecApiAVEncCommonMaxBitRate   = guid{0x9651eae4, 0x39b9, 0x4ebf, [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
-	iidFactory                      = guid{0x770aae78, 0xf26f, 0x4dba, [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
-	iidVideoDevice                  = guid{0x10ec4d5b, 0x975a, 0x4689, [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
-	iidVideoContext                 = guid{0x61f21c45, 0x3c0e, 0x4a74, [8]byte{0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4}}
-	iidMultithread                  = guid{0x9b7e4e00, 0x342c, 0x4106, [8]byte{0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}}
-	iidEvents                       = guid{0x2cd0bd52, 0xbcd5, 0x4b89, [8]byte{0xb6, 0x2c, 0xea, 0xdc, 0x0c, 0x03, 0x1e, 0x7d}}
-	iidAllocator                    = guid{0x545b3a48, 0x3283, 0x4f62, [8]byte{0x86, 0x6f, 0xa6, 0x2d, 0x8f, 0x59, 0x8f, 0x9f}}
-	iidDXGIBuffer                   = guid{0xe7174cfa, 0x1c9e, 0x48b1, [8]byte{0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58}}
-	mfAdapter                       = guid{0x1d39518c, 0xe220, 0x4da8, [8]byte{0xa0, 0x7f, 0xba, 0x17, 0x25, 0x52, 0xd6, 0xb1}}
-	mfUnlock                        = guid{0xe5666d6b, 0x3422, 0x4eb6, [8]byte{0xa4, 0x21, 0xda, 0x7d, 0xb1, 0xf8, 0xe2, 0x07}}
-	mfAware                         = guid{0x206b4fc8, 0xfcf9, 0x4c51, [8]byte{0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0}}
-	mfBindFlags                     = guid{0xeacf97ad, 0x065c, 0x4408, [8]byte{0xbe, 0xe3, 0xfd, 0xcb, 0xfd, 0x12, 0x8b, 0xe2}}
-	mfVideoFormatHEVC               = guid{0x43564548, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	iidIDXGIOutput1                 = windows.GUID{Data1: 0x00cddea8, Data2: 0x939b, Data3: 0x4b83, Data4: [8]byte{0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc}}
+	iidID3D11Texture2D              = windows.GUID{Data1: 0x6f15aaf2, Data2: 0xd208, Data3: 0x4e89, Data4: [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
+	iidIMFTransform                 = windows.GUID{Data1: 0xbf94c121, Data2: 0x5b05, Data3: 0x4e6f, Data4: [8]byte{0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d}}
+	iidICodecAPI                    = windows.GUID{Data1: 0x901db4c7, Data2: 0x31ce, Data3: 0x41a2, Data4: [8]byte{0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}}
+	mfCategoryVideoEncoder          = windows.GUID{Data1: 0xf79eac7d, Data2: 0xe545, Data3: 0x4387, Data4: [8]byte{0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a}}
+	mfMediaTypeVideo                = windows.GUID{Data1: 0x73646976, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatH264               = windows.GUID{Data1: 0x34363248, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatNV12               = windows.GUID{Data1: 0x3231564e, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfMtMajorType                   = windows.GUID{Data1: 0x48eba18e, Data2: 0xf8c9, Data3: 0x4687, Data4: [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
+	mfMtSubtype                     = windows.GUID{Data1: 0xf7e34c9a, Data2: 0x42e8, Data3: 0x4714, Data4: [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
+	mfMtAvgBitrate                  = windows.GUID{Data1: 0x20332624, Data2: 0xfb0d, Data3: 0x4d9e, Data4: [8]byte{0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e}}
+	mfMtInterlaceMode               = windows.GUID{Data1: 0xe2724bb8, Data2: 0xe676, Data3: 0x4806, Data4: [8]byte{0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}}
+	mfMtFrameSize                   = windows.GUID{Data1: 0x1652c33d, Data2: 0xd6b2, Data3: 0x4012, Data4: [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
+	mfMtFrameRate                   = windows.GUID{Data1: 0xc459a2e8, Data2: 0x3d2c, Data3: 0x4e44, Data4: [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
+	mfMtPixelAspectRatio            = windows.GUID{Data1: 0xc6376a1e, Data2: 0x8d0a, Data3: 0x4027, Data4: [8]byte{0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}}
+	mfMtMpeg2Profile                = windows.GUID{Data1: 0xad76a80b, Data2: 0x2d5c, Data3: 0x4e0b, Data4: [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
+	mfLowLatency                    = windows.GUID{Data1: 0x9c27891a, Data2: 0xed7a, Data3: 0x40e1, Data4: [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
+	codecApiAVEncMPVDefaultBP       = windows.GUID{Data1: 0x8d390aac, Data2: 0xdc5c, Data3: 0x4200, Data4: [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
+	codecApiAVEncMPVGOPSize         = windows.GUID{Data1: 0x95f31b26, Data2: 0x95a4, Data3: 0x41aa, Data4: [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
+	codecApiAVEncVideoForceKeyFrame = windows.GUID{Data1: 0x398c1b98, Data2: 0x8353, Data3: 0x475a, Data4: [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
+	codecApiAVEncCommonMeanBitRate  = windows.GUID{Data1: 0xf7222374, Data2: 0x2144, Data3: 0x4815, Data4: [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
+	codecApiAVEncCommonMaxBitRate   = windows.GUID{Data1: 0x9651eae4, Data2: 0x39b9, Data3: 0x4ebf, Data4: [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
+	iidFactory                      = windows.GUID{Data1: 0x770aae78, Data2: 0xf26f, Data3: 0x4dba, Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
+	iidVideoDevice                  = windows.GUID{Data1: 0x10ec4d5b, Data2: 0x975a, Data3: 0x4689, Data4: [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
+	iidVideoContext                 = windows.GUID{Data1: 0x61f21c45, Data2: 0x3c0e, Data3: 0x4a74, Data4: [8]byte{0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4}}
+	iidMultithread                  = windows.GUID{Data1: 0x9b7e4e00, Data2: 0x342c, Data3: 0x4106, Data4: [8]byte{0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}}
+	iidEvents                       = windows.GUID{Data1: 0x2cd0bd52, Data2: 0xbcd5, Data3: 0x4b89, Data4: [8]byte{0xb6, 0x2c, 0xea, 0xdc, 0x0c, 0x03, 0x1e, 0x7d}}
+	iidAllocator                    = windows.GUID{Data1: 0x545b3a48, Data2: 0x3283, Data3: 0x4f62, Data4: [8]byte{0x86, 0x6f, 0xa6, 0x2d, 0x8f, 0x59, 0x8f, 0x9f}}
+	iidDXGIBuffer                   = windows.GUID{Data1: 0xe7174cfa, Data2: 0x1c9e, Data3: 0x48b1, Data4: [8]byte{0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58}}
+	mfAdapter                       = windows.GUID{Data1: 0x1d39518c, Data2: 0xe220, Data3: 0x4da8, Data4: [8]byte{0xa0, 0x7f, 0xba, 0x17, 0x25, 0x52, 0xd6, 0xb1}}
+	mfUnlock                        = windows.GUID{Data1: 0xe5666d6b, Data2: 0x3422, Data3: 0x4eb6, Data4: [8]byte{0xa4, 0x21, 0xda, 0x7d, 0xb1, 0xf8, 0xe2, 0x07}}
+	mfAware                         = windows.GUID{Data1: 0x206b4fc8, Data2: 0xfcf9, Data3: 0x4c51, Data4: [8]byte{0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0}}
+	mfBindFlags                     = windows.GUID{Data1: 0xeacf97ad, Data2: 0x065c, Data3: 0x4408, Data4: [8]byte{0xbe, 0xe3, 0xfd, 0xcb, 0xfd, 0x12, 0x8b, 0xe2}}
+	mfVideoFormatHEVC               = windows.GUID{Data1: 0x43564548, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 )
-
-type comObj struct {
-	vtbl *[128]uintptr
-}
-
-func (c *comObj) call(slot int, args ...any) uintptr {
-	var a [16]uintptr
-	if len(args) >= len(a) {
-		panic(fmt.Sprintf("COM slot %d got %d arguments, maximum %d", slot, len(args), len(a)-1))
-	}
-	a[0] = uintptr(unsafe.Pointer(c))
-	for i, arg := range args {
-		switch v := arg.(type) {
-		case unsafe.Pointer:
-			a[1+i] = uintptr(v)
-		case *comObj:
-			a[1+i] = uintptr(unsafe.Pointer(v))
-		case uintptr:
-			a[1+i] = v
-		case int:
-			a[1+i] = uintptr(v)
-		case uint32:
-			a[1+i] = uintptr(v)
-		case int64:
-			a[1+i] = uintptr(v)
-		case uint64:
-			a[1+i] = uintptr(v)
-		default:
-			panic(fmt.Sprintf("unsupported comObj.call arg type %T", arg))
-		}
-	}
-	var r1 uintptr
-	switch 1 + len(args) {
-	case 1:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0])
-	case 2:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1])
-	case 3:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2])
-	case 4:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3])
-	case 5:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3], a[4])
-	case 6:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3], a[4], a[5])
-	case 7:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3], a[4], a[5], a[6])
-	default:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[:1+len(args)]...)
-	}
-	runtime.KeepAlive(args)
-	return r1
-}
-
-func (c *comObj) release() {
-	if c != nil {
-		c.call(2)
-	}
-}
-
-func (c *comObj) queryInterface(iid *guid) (*comObj, error) {
-	var out *comObj
-	hr := c.call(0, unsafe.Pointer(iid), unsafe.Pointer(&out))
-	if int32(hr) < 0 || out == nil {
-		return nil, fmt.Errorf("QueryInterface hr=0x%08x", uint32(hr))
-	}
-	return out, nil
-}
 
 type d3d11Texture2DDesc struct {
 	Width          uint32
@@ -177,15 +100,15 @@ type dxgiOutduplFrameInfo struct {
 }
 
 type mftRegisterTypeInfo struct {
-	GuidMajorType guid
-	GuidSubtype   guid
+	GuidMajorType windows.GUID
+	GuidSubtype   windows.GUID
 }
 
 type mftOutputDataBuffer struct {
 	DwStreamID uint32
-	PSample    *comObj
+	PSample    *wincom.Object
 	DwStatus   uint32
-	PEvents    *comObj
+	PEvents    *wincom.Object
 }
 
 type mftOutputStreamInfo struct {
@@ -387,26 +310,26 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 }
 
-func buildVideoMediaType(subtype guid, width, height, fps, bitrateKbps int, profile uint32) (*comObj, error) {
-	var mt *comObj
+func buildVideoMediaType(subtype windows.GUID, width, height, fps, bitrateKbps int, profile uint32) (*wincom.Object, error) {
+	var mt *wincom.Object
 	if hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt))); int32(hr) < 0 || mt == nil {
 		return nil, fmt.Errorf("MFCreateMediaType hr=0x%08x", uint32(hr))
 	}
 	// IMFAttributes::SetGUID = 24, SetUINT32 = 21, SetUINT64 = 22
-	mt.call(24, unsafe.Pointer(&mfMtMajorType), unsafe.Pointer(&mfMediaTypeVideo))
-	mt.call(24, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))
-	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2) // MFVideoInterlace_Progressive
+	mt.Call(24, unsafe.Pointer(&mfMtMajorType), unsafe.Pointer(&mfMediaTypeVideo))
+	mt.Call(24, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))
+	mt.Call(21, unsafe.Pointer(&mfMtInterlaceMode), 2) // MFVideoInterlace_Progressive
 	frameSize := (uint64(uint32(width)) << 32) | uint64(uint32(height))
-	mt.call(22, unsafe.Pointer(&mfMtFrameSize), frameSize)
+	mt.Call(22, unsafe.Pointer(&mfMtFrameSize), frameSize)
 	frameRate := (uint64(uint32(fps)) << 32) | 1
-	mt.call(22, unsafe.Pointer(&mfMtFrameRate), frameRate)
+	mt.Call(22, unsafe.Pointer(&mfMtFrameRate), frameRate)
 	par := (uint64(1) << 32) | 1
-	mt.call(22, unsafe.Pointer(&mfMtPixelAspectRatio), par)
+	mt.Call(22, unsafe.Pointer(&mfMtPixelAspectRatio), par)
 	if bitrateKbps > 0 {
-		mt.call(21, unsafe.Pointer(&mfMtAvgBitrate), bitrateKbps*1000)
+		mt.Call(21, unsafe.Pointer(&mfMtAvgBitrate), bitrateKbps*1000)
 	}
 	if profile > 0 {
-		mt.call(21, unsafe.Pointer(&mfMtMpeg2Profile), profile)
+		mt.Call(21, unsafe.Pointer(&mfMtMpeg2Profile), profile)
 	}
 	return mt, nil
 }

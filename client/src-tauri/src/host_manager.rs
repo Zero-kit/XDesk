@@ -37,6 +37,29 @@ pub(crate) struct HostLaunchParams {
     pub(crate) resource_dir: Option<PathBuf>,
 }
 
+impl HostLaunchParams {
+    fn apply_host_options(&self, cmd: &mut Command) {
+        if self.allow_terminal {
+            cmd.arg("-allow-terminal");
+        }
+        if self.disable_files {
+            cmd.arg("-disable-files");
+        }
+        if self.lock_on_disconnect {
+            cmd.arg("-lock-on-disconnect");
+        }
+        crate::virtual_display::configure(
+            cmd,
+            self.virtual_display,
+            &self.virtual_display_res,
+            self.virtual_display_hz,
+        );
+        if self.privacy_screen {
+            cmd.arg("-privacy-screen");
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -263,19 +286,7 @@ impl HostProcessManager {
             drop(child);
             cmd.arg("-service-install").arg("-name").arg(&params.device_name);
             cmd.arg("-launchers").arg(&params.launchers);
-            if params.allow_terminal {
-                cmd.arg("-allow-terminal");
-            }
-            if params.disable_files {
-                cmd.arg("-disable-files");
-            }
-            if params.lock_on_disconnect {
-                cmd.arg("-lock-on-disconnect");
-            }
-            crate::virtual_display::configure(&mut cmd, params.virtual_display, &params.virtual_display_res, params.virtual_display_hz);
-            if params.privacy_screen {
-                cmd.arg("-privacy-screen");
-            }
+            params.apply_host_options(&mut cmd);
             let out = cmd.output().map_err(|e| localized_format!("启动服务安装失败: {e}", "Could not start service installation: {e}"))?;
             if !out.status.success() {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -441,19 +452,7 @@ impl HostProcessManager {
 
         cmd.arg("-port-forward-settings").arg(crate::config::config_path());
         cmd.env("XDESK_LAUNCHERS", &params.launchers);
-        if params.allow_terminal {
-            cmd.arg("-allow-terminal");
-        }
-        if params.disable_files {
-            cmd.arg("-disable-files");
-        }
-        if params.lock_on_disconnect {
-            cmd.arg("-lock-on-disconnect");
-        }
-        crate::virtual_display::configure(&mut cmd, params.virtual_display, &params.virtual_display_res, params.virtual_display_hz);
-        if params.privacy_screen {
-            cmd.arg("-privacy-screen");
-        }
+        params.apply_host_options(&mut cmd);
 
         let started = cmd.spawn().map_err(|e| e.to_string())?;
         let _ = std::fs::write(Self::pid_file_path(), started.id().to_string());

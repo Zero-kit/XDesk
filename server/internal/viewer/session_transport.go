@@ -347,7 +347,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	if err != nil {
 		conn.Close()
 		if s.live(a) {
-			s.reconnectAttempt(a, Localized("中继认证失败，请核对配对密钥和客户端版本", "Relay authentication failed. Check the pairing key and client versions."))
+			s.reconnectAttempt(a, Localized("中继验证失败，请从设备列表重新连接", "Relay authentication failed. Reconnect from My devices."))
 		}
 		return
 	}

@@ -1,10 +1,17 @@
 import { hdrCompatible } from "../lib/videoNegotiation";
 import { tr } from "../i18n/index.ts";
-import { Card, SegmentedControl, Select, SettingRow, Switch } from "../components/ui";
+import { BriefcaseBusiness, Gamepad2, WifiLow } from "lucide-react";
+import { Card, DisclosureRow, SegmentedControl, Select, SettingRow, Switch } from "../components/ui";
 import { hasHDR10Viewer, primaryShortcut, ClientMode } from "../lib/platform";
 import { VIDEO_LIMITS_KBPS } from "../lib/product";
-import { getTargetBitrateKbps, hourlyVideoMB } from "../lib/streamPresets";
+import { getTargetBitrateKbps, hourlyVideoMB, selectedVideoProfile, videoProfiles } from "../lib/streamPresets";
 import { ControllerPreferences, FPS_CAPS, QUALITY_OPTIONS } from "../lib/prefs";
+
+const profiles = [
+  ["office", BriefcaseBusiness, "profileOffice", "profileOfficeHelp"],
+  ["gaming", Gamepad2, "profileGaming", "profileGamingHelp"],
+  ["limited", WifiLow, "profileLimited", "profileLimitedHelp"],
+] as const;
 
 interface StreamInputPageProps {
   mode: ClientMode;
@@ -13,6 +20,7 @@ interface StreamInputPageProps {
 }
 
 export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps) {
+  const selected = selectedVideoProfile(prefs);
   const hdrAllowed = hdrCompatible(prefs);
   const direct = getTargetBitrateKbps(prefs.quality, false, prefs.videoLimitKbps);
   const relay = getTargetBitrateKbps(prefs.quality, true, prefs.videoLimitKbps);
@@ -26,132 +34,151 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
   return (
     <div className="settings-page">
       <p className="secondary-text">{tr("streamSettingsHelp")}</p>
-      {/* Card 1: 画质与编码默认 */}
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("videoDefaults")}</h2>
           <p className="secondary-text">{tr("videoDefaultsHelp")}</p>
         </header>
 
-        <div className="divide-y divide-border border-t border-border">
-          <SettingRow
-            title={tr("connectionMode")}
-            description={tr("connectionModeHelp")}
-            control={
-              <SegmentedControl
-                ariaLabel={tr("connectionMode")}
-                value={prefs.transportMode}
-                onChange={(v) => update("transportMode", v)}
-                options={[
-                  { value: "auto", label: tr("autoLabel") },
-                  { value: "turn", label: tr("turnRelay") },
-                  { value: "ws-relay", label: tr("wsRelay") },
-                ]}
-              />
-            }
-          />
-          <SettingRow
-            title={tr("qualityPreset")}
-            wideControl
-            description={prefs.transportMode === "auto" ? tr("qualityRouteRates", direct / 1000, relay / 1000) : tr("qualityRelayRate", relay / 1000)}
-            control={
-              <SegmentedControl
-                ariaLabel={tr("qualityPreset")}
-                value={prefs.quality}
-                onChange={(v) => update("quality", v)}
-                options={QUALITY_OPTIONS}
-              />
-            }
-          />
-          <SettingRow
-            title={tr("videoLimit")}
-            description={tr("videoLimitHelp", maxRate / 1000, usage)}
-            control={
-              <Select
-                className="w-full sm:w-40"
-                aria-label={tr("videoLimit")}
-                data-tip={tr("localVideoLimit")}
-                value={String(prefs.videoLimitKbps)}
-                onValueChange={(v) => update("videoLimitKbps", Number(v))}
-                options={[
-                  { value: "0", label: tr("useQualityPreset") },
-                  ...VIDEO_LIMITS_KBPS.map(rate => ({
-                    value: String(rate), label: `${rate / 1000} Mbps`,
-                  })),
-                ]}
-              />
-            }
-          />
-          <SettingRow
-            title={tr("adaptiveBitrateAbr")}
-            description={tr("abrHelp")}
-            control={
-              <Switch
-                checked={prefs.abrEnabled}
-                onChange={(v) => update("abrEnabled", v)}
-                label={tr("adaptiveBitrateLabel")}
-              />
-            }
-          />
-          <SettingRow
-            title={tr("frameRateLimit") + " (FPS)"}
-            description={tr("fpsHelp")}
-            control={
-              <SegmentedControl
-                ariaLabel={tr("frameRateLimit")}
-                value={prefs.fpsCap}
-                onChange={(v) => update("fpsCap", v)}
-                options={FPS_CAPS.map(value => ({ value, label: String(value), mono: true }))}
-              />
-            }
-          />
-          <SettingRow
-            title={tr("preferredCodec")}
-            description={tr(prefs.chroma === "444" ? "codec444Help" : "codecHelp")}
-            control={
-              <SegmentedControl
-                ariaLabel={tr("preferredCodec")}
-                value={prefs.codec}
-                onChange={(v) => update("codec", v)}
-                options={[
-                  { value: "auto", label: tr("autoLabel") },
-                  { value: "av1", label: "AV1", mono: true },
-                  { value: "h265", label: "H.265", mono: true },
-                  { value: "h264", label: "H.264", mono: true },
-                ]}
-              />
-            }
-          />
-          {hasHDR10Viewer(mode) && (
+        <div role="group" aria-label={tr("streamScenarios")} className="grid gap-2 sm:grid-cols-3">
+          {profiles.map(([id, Icon, title, help]) => (
+            <button key={id} type="button" aria-pressed={selected === id}
+              onClick={() => onChange({ ...prefs, ...videoProfiles[id] })}
+              className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-3 text-left hover:bg-muted aria-pressed:border-primary aria-pressed:bg-muted">
+              <span className="flex items-center gap-2 text-sm font-medium">
+                <Icon className="size-4" aria-hidden />{tr(title)}
+              </span>
+              <span className="secondary-text">{tr(help)}</span>
+            </button>
+          ))}
+        </div>
+        <details className="border-t border-border pt-2">
+          <DisclosureRow className="mx-0 text-sm font-medium">
+            {tr("advancedVideo")}
+            <span className="text-xs font-normal text-muted-foreground">
+              {!selected && tr("profileCustom") + " · "}{tr("profileLimits", prefs.fpsCap, maxRate / 1000)}
+            </span>
+          </DisclosureRow>
+          <div className="divide-y divide-border border-t border-border">
             <SettingRow
-              title={tr("hdr10Label")}
-              description={tr(hdrAllowed ? "hdr10Help" : "hdr10Incompatible")}
+              title={tr("connectionMode")}
+              description={tr("connectionModeHelp")}
               control={
-                <Switch
-                  label={tr("hdr10Label")}
-                  checked={prefs.hdr10 && hdrAllowed}
-                  disabled={!hdrAllowed}
-                  onChange={enabled => update("hdr10", enabled)}
+                <SegmentedControl
+                  ariaLabel={tr("connectionMode")}
+                  value={prefs.transportMode}
+                  onChange={(v) => update("transportMode", v)}
+                  options={[
+                    { value: "auto", label: tr("autoLabel") },
+                    { value: "turn", label: tr("turnRelay") },
+                    { value: "ws-relay", label: tr("wsRelay") },
+                  ]}
                 />
               }
             />
-          )}
-          <SettingRow
-            title={tr("chromaSampling")}
-            description={tr("chromaSamplingHelp")}
-            control={
-              <SegmentedControl
-                ariaLabel={tr("chromaSampling")}
-                value={prefs.chroma}
-                onChange={(v) => update("chroma", v)}
-                options={[
-                  { value: "420", label: tr("label420Gaming"), mono: true },
-                  { value: "444", label: tr("label444Text"), mono: true },
-                ]}
+            <SettingRow
+              title={tr("qualityPreset")}
+              wideControl
+              description={prefs.transportMode === "auto" ? tr("qualityRouteRates", direct / 1000, relay / 1000) : tr("qualityRelayRate", relay / 1000)}
+              control={
+                <SegmentedControl
+                  ariaLabel={tr("qualityPreset")}
+                  value={prefs.quality}
+                  onChange={(v) => update("quality", v)}
+                  options={QUALITY_OPTIONS}
+                />
+              }
+            />
+            <SettingRow
+              title={tr("videoLimit")}
+              description={tr("videoLimitHelp", maxRate / 1000, usage)}
+              control={
+                <Select
+                  className="w-full sm:w-40"
+                  aria-label={tr("videoLimit")}
+                  data-tip={tr("localVideoLimit")}
+                  value={String(prefs.videoLimitKbps)}
+                  onValueChange={(v) => update("videoLimitKbps", Number(v))}
+                  options={[
+                    { value: "0", label: tr("useQualityPreset") },
+                    ...VIDEO_LIMITS_KBPS.map(rate => ({
+                      value: String(rate), label: `${rate / 1000} Mbps`,
+                    })),
+                  ]}
+                />
+              }
+            />
+            <SettingRow
+              title={tr("adaptiveBitrateAbr")}
+              description={tr("abrHelp")}
+              control={
+                <Switch
+                  checked={prefs.abrEnabled}
+                  onChange={(v) => update("abrEnabled", v)}
+                  label={tr("adaptiveBitrateLabel")}
+                />
+              }
+            />
+            <SettingRow
+              title={tr("frameRateLimit") + " (FPS)"}
+              description={tr("fpsHelp")}
+              control={
+                <SegmentedControl
+                  ariaLabel={tr("frameRateLimit")}
+                  value={prefs.fpsCap}
+                  onChange={(v) => update("fpsCap", v)}
+                  options={FPS_CAPS.map(value => ({ value, label: String(value), mono: true }))}
+                />
+              }
+            />
+            <SettingRow
+              title={tr("preferredCodec")}
+              description={tr(prefs.chroma === "444" ? "codec444Help" : "codecHelp")}
+              control={
+                <SegmentedControl
+                  ariaLabel={tr("preferredCodec")}
+                  value={prefs.codec}
+                  onChange={(v) => update("codec", v)}
+                  options={[
+                    { value: "auto", label: tr("autoLabel") },
+                    { value: "av1", label: "AV1", mono: true },
+                    { value: "h265", label: "H.265", mono: true },
+                    { value: "h264", label: "H.264", mono: true },
+                  ]}
+                />
+              }
+            />
+            {hasHDR10Viewer(mode) && (
+              <SettingRow
+                title={tr("hdr10Label")}
+                description={tr(hdrAllowed ? "hdr10Help" : "hdr10Incompatible")}
+                control={
+                  <Switch
+                    label={tr("hdr10Label")}
+                    checked={prefs.hdr10 && hdrAllowed}
+                    disabled={!hdrAllowed}
+                    onChange={enabled => update("hdr10", enabled)}
+                  />
+                }
               />
-            }
-          />
-        </div>
+            )}
+            <SettingRow
+              title={tr("chromaSampling")}
+              description={tr("chromaSamplingHelp")}
+              control={
+                <SegmentedControl
+                  ariaLabel={tr("chromaSampling")}
+                  value={prefs.chroma}
+                  onChange={(v) => update("chroma", v)}
+                  options={[
+                    { value: "420", label: tr("label420Gaming"), mono: true },
+                    { value: "444", label: tr("label444Text"), mono: true },
+                  ]}
+                />
+              }
+            />
+          </div>
+        </details>
       </Card>
 
       <Card className="flex flex-col gap-4">

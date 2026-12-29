@@ -94,6 +94,7 @@ func xdeskOnEncodedH264(handle C.uint64_t, data unsafe.Pointer, length C.int, is
 	if target.ctx.Err() != nil {
 		return
 	}
+	target.output.meter.recordEncoded(1)
 	// The callback owns data only until it returns. Avoid copying deltas
 	// that cannot be decoded while waiting for a new random access frame.
 	target.outputMu.Lock()

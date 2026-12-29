@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -328,11 +327,15 @@ func (s *Session) run() error {
 		return nil
 	}
 	if !endpointkey.Valid(s.cfg.EndpointKey) {
+		err := &sessionRejection{
+			message: Localized("设备验证未完成，请从设备列表重新连接", "Device verification incomplete. Reconnect from My devices."),
+			cause:   endpointkey.ErrPairing,
+		}
 		s.cancel()
 		if s.cb.OnError != nil {
-			s.cb.OnError(Localized("需要有效的设备配对密钥，请先配对", "Pair this device with a valid key before connecting"))
+			s.cb.OnError(err.Error())
 		}
-		return endpointkey.ErrPairing
+		return err
 	}
 	defer s.stopRumble()
 	go s.mouseMoveLoop()
@@ -353,15 +356,27 @@ func (s *Session) run() error {
 		if s.closing.Load() {
 			return nil
 		}
-		if errors.Is(err, stream.ErrProtocolMismatch) || errors.Is(err, errHostDisconnected) {
-			s.resetAttempt()
+		// The root owns terminal notifications, including a promoted direct
+		// route. Its standby may already have closed its signaling socket.
+		rejection, _ := err.(*sessionRejection)
+		if rejection == nil {
+			rejection = s.waitNativeDirect()
+		}
+		if rejection != nil {
 			s.cancel()
-			return err
+			s.resetAttempt()
+			notify := s.cb.OnError
+			if s.handover != nil {
+				notify = s.handover.original.OnError
+			}
+			if notify != nil {
+				s.status.stop()
+				notify(rejection.Error())
+			} else {
+				s.status.finish(rejection.Error())
+			}
+			return rejection
 		}
-		if s.ctx.Err() != nil {
-			return nil
-		}
-		s.waitNativeDirect()
 		if s.ctx.Err() != nil {
 			return nil
 		}
@@ -459,13 +474,10 @@ func (s *Session) runAttempt() error {
 
 	wsURL := stream.ControllerSignalURL(s.cfg.ServerURL)
 	conn, err := stream.DialSignaling(s.ctx, wsURL, s.cfg.Token)
-	if errors.Is(err, stream.ErrProtocolMismatch) {
-		if s.cb.OnError != nil {
-			s.cb.OnError(Localized("信令握手异常，请检查服务地址并同步更新各端", "Invalid signaling handshake. Check the server address and update all devices"))
-		}
-		return err
-	}
 	if err != nil {
+		if rejection := dialRejection(err); rejection != nil {
+			return rejection
+		}
 		return fmt.Errorf(Localized("信令连接失败: %w", "Signaling connection failed: %w"), err)
 	}
 	s.wsMu.Lock()
@@ -533,32 +545,23 @@ func (s *Session) runAttempt() error {
 			s.handleAnswer(msg.Payload)
 		case "rtc.ice":
 			s.handleICE(msg.Payload)
+		case "protocol.error":
+			return protocolRejection()
 		case "host.disconnect":
 			if msg.From == s.cfg.DeviceID {
-				if s.cb.OnError != nil {
-					s.cb.OnError(errHostDisconnected.Error())
-				}
-				return errHostDisconnected
+				return signalRejection(msg.Type)
 			}
 		case "rtc.error":
 			s.clearQUICTimer()
 			s.clearP2PTimer()
-			switch msg.Error {
-			case "host_remote_control_disabled":
-				s.reconnectAttempt(a, Localized("目标设备未开启被控权限，正在重试...", "Remote access disabled. Retrying…"))
-				return nil
-			case "target_offline":
-				s.reconnectAttempt(a, Localized("设备离线，等待重新上线...", "Waiting for device to come online…"))
-				return nil
-			default:
-				s.reconnectAttempt(a, Localized("连接异常 (", "Connection error (")+msg.Error+Localized(")，正在自动重连...", "). Reconnecting…"))
-				return nil
+			if rejected := signalRejection(msg.Error); rejected != nil {
+				return rejected
 			}
+			s.reconnectAttempt(a, Localized("设备离线，正在重试。请确认远端已开机、联网并运行 XDesk。", "Device offline. Retrying. Check that it is on, online and running XDesk."))
+			return nil
 		}
 	}
 }
-
-var errHostDisconnected = errors.New("remote device ended the session")
 
 // Let teardown continue in the background if a transport stalls.
 func waitForShutdown(timeout time.Duration, fn func()) {

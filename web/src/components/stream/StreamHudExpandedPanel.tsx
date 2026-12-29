@@ -19,6 +19,7 @@ import { primaryShortcut } from "../../lib/platform";
 import { ControllerPreferences, FPS_CAPS, isFpsCap, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
 import type { QuickTool } from "../../lib/toolWindow";
+import type { RemoteTools } from "../../lib/remoteTools";
 import type { RemoteDisplay } from "../../lib/displayWindows";
 import { SegmentedControl } from "../ui";
 
@@ -26,6 +27,7 @@ interface StreamHudExpandedPanelProps {
   session: {
     viewOnly: boolean;
     fixedProfile: boolean;
+    tools: RemoteTools;
     connState: "connecting" | "connected" | "error";
     showMetrics: boolean;
     fileInputRef: RefObject<HTMLInputElement>;
@@ -78,6 +80,7 @@ export function StreamHudExpandedPanel({
   session: {
     viewOnly,
     fixedProfile,
+    tools,
     connState,
     showMetrics,
     fileInputRef,
@@ -157,34 +160,36 @@ export function StreamHudExpandedPanel({
               <ClipboardType className="w-3.5 h-3.5" />
               <span>{tr("typeText")}</span>
             </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  onSendFiles(e.target.files);
-                  onCloseExpanded();
-                  e.target.value = "";
-                }
-              }}
-            />
-            <button
-              type="button"
-              disabled={connState !== "connected"}
-              data-tip={tr("sendFilesHint", MAX_TRANSFER_FILE_MB)}
-              onClick={() => fileInputRef.current?.click()}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                connState !== "connected"
-                  ? "text-muted-foreground  opacity-50 cursor-not-allowed"
-                  : "hover:bg-muted  text-card-foreground "
-              }`}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>{tr("sendFiles")}</span>
-            </button>
-            {(["files", "terminal"] as const).map((tool) => (
+            {tools.files && <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onSendFiles(e.target.files);
+                    onCloseExpanded();
+                    e.target.value = "";
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={connState !== "connected"}
+                data-tip={tr("sendFilesHint", MAX_TRANSFER_FILE_MB)}
+                onClick={() => fileInputRef.current?.click()}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                  connState !== "connected"
+                    ? "text-muted-foreground  opacity-50 cursor-not-allowed"
+                    : "hover:bg-muted  text-card-foreground "
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{tr("sendFiles")}</span>
+              </button>
+            </>}
+            {(["files", "terminal"] as const).filter(tool => tools[tool]).map((tool) => (
               <button
                 key={tool}
                 type="button"

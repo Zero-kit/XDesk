@@ -506,6 +506,9 @@ func (g *desktopGPU) encode(ctx context.Context, a *wincom.Object, track SampleW
 				log.Printf("[capture] %s first frame %d bytes in %v", name, len(data), time.Since(start))
 				first = false
 			}
+			if len(data) > 0 {
+				meter.recordEncoded(1)
+			}
 			duration := period
 			if len(submissions) > 0 {
 				meter.recordEncode(time.Since(submissions[0].at))

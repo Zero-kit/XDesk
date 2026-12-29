@@ -30,6 +30,7 @@ type nativeHandover struct {
 	mu               sync.Mutex
 	frameMu          sync.Mutex
 	trial            *Session
+	rejection        *sessionRejection // only an active route can end the root session
 	profile          relayProfile
 	done             chan struct{}
 	media            *time.Timer
@@ -655,23 +656,23 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 		m.render.Stop()
 		m.render = nil
 	}
-	hostDisconnected := false
 	original := s.attempt.Load()
 	reconnecting := original != nil && original.userReconnect.Load()
 	if m.active.Load() == child {
 		s.copyNativePreferences(child)
 		closing := s.ctx.Err() != nil
-		hostDisconnected = !closing && stopReason == errHostDisconnected
+		if !closing {
+			m.rejection, _ = stopReason.(*sessionRejection)
+		}
 		// Queue the standby exit on the ordered relay before routing any
 		// new input to it. The host ignores input while in standby.
-		resumed := !closing && !reconnecting && !hostDisconnected && !m.retired &&
+		resumed := !closing && !reconnecting && m.rejection == nil && !m.retired &&
 			s.sendControlUnchecked(map[string]any{"type": "stream.standby", "standby": false})
 		s.resumeNativeRoute(child, resumed)
 		m.frameMu.Unlock()
 		switch {
-		case hostDisconnected:
+		case m.rejection != nil:
 			s.cancel()
-			s.reconnectAttempt(s.attempt.Load(), "")
 		case resumed:
 			log.Printf("[transport] session=%s resumed warm relay", child.candidateFor)
 			s.attempt.Load().watch.expectFrame(time.Now())
@@ -716,9 +717,6 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 	close(m.done)
 	m.mu.Unlock()
 	child.Close()
-	if hostDisconnected && m.original.OnError != nil {
-		m.original.OnError(Localized("被控端已断开连接", "The remote device ended the session"))
-	}
 }
 
 // Mobile and Linux can be event driven. A held button may not generate
@@ -776,17 +774,21 @@ func (s *Session) copyNativePreferences(source *Session) {
 	s.privacyMode.Store(source.privacyMode.Load())
 }
 
-func (s *Session) waitNativeDirect() {
-	if m := s.handover; m != nil {
-		m.mu.Lock()
-		done := m.done
-		active := m.active.Load() != nil
-		m.mu.Unlock()
-		if active {
-			select {
-			case <-done:
-			case <-s.ctx.Done():
-			}
-		}
+func (s *Session) waitNativeDirect() *sessionRejection {
+	m := s.handover
+	if m == nil {
+		return nil
 	}
+	m.mu.Lock()
+	if m.active.Load() != nil {
+		done := m.done
+		m.mu.Unlock()
+		select {
+		case <-done:
+		case <-s.ctx.Done():
+		}
+		m.mu.Lock()
+	}
+	defer m.mu.Unlock()
+	return m.rejection
 }

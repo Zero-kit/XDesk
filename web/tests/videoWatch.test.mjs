@@ -1,7 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rtcTiming } from "../src/lib/rtcTiming.ts";
-import { VideoWatch, waitForVideoFrame } from "../src/lib/videoWatch.ts";
+import { VideoWatch, videoRecovery, waitForVideoFrame } from "../src/lib/videoWatch.ts";
+
+test("waiting for input does not inflate first picture latency", () => {
+  const watch = new VideoWatch(100);
+  watch.noteFrame(170);
+  assert.equal(watch.awaitingFirstFrame, true);
+  assert.equal(watch.firstFrameMs, 70);
+  assert.equal(watch.show(700), true);
+  assert.equal(watch.firstFrameMs, 70);
+});
 
 test("no frame, recovery and idle desktop", () => {
   const w = new VideoWatch(100);
@@ -25,6 +34,21 @@ test("no frame, recovery and idle desktop", () => {
   assert.equal(w.firstFrameMs, 11900);
   w.failed = true;
   assert.equal(w.next(150000), undefined);
+});
+
+test("missing pictures prefer chroma recovery, then RTC only for an automatic relay start", () => {
+  for (const [auto, relayFirst, pending, expected] of [
+    [true, true, true, "chroma-fallback"], [true, true, false, "try-rtc"],
+    [false, true, false, "capture.restart"], [true, false, false, "capture.restart"],
+  ]) {
+    const watch = new VideoWatch(0);
+    watch.start(0);
+    if (pending) watch.packet(10);
+    const next = now => videoRecovery(watch, now, auto, relayFirst, () => true);
+    assert.equal(next(3000), "keyframe.req");
+    assert.equal(next(6000), expected);
+    assert.equal(next(10000), "reconnect");
+  }
 });
 
 test("RTC delay averages use independent counters and reset at stream boundaries", () => {

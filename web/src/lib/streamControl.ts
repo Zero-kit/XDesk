@@ -1,3 +1,4 @@
+import type { SetConnectionError } from "./connectionIssue";
 import { CLIP_IMAGE_CHUNK, MAX_CLIP_IMAGE, clipboardDigest } from "./streamImages";
 import type { TransferPacket } from "./fileProtocol";
 import { localizeControl, type ControlMessages } from "../i18n/errors.ts";
@@ -48,6 +49,7 @@ interface StreamControlPacket extends ControlMessages {
   fps_cap?: number;
   audio_failed?: boolean;
   capture_fps?: number;
+  encode_fps?: number;
   send_fps?: number;
   target_kbps?: number;
   encoder_kbps?: number;
@@ -97,6 +99,7 @@ interface StreamControlPacket extends ControlMessages {
 
 export interface StreamRates {
   capture?: number;
+  encode?: number;
   send?: number;
   videoSendKbps?: number;
   encodeP50Ms?: number;
@@ -134,7 +137,7 @@ interface StreamControlContext {
     } | null>
   >;
   setHostPipeline: Dispatch<SetStateAction<string>>;
-  setConnError: (message: string) => void;
+  setConnError: SetConnectionError;
   setConnState: Dispatch<SetStateAction<"connecting" | "connected" | "error">>;
   onDisplayEvent: (event: DisplayEvent) => void;
   setRemoteCursorShape: Dispatch<SetStateAction<string>>;
@@ -176,6 +179,7 @@ export async function dispatchControlMessage(
     } else if (pkt.type === "stream.metrics") {
       ctx.reportRates({
         capture: pkt.capture_fps,
+        encode: pkt.encode_fps,
         send: pkt.send_fps,
         videoSendKbps: pkt.video_send_kbps,
         encodeP50Ms: pkt.encode_p50_ms,
@@ -218,7 +222,7 @@ export async function dispatchControlMessage(
       ctx.setApplied(null);
       ctx.setHostPipeline("");
       ctx.watchRef.current.failed = true;
-      ctx.setConnError(tr("hostCaptureError", pkt.error));
+      ctx.setConnError(tr("hostCaptureError", pkt.error), "video");
       ctx.setConnState("error");
     } else if (pkt.type === "host.status" && pkt.status === "ok" && pkt.error) {
       const short = pkt.error.split(" | ")[0].replace(/(?:@|\s+(?:上限 )?)\d+\s*fps$/i, "").trim();

@@ -43,9 +43,18 @@ const fixture = await buildFixture(`
       import { setLanguage } from "./src/i18n";
       import { VideoWatch } from "./src/lib/videoWatch";
       import { setStoredToken } from "./src/lib/api";
+      import { accountSyncOwner, openAccountSync } from "./src/lib/accountSync";
       import { importEndpoint, endpointBits } from "./src/lib/endpointKey.ts";
       window.pairKey = () => importEndpoint("xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
       setStoredToken("fixture");
+      if (location.search === "?view") {
+        openAccountSync(location.origin, "viewer", {
+          fetch: async () => ({ sync_rev: 1, preferences: {}, device_preferences: [] }),
+        });
+        window.latencies = [];
+        window.recent = new BroadcastChannel("xdesk.latency." + accountSyncOwner());
+        recent.onmessage = e => latencies.push(e.data.ms);
+      }
       window.WebSocket = class {
         static OPEN = 1;
         readyState = 1;
@@ -149,6 +158,8 @@ const fixture = await buildFixture(`
             await new Promise(resolve => setTimeout(resolve, 35));
           }
           return new Map([
+            ...(window.reads ? [["video", {id:"video", type:"inbound-rtp", kind:"video", timestamp:1000 * reads,
+              framesReceived:150 * reads, framesDecoded:144 * reads, framesRendered:60 * reads, bytesReceived:2048 * reads}]] : []),
             ["transport",{type:"transport",selectedCandidatePairId:"pair"}],
             ["pair",{localCandidateId:"local",remoteCandidateId:"remote",currentRoundTripTime:window.reads ? 0.028 : undefined}],
             ["local",{candidateType:"host"}],
@@ -231,9 +242,12 @@ const fixture = await buildFixture(`
         }
       };
       const blackout = location.search === "?blackout";
-      createRoot(document.querySelector("#root")).render(location.search === "?unknown" ? <LateMobile /> : autoAV1 || blackout || ["?view", "?mobile", "?mobile-auto", "?rtc-444", "?chroma", "?overlay"].includes(location.search) ? (
+      const restricted = location.search === "?restricted";
+      createRoot(document.querySelector("#root")).render(location.search === "?unknown" ? <LateMobile /> : autoAV1 || blackout || restricted || ["?view", "?mobile", "?mobile-auto", "?rtc-444", "?chroma", "?overlay"].includes(location.search) ? (
         <Profiler id="stream" onRender={() => window.streamRenders++}>
-          <StreamPage mode="web" device={{id:"fixture", name:"Device", os: fixed ? "Android 14" : blackout ? "darwin" : location.search === "?overlay" ? "linux" : "windows"}} initialViewOnly={!blackout && location.search !== "?overlay"}
+          <StreamPage mode="web" device={{id:"fixture", name:"Device", files_available: restricted ? false : undefined,
+              os: fixed ? "Android 14" : blackout ? "darwin" : location.search === "?overlay" ? "linux" : "windows"}}
+            initialViewOnly={!blackout && !restricted && location.search !== "?overlay"}
             prefs={{...DEFAULT_PREFS, fpsCap:autoAV1 ? (location.search.endsWith("-144") ? 144 : 120) : 30,
               videoLimitKbps:autoAV1 ? 0 : 1500, quality:location.search === "?auto-av1-network" ? "original" : "balanced",
               transportMode:rtc444 || location.search === "?auto-av1-turn" ? "turn" : blackout || location.search === "?mobile-auto" ? "auto" : "ws-relay",
@@ -396,6 +410,16 @@ try {
       assert.equal(payload.chroma_444, true);
       await page.waitForFunction(() => window.feedback?.length);
       assert.deepEqual(await page.evaluate(() => feedback), [[28, 1]], "send the current RTC reading in its own poll");
+      await page.keyboard.press("Control+Shift+I");
+      const panel = page.locator("footer");
+      await panel.getByText("Presented 60 FPS", { exact: true }).waitFor();
+      await panel.locator("button").click();
+      for (const [label, fps] of [["Received", "150"], ["Decoded", "144"]]) {
+        await panel.locator("dl div").filter({ hasText: label }).getByText(fps, { exact: true }).waitFor();
+      }
+      await panel.getByText("60 FPS", { exact: true }).waitFor();
+      await panel.locator("button").first().click();
+      await page.keyboard.press("Control+Shift+I");
       await page.waitForFunction(() => reads >= 2);
       await page.waitForTimeout(100);
       assert.equal(await page.evaluate(() => feedback.length), 1, "never replay a cached RTT");
@@ -649,9 +673,18 @@ try {
     (packet.type === "clipboard.prefs" && packet.clipboard_mode === "off"))));
   const button = name => page.getByRole("button", { name, exact: true });
   const audio = button("Audio");
-  await page.evaluate(() => receiveStats({ fps: 30, rttMs: 220, audioKbps: 40, videoKbps: 1500, codec: "H.264" }));
+  await page.evaluate(() => {
+    const sample = { fps: 30, audioKbps: 40, videoKbps: 1500, codec: "H.264" };
+    receiveStats({ ...sample, rttMs: 88, rttFresh: false });
+    receiveStats({ ...sample, rttMs: 220, rttFresh: true });
+  });
+  await page.waitForFunction(() => latencies.length > 0);
+  assert.deepEqual(await page.evaluate(() => latencies), [220], "only a fresh RTT can update the device list");
   await page.locator('[data-tip="Mute remote audio"]').waitFor();
   assert.equal(await audio.getAttribute("aria-pressed"), "true");
+  // Loading account preferences mounts a first-use hint inside the Profiler.
+  // Let that independent render settle before measuring telemetry updates.
+  await page.locator("[data-stream-hint]").waitFor();
   const hiddenRenders = await page.evaluate(async () => {
     const paint = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
     await paint();
@@ -669,11 +702,13 @@ try {
   await page.locator('[data-tip="Remote audio unavailable"]').waitFor();
   await page.evaluate(() => receiveControl({type:"stream.metrics", audio_failed:false}));
   await page.locator('[data-tip="Mute remote audio"]').waitFor();
-  await page.evaluate(() => receiveControl({type:"stream.metrics", capture_fps:117, send_fps:116, audio_failed:false}));
+  await page.evaluate(() => receiveControl({type:"stream.metrics", capture_fps:117, encode_fps:107, send_fps:106, audio_failed:false}));
   await page.keyboard.press("Control+Shift+I");
   await page.locator("footer button").click();
   await button("Show debug details").click();
-  await page.locator("footer").getByText("117 / 116 FPS", { exact: true }).waitFor();
+  for (const [label, fps] of [["Captured", "117"], ["Encoded", "107"], ["Sent", "106"]]) {
+    await page.locator("footer dl div").filter({ hasText: label }).getByText(fps, { exact: true }).waitFor();
+  }
   await page.keyboard.press("Control+Shift+I");
   await page.locator("footer").waitFor({ state: "hidden" });
   assert.equal(await audio.getAttribute("data-tip"), "Mute remote audio");
@@ -776,6 +811,29 @@ try {
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.equal(await page.evaluate(() => controlPackets.some(p => p.type === "system.power")), false);
   console.log("Verified view-only input blocking, visible local pointer, optional remote pointer and viewing tools");
+  await page.goto("http://localhost/?restricted");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => controlPackets.some(packet => packet.type === "clipboard.prefs" && packet.clipboard_mode === "text_image"));
+  await button("Expand tools and quality settings").click();
+  await button("Remote terminal").waitFor();
+  assert.equal(await button("Send files").count(), 0);
+  assert.equal(await button("File manager").count(), 0);
+  await stage.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["fixture"], "disallowed.txt"));
+    el.dispatchEvent(new DragEvent("dragover", { bubbles: true, dataTransfer }));
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.getByText("Drop to send files to the remote device").count(), 0);
+  await stage.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["fixture"], "disallowed.txt"));
+    el.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer }));
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.getByText("disallowed.txt").count(), 0);
+  assert.equal(await page.evaluate(() => controlPackets.some(p => p.type === "file.probe")), false);
+  console.log("Disabled host file access hides the upload action and rejects dropped files.");
   await page.goto("http://localhost/?mobile");
   await page.evaluate(() => localStorage.removeItem("xdesk-stream-hint-seen"));
   await page.addScriptTag({ content: fixture.outputFiles[0].text });

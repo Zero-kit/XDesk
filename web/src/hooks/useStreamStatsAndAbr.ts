@@ -1,3 +1,4 @@
+import { CompositorCounter, rtcFrameRates, type PresentationSource } from "../lib/frameRates";
 import { rtcTiming } from "../lib/rtcTiming";
 import { icePath } from "../lib/routeTelemetry";
 import type { WSRelayPlayer } from "../lib/wsRelayPlayer";
@@ -12,7 +13,11 @@ export interface StreamStats {
   freezes?: number;
   frozenSeconds?: number;
   rttMs: number | null;
+  // Only presented frames feed the HUD headline and trend.
   fps: number | null;
+  presentationSource?: PresentationSource;
+  receivedFps?: number | null;
+  decodedFps?: number | null;
   videoKbps: number | null;
   audioKbps?: number | null;
   packetLoss?: number | null;
@@ -32,6 +37,7 @@ interface UseStreamStatsAndAbrOptions {
   fixedProfile: boolean;
   wsRelayRef: MutableRefObject<WSRelayPlayer | null>;
   checkDirectDelay: (pc: RTCPeerConnection, ms: number) => void;
+  videoRef: MutableRefObject<HTMLVideoElement | null>;
   pcRef: MutableRefObject<RTCPeerConnection | null>;
   mediaBytesRef: MutableRefObject<number>;
   watchRef: MutableRefObject<VideoWatch>;
@@ -65,6 +71,7 @@ export function useStreamStatsAndAbr({
   wsRelayRef,
   checkDirectDelay,
   pcRef,
+  videoRef,
   mediaBytesRef,
   watchRef,
   presented,
@@ -97,6 +104,8 @@ export function useStreamStatsAndAbr({
     let lastPC: RTCPeerConnection | null = null;
     let lastBytes: number | undefined;
     let lastFrames: number | undefined;
+    let previousPresented: number | undefined;
+    const compositor = new CompositorCounter();
     let lastDropped: number | undefined;
     let previousVideo: RTCInboundRtpStreamStats | undefined;
     let audioPrev: { bytes: number; ts: number } | undefined;
@@ -107,6 +116,8 @@ export function useStreamStatsAndAbr({
     let lastReportAt = 0;
     let baseline = true;
     const clearReadings = () => {
+      compositor.clear();
+      previousPresented = undefined;
       if (lastPC && pcRef.current && !baseline) {
         sampleRef.current({ fps: null, videoKbps: null, rttMs: null, codec: "" });
       }
@@ -166,7 +177,8 @@ export function useStreamStatsAndAbr({
           patch.audioKbps = audioKbps;
         } else if (stat.type === "inbound-rtp" && stat.kind === "video") {
           if (previousVideo && (previousVideo.id !== stat.id || previousVideo.ssrc !== stat.ssrc)) {
-            lastBytes = lastFrames = lastDropped = packetsPrev = undefined;
+            lastBytes = lastFrames = lastDropped = packetsPrev = previousPresented = undefined;
+            compositor.clear();
           }
           Object.assign(patch, rtcTiming(stat, previousVideo));
           let packetLoss: number | null = null;
@@ -188,14 +200,22 @@ export function useStreamStatsAndAbr({
               ? ((bytes - lastBytes) * 8) / dt / 1000
               : null;
           const frames = stat.framesDecoded as number | undefined;
-          const fps =
-            !first && frames !== undefined && lastFrames !== undefined && frames >= lastFrames
-              ? Math.round((frames - lastFrames) / dt)
-              : (first && lastFrames !== undefined ? null : stat.framesPerSecond ?? null);
+          const watch = watchRef.current;
+          const ready = !watch.awaitingFirstFrame;
+          const callbackFrames = ready && stat.framesRendered == null
+            ? compositor.read(videoRef.current) : undefined;
+          const rates = rtcFrameRates(stat, previousVideo, dt, callbackFrames, previousPresented);
+          Object.assign(patch, rates);
           if (bytes !== undefined && bytes > (lastBytes ?? 0)) {
             watchRef.current.packet(performance.now());
           }
-          if (!watchRef.current.awaitingFirstFrame && frames !== undefined && frames > (lastFrames ?? 0)) presented();
+          // The watchdog can use decoder progress on older engines that expose
+          // neither presentation counter. It never supplies the HUD's FPS.
+          const advanced = rates.presentationSource === "rendered" ? stat.framesRendered > (previousVideo?.framesRendered ?? 0)
+            : callbackFrames !== undefined ? callbackFrames > (previousPresented ?? 0)
+            : frames !== undefined && frames > (lastFrames ?? 0);
+          if (ready && advanced) presented();
+          previousPresented = callbackFrames;
           if (typeof stat.framesDropped === "number") {
             const dropped = Math.max(0, stat.framesDropped - (lastDropped ?? stat.framesDropped));
             droppedDelta += dropped;
@@ -212,7 +232,6 @@ export function useStreamStatsAndAbr({
           lastFrames = frames;
           lastBytes = bytes;
           lastTs = now;
-          patch.fps = fps;
           patch.videoKbps = videoKbps;
           patch.packetLoss = packetLoss;
           if (typeof stat.codecId === "string") {
@@ -220,6 +239,11 @@ export function useStreamStatsAndAbr({
           }
         }
       });
+      if (patch.receivedFps === undefined) {
+        previousVideo = undefined;
+        previousPresented = lastFrames = lastBytes = lastDropped = packetsPrev = undefined;
+        compositor.clear();
+      }
       const path = icePath(report);
       const fresh = !!path && path.sample !== lastIceSample;
       if (path) {
@@ -241,6 +265,7 @@ export function useStreamStatsAndAbr({
     }, 1000);
     return () => {
       ++poll;
+      compositor.clear();
       document.removeEventListener("visibilitychange", onVisibility);
       clearInterval(timer);
     };

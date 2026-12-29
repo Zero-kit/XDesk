@@ -1,4 +1,5 @@
 import { tr } from "../i18n/index.ts";
+import { canCaptureMicrophone } from "../lib/remoteTools";
 import { useEffect, useRef, useState } from "react";
 
 interface UseMicPassthroughOptions {
@@ -99,7 +100,7 @@ export function useMicPassthrough({ connState, sendCtrl, buffered, showToast, en
       return;
     }
     if (!allowed.current) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") {
+    if (!canCaptureMicrophone()) {
       showToast(tr("microphoneUnavailable"), 3500);
       return;
     }

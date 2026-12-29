@@ -97,3 +97,32 @@ func TestEncoderPreference(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodedRateIsIndependentOfCaptureAndDelivery(t *testing.T) {
+	meter := NewCounters(false)
+	stats := map[string]any{"send_fps": 42.0}
+	meter.recordEncode(3 * time.Millisecond)
+	meter.Report(stats, 1)
+	if stats["encode_fps"] != nil || stats["capture_fps"] != nil {
+		t.Fatal("inferred a frame rate from unsupported capture or latency evidence")
+	}
+	writer := ObserveCLI(WithMeter(t.Context(), meter), &recordingSampleWriter{}, "fixture", 144, 3000, 0, H264)
+	if err := writer.WriteSample(media.Sample{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 30 {
+		if err := writer.WriteSample(media.Sample{Data: []byte{1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meter.supported.Store(true)
+	meter.fresh.Add(45)
+	meter.Report(stats, 0.5)
+	if stats["capture_fps"] != 90.0 || stats["encode_fps"] != 60.0 || stats["send_fps"] != 42.0 {
+		t.Fatalf("independent rates: %v", stats)
+	}
+	meter.Report(stats, 1)
+	if stats["encode_fps"] != 0.0 {
+		t.Fatal("idle encoder retained previous rate")
+	}
+}

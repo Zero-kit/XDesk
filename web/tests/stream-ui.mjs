@@ -28,6 +28,7 @@ const fixture = await buildFixture(`
     import { StreamStageOverlay } from "./src/components/stream/StreamStageOverlay";
     import { TouchControlBar } from "./src/components/stream/TouchControlBar";
     import { openToolWindow } from "./src/lib/toolWindow";
+    import { remoteTools } from "./src/lib/remoteTools";
     import { useStreamDisplays } from "./src/hooks/useStreamDisplays";
     import { readDisplayEvent } from "./src/lib/displayProtocol";
     import { setLanguage, tr } from "./src/i18n";
@@ -103,12 +104,13 @@ const fixture = await buildFixture(`
       return <output data-testid="display-session">{session.displays.length}/{session.activeDisplayId}</output>;
     }
     window.showDisplaySession = () => root.render(<DisplaySessionFixture />);
-    window.showTools = ({ lang = "en-US", viewOnly = false, fixed = false, touch = false } = {}) => {
+    window.showTools = ({ lang = "en-US", viewOnly = false, fixed = false, touch = false, policy = {} } = {}) => {
       setLanguage(lang);
       root.render(<StreamHudBar
         key={lang + viewOnly + fixed + touch}
         session={{
           viewOnly,
+          tools: remoteTools({ os: "windows", ...policy }, viewOnly),
           fixedViewOnly: fixed,
           connState: "connected",
           onOpenTool: tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool),
@@ -134,13 +136,13 @@ const fixture = await buildFixture(`
       <DisplaysMenu anchor={{current: anchor}} onClose={() => {}} displays={[{id:1, name:"Display".repeat(60), is_main:true, is_virtual:true,
         width:3840, height:2160, refresh_rate:120}]} />
       <div className="stream-widgets pointer-events-none">
-        <StreamMetricsOverlay stats={{fps:120, rttMs:1234, videoKbps:65000}}
+        <StreamMetricsOverlay rates={{}} stats={{fps:120, rttMs:1234, videoKbps:65000}}
           fpsCap={120} fpsHistory={[]} expanded={false} />
       </div>
       </div>;
     }
     window.showPanels = () => root.render(<Panels />);
-    window.showHost = () => root.render(<LocalHostPage winSvc={window.hostService} onChange={next => window.savedHost = next} config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
+    window.showHost = () => root.render(<LocalHostPage winSvc={window.hostService} onChange={next => window.savedHost = next} config={{...DEFAULT_HOST_CONFIG, allow_remote_control: true}} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
     window.showError = () => root.render(<StreamStageOverlay onRetry={() => {}} connState="error" connError={"x".repeat(500)} recoveryHint="Check the host’s screen recording permission." />);
     window.showConnecting = () => root.render(<StreamStageOverlay connState="connecting" connStage="Connecting fixture" deviceName="Demo" recoveryHint="Check the host’s screen recording permission." />);
     function OverlayFixture() {
@@ -391,6 +393,33 @@ try {
   const terminal = await opening;
   await terminal.waitForURL(fixtureOrigin + "/?terminal=pc%2F1");
   await terminal.close();
+  // Restrict only the advertised tools. An unavailable microphone or embedding
+  // policy must not leave a dead action in the toolbar.
+  await button("Microphone").waitFor();
+  await button("Full screen").waitFor();
+  await page.evaluate(() => {
+    window.originalWorklet = Object.getOwnPropertyDescriptor(window, "AudioWorkletNode");
+    Object.defineProperty(window, "AudioWorkletNode", { configurable: true, value: undefined });
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false });
+    window.showTools({ policy: { files_available: false, terminal_available: true } });
+  });
+  await button("Microphone").waitFor({ state: "detached" });
+  assert.equal(await button("Full screen").count(), 0);
+  await button("Expand tools and quality settings").click();
+  await button("Remote terminal").waitFor();
+  for (const name of ["File manager", "Send files"]) assert.equal(await button(name).count(), 0);
+  assert.equal(await page.locator('.hud-tools input[type="file"]').count(), 0);
+  await page.evaluate(() => window.showTools({ policy: { files_available: true, terminal_available: false } }));
+  await button("Send files").waitFor();
+  await button("File manager").waitFor();
+  assert.equal(await button("Remote terminal").count(), 0);
+  await button("Collapse tools and quality settings").click();
+  await page.evaluate(() => {
+    Object.defineProperty(window, "AudioWorkletNode", window.originalWorklet);
+    delete window.originalWorklet;
+    delete document.fullscreenEnabled;
+  });
+  console.log("Stream tools follow host policy, media support and fullscreen availability.");
   await page.setViewportSize({ width: 1090, height: 720 });
   for (const lang of ["zh-CN", "en-US"]) {
     for (const mode of [{}, { touch: true }, { viewOnly: true }, { viewOnly: true, fixed: true }]) {

@@ -15,12 +15,25 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"xdesk/server/internal/endpointkey"
 
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer"
 )
+
+func viewerAccessKey(ctx context.Context, server, token, deviceID string, managed bool) (string, error) {
+	defer os.Unsetenv("XDESK_ENDPOINT_KEY")
+	if !managed {
+		return stream.RequestAccountKey(ctx, server, token, deviceID)
+	}
+	// The desktop launcher has already verified the host for this connection.
+	key := os.Getenv("XDESK_ENDPOINT_KEY")
+	if !endpointkey.Valid(key) {
+		return "", endpointkey.ErrPairing
+	}
+	return key, nil
+}
 
 func nativeCodecPreference(preference string, av1 bool) string {
 	preference = strings.ToLower(strings.TrimSpace(preference))
@@ -79,21 +92,24 @@ func main() {
 		}
 	}
 
-	endpointKey := os.Getenv("XDESK_ENDPOINT_KEY")
-	_ = os.Unsetenv("XDESK_ENDPOINT_KEY")
-	if !endpointkey.Valid(endpointKey) || strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
-		fmt.Fprintln(os.Stderr, "usage: XDESK_ENDPOINT_KEY=<pairing> XDESK_TOKEN=<jwt> xdesk-viewer --server <url> --device-id <id>")
+	if strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
+		fmt.Fprintln(os.Stderr, "usage: XDESK_TOKEN=<jwt> xdesk-viewer --server <url> --device-id <id>")
 		os.Exit(2)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if os.Getenv("XDESK_PARENT_PIPE") == "1" {
+	managed := os.Getenv("XDESK_PARENT_PIPE") == "1"
+	if managed {
 		go func() {
 			var b [1]byte
 			_, _ = os.Stdin.Read(b[:])
 			cancel()
 		}()
+	}
+	endpointKey, err := viewerAccessKey(ctx, *serverURL, *token, *deviceID, managed)
+	if err != nil {
+		log.Fatalf("[viewer] %v", err)
 	}
 	var streamHint sync.Once
 	var hdr10Active atomic.Bool

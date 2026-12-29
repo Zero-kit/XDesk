@@ -44,7 +44,8 @@ func WriteCapture(w SampleWriter, s media.Sample, first *atomic.Bool) error {
 }
 
 type confirmedWriter struct {
-	latch *atomic.Bool
+	latch         *atomic.Bool
+	encodedOutput *Counters
 	SampleWriter
 	first   sync.Once
 	confirm func([]byte)
@@ -52,6 +53,9 @@ type confirmedWriter struct {
 }
 
 func (w *confirmedWriter) WriteSample(sample media.Sample) error {
+	if len(sample.Data) > 0 {
+		w.encodedOutput.recordEncoded(1)
+	}
 	err := WriteCapture(w.SampleWriter, sample, w.latch)
 	if err == nil && len(sample.Data) > 0 {
 		w.first.Do(func() { w.confirm(sample.Data) })
@@ -73,6 +77,7 @@ func Observe(ctx context.Context, track SampleWriter, pipeline string, fps, bitr
 
 func ObserveCLI(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int, codec string) SampleWriter {
 	w := Observe(ctx, track, pipeline, fps, bitrate, rotation, codec)
+	w.encodedOutput = captureMeter(ctx)
 	if frames, ok := ctx.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver); ok {
 		w.observe = func(data []byte) {
 			if ctx.Err() == nil {

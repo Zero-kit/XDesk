@@ -1,3 +1,5 @@
+import { useStreamLatency } from "../hooks/useRecentLatency";
+import { traceStream } from "../lib/diagnostics";
 import { useStreamHud } from "../hooks/useStreamHud";
 import { useStreamProfile } from "../hooks/useStreamProfile";
 import { FirstStreamHint } from "../components/stream/FirstStreamHint";
@@ -20,6 +22,7 @@ import { dispatchControlMessage } from "../lib/streamControl";
 import { ControllerPreferences, type DeviceStreamPreferences } from "../lib/prefs";
 import { StreamHudBar } from "../components/stream/StreamHudBar";
 import { openToolWindow, type QuickTool } from "../lib/toolWindow";
+import { remoteTools } from "../lib/remoteTools";
 import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
 import { StreamStageOverlay } from "../components/stream/StreamStageOverlay";
 import { TouchControlBar } from "../components/stream/TouchControlBar";
@@ -38,7 +41,7 @@ import { useStreamClipboard } from "../hooks/useStreamClipboard";
 
 interface StreamPageProps {
   mode: ClientMode;
-  device: Pick<Device, "id" | "name" | "os"> & Partial<Pick<Device, "resolution" | "refresh_rate">>;
+  device: Pick<Device, "id" | "name" | "os" | "files_available" | "terminal_available"> & Partial<Pick<Device, "resolution" | "refresh_rate">>;
   iceServers: RTCIceServer[];
   prefs: ControllerPreferences;
   onDevicePrefsChange?: (next: Partial<DeviceStreamPreferences>) => void;
@@ -89,8 +92,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   const hostClipboard = clipMode === "manual_only" ? "text_only" : clipMode === "auto_focus" ? "text_image" : clipMode;
   const hostOs = formatOsName(device.os);
   const noVideoHint = hostOs === "macOS" ? "noVideoMacHint" : hostOs === "Windows" ? "noVideoWindowsHint"
-    : hostOs === "Linux" ? "noVideoLinuxHint" : hostOs === "Android" ? "noVideoAndroidHint" : undefined;
+    : hostOs === "Linux" ? "noVideoLinuxHint" : hostOs === "Android" ? "noVideoAndroidHint" : "streamVideoHelp";
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
+  useEffect(() => { traceStream(connState); }, [connState]);
+  useEffect(() => {
+    if (connState === "connected") traceStream(transportMode === "p2p" ? "webrtc" : "ws-relay");
+  }, [transportMode, connState]);
+  useEffect(() => { if (recovering) traceStream("recovering"); }, [recovering]);
+  useEffect(() => () => traceStream("closed"), []);
   const {
     hudCollapsed, showMetrics, metricsExpanded, touchBarOpen, pendingPowerAction, dragOverFile,
     setHudCollapsed, setShowMetrics, setMetricsExpanded, setTouchBarOpen, setPendingPowerAction,
@@ -134,7 +143,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   } = useStreamMetrics(showMetrics, showMetricsRef, transportMode, () => codec.avoidSlowAV1("encode"));
   const queue = useTransfers({ sendCtrl, buffered });
   const directInputPC = useRef<RTCPeerConnection | null>(null);
+  const recordLatency = useStreamLatency(device.id, connState === "connected" && !assistanceCode && !options.secondary);
   const reportStats = (sample: StreamStats) => {
+    if (sample.rttFresh) recordLatency(sample.rttMs);
     directInputPC.current = sample.direct ? pcRef.current : null;
     codec.observe(sample, wsRelayRef.current, pcRef.current, applied?.targetKbps);
     // Audio activity and transfer throttling must work with the monitor closed.
@@ -197,8 +208,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     sendControl(JSON.stringify({ type: "clipboard.prefs", clipboard_mode: hostClipboard }));
   }, [connState, hostClipboard, isMobileViewOnly, sendControl]);
 
+  const tools = remoteTools(device, Boolean(assistanceCode) || viewOnly || requiresViewOnly);
   const handleOpenTool = (tool: QuickTool) => {
-    if (viewOnlyRef.current || connState !== "connected") return;
+    if (!tools[tool] || viewOnlyRef.current || connState !== "connected") return;
     void openToolWindow(mode, device, tool, { notify: showToast });
   };
   useEffect(() => {
@@ -356,10 +368,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     displays.some(d => d.id === activeDisplayId && d.is_main) && inputIsIdle() && touchInputIsIdle() &&
     !queue.tasks.some(t => !queue.finished(t));
 
-  const { startConnection, refreshCodec, checkDirectDelay } = useStreamConnection({
+  const { startConnection, refreshCodec, checkDirectDelay, waitingForInput } = useStreamConnection({
     deviceId: device.id,
     assistanceCode,
     fixedProfile: isMobileViewOnly,
+    viewOnly,
     relayCanUpgrade,
     iceServers,
     transportPrefRef,
@@ -419,6 +432,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
 
   useStreamStatsAndAbr({
     connState,
+    videoRef,
     abrEnabled: prefs.abrEnabled,
     fixedProfile: isMobileViewOnly,
     wsRelayRef,
@@ -467,7 +481,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   };
 
   const handlePickFiles = (files: FileList) => {
-    if (assistanceCode || viewOnlyRef.current || connState !== "connected" || files.length === 0) return;
+    if (!tools.files || viewOnlyRef.current || connState !== "connected" || files.length === 0) return;
     queue.add(Array.from(files,file=>({file})));
   };
 
@@ -512,7 +526,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes("Files")) {
           e.preventDefault();
-          if (viewOnly || connState !== "connected") {
+          if (!tools.files || connState !== "connected") {
             e.dataTransfer.dropEffect = "none";
             return;
           }
@@ -538,9 +552,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
         deviceName={device.name}
         connState={connState}
         connStage={connStage}
+        waitingForInput={waitingForInput}
+        viewOnly={viewOnly}
         connError={connError.message}
-        recoveryHint={connError.noVideo && noVideoHint ? tr(noVideoHint) : undefined}
-        dragOverFile={dragOverFile}
+        recoveryHint={connError.nextStep && tr(connError.nextStep === "video" ? noVideoHint : connError.nextStep)}
+        dragOverFile={tools.files && dragOverFile}
         transportMode={transportMode}
         videoRotation={videoRotation}
         audioOn={audioOn}
@@ -570,11 +586,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
           mode,
           deviceName: device.name,
           deviceOs: device.os,
+          tools,
           viewOnly,
           fixedViewOnly: requiresViewOnly,
           canSendCAD,
           onToggleViewOnly: requiresViewOnly ? undefined : toggleViewOnly,
           connState,
+          recovering,
           hudCollapsed,
           onHudCollapsedChange: setHudCollapsed,
           onSendShortcut: sendShortcut,

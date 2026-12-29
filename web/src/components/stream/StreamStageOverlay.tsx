@@ -12,6 +12,8 @@ interface StreamStageOverlayProps {
   deviceName: string;
   connState: ConnState;
   connStage: string;
+  waitingForInput: boolean;
+  viewOnly: boolean;
   connError: string;
   recoveryHint?: string;
   dragOverFile: boolean;
@@ -32,6 +34,8 @@ export function StreamStageOverlay({
   deviceName,
   connState,
   connStage,
+  waitingForInput,
+  viewOnly,
   connError,
   recoveryHint,
   dragOverFile,
@@ -153,12 +157,15 @@ export function StreamStageOverlay({
         )}
       </div>
 
-      {recovering && connState === "connected" && (
-        <span role="status" className="pointer-events-none absolute left-1/2 top-12 -translate-x-1/2 rounded-md border border-hud-border bg-hud-surface px-3 py-1.5 text-xs text-hud-text">
-          {tr("recoveringVideo")}
+      {((recovering && connState === "connected") || (waitingForInput && connState === "connecting")) && (
+        <span role="status" className="pointer-events-none absolute left-1/2 top-12 w-max max-w-[90vw] -translate-x-1/2 rounded-md border border-hud-border bg-hud-surface px-3 py-1.5 text-xs text-hud-text">
+          {tr(connState === "connecting" ? "streamInputPending" : "recoveringVideo")}
         </span>
       )}
-      {connState !== "connected" && (
+      {connState === "connected" && !recovering && (
+        <span role="status" className="sr-only">{tr(viewOnly ? "streamViewReady" : "streamInputReady")}</span>
+      )}
+      {(connState === "error" || (connState === "connecting" && !waitingForInput)) && (
         <div
           className="dark absolute inset-0 z-10 flex items-center justify-center bg-stream-background p-6 cursor-default"
           onClick={(e) => e.stopPropagation()}

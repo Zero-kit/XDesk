@@ -29,7 +29,7 @@ func runMediaSession(ctx context.Context, track SampleWriter, src mediaSource, c
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 	rates, refresh := ctrl.Bitrate, ctrl.Refresh
-	var writer SampleWriter
+	var writer *confirmedWriter
 	var pts int64
 	var lastChange time.Time
 	lastOutput := time.Now()
@@ -92,6 +92,7 @@ func runMediaSession(ctx context.Context, track SampleWriter, src mediaSource, c
 				SetActiveVideo(cw, codec == HEVC, ctrl.HDR10)
 			}
 			writer = Observe(ctx, track, name, fps, *rate, rotation, codec)
+			writer.encodedOutput = captureMeter(ctx)
 		}
 		if ctx.Err() != nil || writer.WriteSample(media.Sample{Data: data, Duration: now.Sub(lastOutput)}) != nil {
 			return nil

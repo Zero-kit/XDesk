@@ -13,6 +13,8 @@ import (
 type captureCounterKey struct{}
 type Counters struct {
 	fresh            atomic.Uint64
+	encoded          atomic.Uint64
+	encodeAvailable  atomic.Bool
 	av1SlowAt        atomic.Int64
 	overflows        atomic.Uint64
 	supported        atomic.Bool
@@ -24,6 +26,15 @@ type Counters struct {
 	keyframes        atomic.Uint64
 	keyframeBytes    atomic.Uint64
 	keyframeMaxBytes atomic.Uint64
+}
+
+// Count complete outputs from the active encoder before transport queueing.
+// A latency sample or a sent packet does not necessarily represent one frame.
+func (c *Counters) recordEncoded(frames uint64) {
+	if c != nil && frames != 0 {
+		c.encoded.Add(frames)
+		c.encodeAvailable.Store(true)
+	}
 }
 
 func (c *Counters) recordEncode(d time.Duration) {
@@ -120,6 +131,9 @@ func (c *Counters) Report(stats map[string]any, dt float64) {
 	} else {
 		c.keyframeBytes.Store(0)
 		c.keyframeMaxBytes.Store(0)
+	}
+	if c.encodeAvailable.Load() {
+		stats["encode_fps"] = math.Round(float64(c.encoded.Swap(0)) / dt)
 	}
 	fresh := c.fresh.Swap(0)
 	if c.supported.Load() {

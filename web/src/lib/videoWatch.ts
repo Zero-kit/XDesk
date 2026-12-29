@@ -32,8 +32,14 @@ export class VideoWatch {
     this.pending = true;
   }
 
+  // A WebRTC picture can precede the control channels. Keep the measured
+  // first picture independent of the time the session becomes interactive.
+  noteFrame(now: number) {
+    this.firstFrameMs ??= Math.max(0, Math.round(now - this.began));
+  }
+
   show(now: number) {
-    if (!this.shown) this.firstFrameMs = Math.max(0, Math.round(now - this.began));
+    this.noteFrame(now);
     const recovered = !this.shown || this.recovering;
     this.recovering = false;
     this.last = now;
@@ -48,8 +54,21 @@ export class VideoWatch {
     const delays = [3000, 6000, 10000];
     if (this.stage >= delays.length || now - this.last < delays[this.stage]) return;
     this.recovering = true;
-    return ["keyframe.req", "capture.restart", "reconnect"][this.stage++];
+    return (["keyframe.req", "capture.restart", "reconnect"] as const)[this.stage++];
   }
+}
+
+// A relay without its first picture should try RTC after one unanswered
+// keyframe request. Respect forced routes and prefer a local chroma fallback
+// when packets have arrived but the decoder cannot present them.
+export function videoRecovery(watch: VideoWatch, now: number, autoRelay: boolean,
+  relayFirst: boolean, tryChromaFallback: () => boolean) {
+  const action = watch.next(now);
+  if (action === "capture.restart") {
+    if (watch.waitingForFrame && tryChromaFallback()) return "chroma-fallback";
+    if (watch.awaitingFirstFrame && relayFirst && autoRelay) return "try-rtc";
+  }
+  return action;
 }
 
 // Resolve once per peer. The caller checks transport and stream ownership.

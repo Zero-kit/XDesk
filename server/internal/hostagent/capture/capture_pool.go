@@ -192,11 +192,13 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 	g.pool.mu.Lock()
 	defer g.pool.mu.Unlock()
 	fresh := g.meter.fresh.Swap(0)
+	encoded := g.meter.encoded.Swap(0)
 	hevc := g.hevc.Load()
 	checked, ready, needRefresh := false, false, false
 	for sub := range g.members {
 		sub.meter.supported.Store(true)
 		sub.meter.fresh.Add(fresh)
+		sub.meter.recordEncoded(encoded)
 		if sub.waiting || len(sub.frames) == cap(sub.frames) {
 			if !checked {
 				ready = decoderReady(s.Data, hevc)

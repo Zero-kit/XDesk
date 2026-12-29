@@ -9,7 +9,10 @@ import { WSRelayAudioOutput } from "./wsRelayAudio";
 import { RelayVideo, type VideoEvent } from "./wsRelayVideo";
 
 interface WSRelayStats {
-  fps: number;
+  fps: number | null;
+  receivedFps: number | null;
+  decodedFps: number | null;
+  presentationSource: "canvas";
   videoKbps: number;
   audioKbps: number;
   codec: string;
@@ -19,6 +22,9 @@ interface WSRelayStats {
   decodeP50Ms?: number | null;
   decodeP95Ms?: number | null;
 }
+
+type RelayError = "pairMismatch" | "relayUnavailable" | "relayTicketFailed" |
+  "fixedShareUnsupported" | "webCodecsUnsupported" | "relayHttpsRequired";
 
 interface WSRelayPlayerOptions {
   endpointKey: CryptoKey;
@@ -38,7 +44,7 @@ interface WSRelayPlayerOptions {
   onStats?: (stats: WSRelayStats) => void;
   onAudioBlocked?: (message: MessageKey, autoplayBlocked?: boolean) => void;
   onAudioGestureWait?: (waiting: boolean) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, reason: RelayError) => void;
   onClose?: () => void;
 }
 
@@ -61,6 +67,8 @@ export class WSRelayPlayer {
   private sender = new RelaySender();
   private textDecoder = new TextDecoder();
 
+  private receivedCount = 0;
+  private decodedCount = 0;
   private frameCount = 0;
   private byteCount = 0;
   private audioBytes = 0;
@@ -76,7 +84,7 @@ export class WSRelayPlayer {
   constructor(private opts: WSRelayPlayerOptions) {
     this.audio = new WSRelayAudioOutput(opts.audioEnabled, opts.onAudioBlocked, opts.onAudioGestureWait);
     this.attachVideo(opts.canvas);
-    this.handshakeTimer = window.setTimeout(() => this.failConnect(tr("relayUnavailable")), 10_000);
+    this.handshakeTimer = window.setTimeout(() => this.failConnect("relayUnavailable"), 10_000);
     void this.openSocket();
   }
 
@@ -128,7 +136,9 @@ export class WSRelayPlayer {
 
   private onVideoEvent = (event: VideoEvent) => {
     if (this.closed) return;
-    if (event === "presented") {
+    if (event === "decoded") {
+      this.decodedCount++;
+    } else if (event === "presented") {
       this.failedCodec = "";
       this.frameCount++;
       if (this.pendingDecodeAt !== null) {
@@ -152,8 +162,7 @@ export class WSRelayPlayer {
       // Mobile shares use one encoder for all viewers. A per-viewer
       // preference cannot change the format of an existing share.
       if (this.opts.fixedProfile) {
-        this.close();
-        this.opts.onError?.(tr("fixedShareUnsupported"));
+        this.failConnect("fixedShareUnsupported");
       } else {
         // A worker may report a failure after a newer packet has arrived.
         const codec = event === "av1.failed" ? "AV1" : "H.265";
@@ -172,8 +181,7 @@ export class WSRelayPlayer {
       this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
     } else {
       // A terminal decoder/render error must also stop receiving media.
-      this.close();
-      this.opts.onError?.(tr(window.isSecureContext ? "webCodecsUnsupported" : "relayHttpsRequired"));
+      this.failConnect(window.isSecureContext ? "webCodecsUnsupported" : "relayHttpsRequired");
     }
   };
 
@@ -255,10 +263,10 @@ export class WSRelayPlayer {
     this.handshakeTimer = null;
   }
 
-  private failConnect(message: string) {
+  private failConnect(reason: RelayError) {
     if (this.closed) return;
     this.close();
-    this.opts.onError?.(message);
+    this.opts.onError?.(tr(reason), reason);
   }
 
   private async openSocket(): Promise<void> {
@@ -272,7 +280,7 @@ export class WSRelayPlayer {
     }
     if (this.closed) return;
     if (!ticket) {
-      this.failConnect(tr("relayTicketFailed"));
+      this.failConnect("relayTicketFailed");
       return;
     }
     const url = `${getWsBaseUrl()}/ws/relay?ticket=${encodeURIComponent(ticket)}&session_id=${encodeURIComponent(this.opts.sessionId)}&role=controller`;
@@ -280,7 +288,7 @@ export class WSRelayPlayer {
     try {
       ws = new SecureRelay(url, "desktop/" + this.opts.sessionId, this.opts.endpointKey);
     } catch {
-      this.failConnect(tr("relayUnavailable"));
+      this.failConnect("relayUnavailable");
       return;
     }
     this.ws = ws;
@@ -304,6 +312,7 @@ export class WSRelayPlayer {
       const kind = bytes[0];
       if (kind === RelayVideoKind) {
         if (bytes.length > RelayVideoHeader) {
+          this.receivedCount++;
           this.byteCount += bytes.length - RelayVideoHeader;
           this.opts.onPacket?.(bytes.length - RelayVideoHeader, true);
         }
@@ -339,8 +348,8 @@ export class WSRelayPlayer {
 
     ws.onerror = (authentication) => {
       if (this.closed) return;
-      if (authentication) return this.failConnect(tr("pairMismatch"));
-      if (!opened) this.failConnect(tr("relayUnavailable"));
+      if (authentication) return this.failConnect("pairMismatch");
+      if (!opened) this.failConnect("relayUnavailable");
       else {
         this.close();
         this.opts.onClose?.();
@@ -364,15 +373,22 @@ export class WSRelayPlayer {
     }
     let lastTs = performance.now();
     let sampledAck = -1;
+    let wasHidden = document.hidden;
     this.statsTimer = window.setInterval(() => {
       const now = performance.now();
       const dt = Math.max(0.1, (now - lastTs) / 1000);
       lastTs = now;
-      const fps = Math.round(this.frameCount / dt);
+      // One complete video message, one decoded output, and one successful
+      // canvas paint are distinct events. Ignore background pauses.
+      const fresh = !wasHidden && !document.hidden && dt <= 3;
+      wasHidden = document.hidden;
+      const fps = fresh ? Math.round(this.frameCount / dt) : null;
+      const receivedFps = fresh ? Math.round(this.receivedCount / dt) : null;
+      const decodedFps = fresh ? Math.round(this.decodedCount / dt) : null;
       const videoKbps = (this.byteCount * 8) / dt / 1000;
       const audioKbps = (this.audioBytes * 8) / dt / 1000;
       this.audioBytes = 0;
-      this.frameCount = 0;
+      this.frameCount = this.decodedCount = this.receivedCount = 0;
       this.byteCount = 0;
       let decodeP50Ms: number | null = null;
       let decodeP95Ms: number | null = null;
@@ -383,7 +399,7 @@ export class WSRelayPlayer {
         decodeP95Ms = pct(95);
       }
       this.opts.onStats?.({
-        fps,
+        fps, receivedFps, decodedFps, presentationSource: "canvas",
         videoKbps,
         audioKbps,
         codec: this.activeCodecLabel,

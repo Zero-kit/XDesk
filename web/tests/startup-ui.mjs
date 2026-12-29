@@ -1,12 +1,11 @@
 // Exercise the built app with a local, deterministic server and a desktop IPC fixture.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { join } from "node:path";
 import { APP_VERSION, DEFAULT_SERVER_URL } from "../src/lib/product.ts";
 import { DEFAULT_HOST_CONFIG } from "../src/lib/prefs.ts";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);

@@ -110,7 +110,7 @@ flowchart LR
 | 总体架构、协议与仓库结构 | [DESIGN.md](DESIGN.md) |
 | 传输选择、采集状态、WebRTC 编码协商与串流恢复 | [P2P 与传输层](docs/p2p-transport-architecture.md) · [串流恢复](docs/stream-recovery.md) |
 | 虚拟显示器、混合缩放多屏与本地 TCP / UDP 端口转发 | [虚拟显示器指南](docs/virtual-display.md) · [本地端口转发](docs/port-forward.md) |
-| 性能口径与工程规范 | [串流性能测试](docs/stream-performance.md) · [工程规范](docs/engineering-standards.md) |
+| 性能口径、优化计划与工程规范 | [串流性能测试](docs/stream-performance.md) · [串流性能优化计划](docs/stream-optimization-plan.md) · [工程规范](docs/engineering-standards.md) |
 | 版本历史、变更记录与下载 | [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) · [下载中心](https://zero-kit.github.io/XDesk/#download) |
 
 ## 开源协议

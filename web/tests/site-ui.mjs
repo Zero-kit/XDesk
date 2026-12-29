@@ -1,10 +1,9 @@
 // Run against the standalone product page with a local release fixture only.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", colorScheme: "light", reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);

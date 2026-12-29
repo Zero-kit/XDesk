@@ -35,8 +35,8 @@
   - 版本号与图标严格以 `config/release.json`、`client/src-tauri/icons/icon.png` 为单一数据源，通过 `scripts/sync-config.py` 与 `scripts/sync-icons.sh` 同步（包括 `windows.manifest` 等容易遗漏的清单）并由 CI 强校验。
   - 信令与控制消息只保留当前格式。修改线格式时，在同一变更中同步服务端、桌面、Web、Android、测试和文档。升级与回滚均使用同一批次的构建。
   - 客户端只在收到含非空接收方标识的首条文本消息 `ws.ready` 后开始会话。端口转发校验成功标志和错误信息的一致性。能力协商和消息校验独立执行，详见[传输协议](p2p-transport-architecture.md#信令与控制协议)。
-- **无历史兼容包袱（参见[核心原则与项目目标](../DESIGN.md#1-核心原则与项目目标)）**：
-  - 每次评审顺手检查并清理废弃兼容分支、旧版迁移循环（如重复忽略 `duplicate column` 的 `ALTER TABLE`）、失效标识文件回退（如旧 `XDesk-build-*`）以及过时的架构文档描述。
+- **统一使用当前结构与协议（参见[核心原则与项目目标](../DESIGN.md#1-核心原则与项目目标)）**：
+  - 每次评审顺手检查并清理废弃兼容分支与过时的架构文档描述。
 
 ## 3. 安全、性能与长连接稳定性红线
 - **安全与隐私边界**：
@@ -89,8 +89,8 @@
 
 ## 5. 提交规范与发布前统一门禁命令
 - 提交说明与 Release 内容使用中文（Release 内容参考历史版本），生成的构建目录排除在提交之外。
-- 提交前按主题拆分为原子 commit（避免把无关功能、CI 改动、文档与修复混在同一提交）。
-- 在 `dev` 用提交标题写明改动对象和行为，涉及协议、权限、数据迁移或跨端差异时在提交正文记录影响和验证结果。预览标签关联对应开发提交，便于按标签回查。
+- 以 `config/release.json` 中的版本号为提交单位。同一版本的实现、测试、构建配置和文档一起验收，确认纳入该版本的文件清单后统一提交。
+- 在 `dev` 用 `v<版本号> <中文摘要>` 写明版本与主要变化。正文记录用户可见行为、受影响平台、协议与权限变化、数据迁移和验证结果。预览标签指向对应版本的验收提交。
 - 正式发布提交的正文按用户可见行为记录变更。涉及升级要求或默认值变化时，写明受影响的平台、版本与操作。相关设计文档随变更同步更新，便于从发布说明追溯实现。
 - 涉及多端或核心链路改动后，按以下顺序执行统一门禁校验（所有命令应 0 报错；新增/修改测试不得误删已有断言）：
 
@@ -114,8 +114,8 @@ python3 scripts/sync-motion.py --check
   GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-viewer && \
   GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-gpu-check)
 
-# 3. Web 前端类型检查、单测与生产构建（完成后确认 .gitkeep 未被污染）
-(cd web && npm run typecheck && npm test && npm run build) && \
+# 3. Web 类型、依赖、单测、生产构建和界面回归（首次在 web 目录运行 npx playwright install chromium --only-shell）
+(cd web && npm run typecheck && npm run knip && npm test && npm run build && npm run test:ui) && \
 git status --short server/internal/webui/dist/.gitkeep
 
 # 4. Tauri Rust 静态检查与单元测试（CI 在 Linux 运行测试，在 Windows 和 macOS 检查编译）

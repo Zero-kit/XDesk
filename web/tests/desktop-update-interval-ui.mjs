@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const fixture = await buildFixture(`
     import { createRoot } from "react-dom/client";
     import { AppShell } from "./src/components/AppShell";
     import { LoginPage } from "./src/pages/LoginPage";
@@ -52,10 +47,9 @@ const fixture = await build({
           health={{ initialized: true, registration_open: true, version: "1.0.0" }} />
       ) : <AppShell mode="desktop" activeTab="devices" theme="system" devices={[]} />
     );
-  ` },
-});
+  `);
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ userAgent: "Windows NT 10.0" });
   await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));

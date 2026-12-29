@@ -110,7 +110,7 @@ flowchart LR
 | System architecture & repository layout | [DESIGN.md](DESIGN.md) |
 | Transport selection, capture state, WebRTC codec negotiation & stream recovery | [P2P & Transport](docs/p2p-transport-architecture.md) · [Stream Recovery](docs/stream-recovery.md) |
 | Virtual displays, mixed-DPI monitors & local TCP/UDP port forwarding | [Virtual Display](docs/virtual-display.md) · [Port Forward](docs/port-forward.md) |
-| Performance methodology & engineering standards | [Stream Performance](docs/stream-performance.md) · [Engineering Standards](docs/engineering-standards.md) |
+| Performance methodology, optimization plan & engineering standards | [Stream Performance](docs/stream-performance.md) · [Stream Optimization Plan](docs/stream-optimization-plan.md) · [Engineering Standards](docs/engineering-standards.md) |
 | Releases, version history & changelog | [Releases](https://github.com/Zero-kit/XDesk/releases) · [Download Center](https://zero-kit.github.io/XDesk/#download) |
 
 ## License

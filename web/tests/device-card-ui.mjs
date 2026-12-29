@@ -1,17 +1,10 @@
 // Run after npm run build with the Playwright setup used by i18n-layout.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
+const css = productionCSS();
 const deviceName = "ONEXPLAYER-EngineeringWorkstation-EastLab-BuildMachine-0123456789";
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const fixture = await buildFixture(`
     import { useState } from "react";
     import { DevicesPage } from "./src/pages/DevicesPage";
     import { openAccountSync } from "./src/lib/accountSync";
@@ -56,9 +49,8 @@ const fixture = await build({
       </>;
     }
     createRoot(document.querySelector("#root")).render(<Fixture />);
-  ` },
-});
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  `);
+const browser = await launchBrowser();
 try {
   async function checkDevices(lang, descriptions, hasTouch) {
     const page = await browser.newPage({ hasTouch, viewport: { width: 320, height: 760 }, reducedMotion: "reduce" });

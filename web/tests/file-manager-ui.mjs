@@ -1,21 +1,9 @@
 // Run after npm run build with the same Playwright setup as i18n-layout.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find((name) => /^index-.*\.css$/.test(name)), "utf8");
-const fixture = await build({
-  bundle: true,
-  write: false,
-  jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: {
-    resolveDir: process.cwd(),
-    loader: "jsx",
-    contents: `
+const css = productionCSS();
+const fixture = await buildFixture(`
     import { createRoot } from "react-dom/client";
     import { FileManager } from "./src/components/headless/FileManager";
     import { browseFolder, chooseFolder, joinLocalPath } from "./src/lib/localFiles";
@@ -27,6 +15,8 @@ const fixture = await build({
     import { useEffect } from "react";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
+    import { folderArchive } from "./src/lib/folderArchive";
+    window.folderArchive = folderArchive;
     window.joinLocalPath = joinLocalPath;
     window.writeTestDownload = async (local, name, signal) => {
       const folder = await (local ? browseFolder("home") : chooseFolder());
@@ -89,10 +79,8 @@ const fixture = await build({
       </ToolFrame>;
     }
     createRoot(document.querySelector("#root")).render(<Demo />);
-  `,
-  },
-});
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  `);
+const browser = await launchBrowser();
 async function openManager(hasTouch = false) {
   const page = await browser.newPage({ hasTouch, viewport: { width: 960, height: 600 } });
   page.setDefaultTimeout(4000);
@@ -126,6 +114,32 @@ async function openManager(hasTouch = false) {
 
 try {
   const touch = await openManager(true);
+  // Exercise actual OPFS writes, random-access reads and cleanup on abort and release.
+  const spool = await touch.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const names = async () => {
+      const result = [];
+      for await (const key of root.keys()) if (key.startsWith("xdesk-upload-")) result.push(key);
+      return result;
+    };
+    const size = 9 * 1024 * 1024;
+    const folder = {
+      list: async () => [{ name: "sample", is_dir: false, size }],
+      file: async () => new Blob([new Uint8Array(size)]),
+    };
+    const ac = new AbortController();
+    let cancelled = false;
+    try {
+      await folderArchive(folder, "demo", ac.signal, n => { if (n > 0) ac.abort(); });
+    } catch (error) { cancelled = error.name === "AbortError"; }
+    const afterAbort = await names();
+    const { file, release } = await folderArchive(folder, "demo", new AbortController().signal, () => {});
+    const header = new TextDecoder().decode(await file.slice(0, 2).arrayBuffer());
+    const result = [cancelled, afterAbort.length, (await names()).length, header, file.name, file.size > size];
+    await release();
+    return [...result, (await names()).length];
+  });
+  assert.deepEqual(spool, [true, 0, 1, "PK", "demo.zip", true, 0]);
   const touchLocal = touch.getByRole("region", { name: "Local" });
   await touchLocal.getByText("Browse…").waitFor();
   for (const width of [320, 640]) {
@@ -303,6 +317,26 @@ try {
       assert.ok(widthDiff <= 2, `Pane width diff ${widthDiff}px at ${width}px`);
     }
   }
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.evaluate(() => {
+    const entries = Array.from({ length: 5000 }, (_, i) => {
+      const name = String(i).padStart(5, "0") + ".txt";
+      return { name, path: fs.fsPath + "/" + name, size: 10, is_dir: false };
+    });
+    fs.receive({ type: "fs.list.res", path: fs.fsPath, entries });
+  });
+  const first = remote.getByRole("group", { name: "00000.txt" });
+  await first.focus();
+  assert.ok(await remote.locator("[data-file-row]").count() < 60);
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "04999.txt");
+  await page.keyboard.press("F2");
+  const lastEditor = remote.getByRole("textbox", { name: "Rename" });
+  assert.equal(await lastEditor.inputValue(), "04999.txt");
+  await lastEditor.press("Escape");
+  await page.keyboard.press("Home");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "00000.txt");
+  assert.ok(await remote.locator("[data-file-row]").count() < 60);
   await page.evaluate(() => {
     fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: window.__prevEntries });
   });

@@ -1,11 +1,10 @@
 // Browser regression against the production build with local fixtures only.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { join } from "node:path";
 import { APP_VERSION, GITHUB_REPO } from "../src/lib/product.ts";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
   const user = { id: "1", username: "demo", is_admin: false };

@@ -1,13 +1,8 @@
 // Isolated device wall, synthetic visibility and HTTP responses. No desktop capture.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const fixture = await buildFixture(`
     import { useState } from "react";
     import { createRoot } from "react-dom/client";
     import { setStoredToken } from "./src/lib/api";
@@ -42,9 +37,8 @@ const fixture = await build({
       </>;
     }
     createRoot(document.getElementById("root")).render(<Fixture />);
-  ` },
-});
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  `);
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US" });
   page.setDefaultTimeout(4000);

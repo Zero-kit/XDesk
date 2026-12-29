@@ -1,16 +1,9 @@
 // Uses the same Playwright setup and production CSS as device-card-ui.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
-const fixture = await build({
-  bundle: true, write: false, jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+const css = productionCSS();
+const fixture = await buildFixture(`
     import { createRoot } from "react-dom/client";
     import { DevicesPage } from "./src/pages/DevicesPage";
     import { UpdatePolicyContext } from "./src/hooks/useUpdatePolicies";
@@ -30,10 +23,9 @@ const fixture = await build({
         <DevicesPage mode="web" serverVersion="1.2.3" devices={devices} />
       </UpdatePolicyContext.Provider>
     ));
-  ` },
-});
+  `);
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ viewport: { width: 360, height: 740 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(5000);

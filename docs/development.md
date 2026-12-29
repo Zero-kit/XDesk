@@ -107,3 +107,10 @@ python3 scripts/check-i18n.py
 - **服务端**（[.github/workflows/release-server.yml](../.github/workflows/release-server.yml)）构建多架构 Docker 镜像，以及 Linux（amd64、arm64）、macOS（arm64）和 Windows（amd64）服务端程序。
 - **Android**（[.github/workflows/build-android.yml](../.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。`dev` 和版本标签需要正式签名，手动构建可在签名密钥缺失时生成调试 APK。需要覆盖安装时请保持签名一致。
 - **三端桌面客户端**（[.github/workflows/build-client.yml](../.github/workflows/build-client.yml)）构建 Windows（`.exe`/`.msi`，内置 `xdesk-host.exe`、`xdesk-viewer.exe` 与 LGPL `ffmpeg.exe`）、macOS（`.dmg`）与 Linux（`.deb`/`.AppImage`，内置 `xdesk-host` 与 `xdesk-viewer`）安装包，推送版本标签时上传至 GitHub Release。
+
+### 官网、安装包与发布契约
+
+- **静态官网**：通过预生成的稳定版和预览版清单展示下载。清单请求使用可取消的 8 秒超时。文档按纯文本呈现部署片段，复制优先使用浏览器剪贴板接口，接口失败后尝试兼容复制。
+- **Windows MSI**：先停止本安装目录关联的服务和进程，再移除旧包并安装文件。停服状态由 Windows Installer 的提交与回滚动作恢复。MSI 按前三段产品版本比较，第三段使用跨预览版与正式版递增的 Android 构建号。
+- **CI 与发布门禁**：Go CI 检查全部服务端发布目标、无 CGO sidecar 和 Windows GPU 诊断工具；Tauri Rust CI 覆盖 Linux、Windows 和 macOS。发布校验读取所有资产页，公开更新说明过滤内部发布 trailer。
+- **macOS 签名与授权**：本地 macOS 打包分别签名内置程序，最后签外层应用。受限虚拟 HID 权限由独立的授权版打包流程处理。

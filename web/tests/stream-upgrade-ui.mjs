@@ -1,15 +1,8 @@
 // Run after npm run build with the same Playwright setup as stream-ui.mjs.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import { createRequire } from "node:module";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const fixture = await build({
-  bundle: true,
-  write: false,
-  jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
+const transportOptions = {
   plugins: [{
     name: "transport-fixture",
     setup(plugin) {
@@ -39,8 +32,8 @@ const fixture = await build({
       }));
     },
   }],
-  stdin: {
-    resolveDir: process.cwd(), loader: "jsx", contents: `
+};
+const fixture = await buildFixture(`
       import { createRoot } from "react-dom/profiling";
       import { Profiler, useRef, useState } from "react";
       import { useStreamConnection } from "./src/hooks/useStreamConnection";
@@ -80,6 +73,10 @@ const fixture = await build({
       window.canUpgrade = location.search !== "?busy";
       window.VideoDecoder ??= class {};
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+        if (location.search === "?stall") {
+          window.showFirstFrame = callback;
+          return 0;
+        }
         if (location.search === "?direct" && window.deliveredFrame) return 0;
         window.deliveredFrame = true;
         return setTimeout(() => callback(performance.now()), 16);
@@ -154,8 +151,7 @@ const fixture = await build({
       const ref = current => ({ current });
       const shared = {
         iceServers: [], fixedProfile: false, chroma444Ref: ref(false), transportPrefRef: ref("auto"), codecPrefRef: ref(location.search === "?av1-retry" ? "av1" : "auto"),
-        userCeilingQualityRef: ref("original"), requestedQualityRef: ref("original"),
-        abrStateRef: ref(null), audioEnabledRef: ref(false), audioOn: false,
+        setRecovering(value) { window.restoring = value; }, audioEnabledRef: ref(false), audioOn: false,
         transportModeRef: ref("p2p"), pcRef: ref(null), inputRtRef: ref(null),
         ctrlChRef: ref(null), socketRef: ref(null), wsRelayRef: ref(null),
         sessionIdRef: ref(""), watchRef: ref(new VideoWatch()), mediaBytesRef: ref(0),
@@ -236,13 +232,10 @@ const fixture = await build({
             onDevicePrefsChange={change => { window.savedChroma = change.chroma; }} />
         </Profiler>
       ) : <Demo />);
-    `,
-  },
-});
+    `, transportOptions);
 
 async function checkTouchLayout(browser) {
-  const assets = "../server/internal/webui/dist/assets/";
-  const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
+  const css = productionCSS();
   const page = await browser.newPage({
     viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true, reducedMotion: "reduce",
   });
@@ -371,7 +364,7 @@ async function checkTouchLayout(browser) {
   console.log("Mobile stream controls, keyboard, hint, metrics, transfer queue and modal stacking passed.");
 }
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   await checkTouchLayout(browser);
   const page = await browser.newPage();
@@ -557,6 +550,10 @@ try {
   assert.equal(await page.evaluate(() => events.filter(e => e === "relay.request").length), 1);
   await page.goto("http://localhost/?stall");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => typeof window.showFirstFrame === "function");
+  await page.evaluate(() => document.querySelector("video").dispatchEvent(new Event("loadeddata")));
+  assert.equal(await page.locator("[data-mode]").first().getAttribute("data-state"), "connecting");
+  await page.evaluate(() => window.showFirstFrame(performance.now()));
   await page.locator('[data-mode="p2p"][data-state="connected"]').waitFor();
   await page.evaluate(() => setMonitorTarget("committed"));
   await page.locator('[data-monitor-target="committed"]').waitFor();

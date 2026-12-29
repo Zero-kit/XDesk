@@ -1,10 +1,9 @@
 // Run against the production build with Playwright and CHROMIUM_PATH, like session-ui.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { join } from "node:path";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ hasTouch: true, locale: "en-US", colorScheme: "light", viewport: { width: 360, height: 540 } });
   page.setDefaultTimeout(3000);

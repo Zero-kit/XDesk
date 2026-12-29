@@ -1,14 +1,13 @@
 // Exercise the production worker and real WebCodecs with a local 64x32 red
 // frame. No desktop capture, camera, microphone, or external service.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { readdirSync } from "node:fs";
 import { build } from "esbuild";
 
 const assets = "../server/internal/webui/dist/assets/";
 const worker = readdirSync(assets).find(name => /^wsRelayWorker-.*\.js$/.test(name));
 assert.ok(worker, "Run npm run build before testing the video worker");
-const { chromium } = createRequire(import.meta.url)("playwright");
 const fixture = await build({
   bundle: true, write: false, format: "esm",
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
@@ -37,7 +36,7 @@ const fixture = await build({
   ` },
 });
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.route("**/*", route => {

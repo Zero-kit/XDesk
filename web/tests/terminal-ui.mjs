@@ -1,22 +1,9 @@
 // Run after npm run build using the same Playwright setup as stream-ui.mjs.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
-import { build } from "esbuild";
+import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const assets = "../server/internal/webui/dist/assets/";
-const css = readFileSync(assets + readdirSync(assets).find((name) => /^index-.*\.css$/.test(name)), "utf8");
-const fixture = await build({
-  bundle: true,
-  write: false,
-  jsx: "automatic",
-  outdir: "out",
-  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-  stdin: {
-    resolveDir: process.cwd(),
-    loader: "jsx",
-    contents: `
+const css = productionCSS();
+const fixture = await buildFixture(`
     import {createRoot} from "react-dom/client";
     import {HeadlessPage} from "./src/pages/HeadlessPage";
     import {setStoredToken} from "./src/lib/api";
@@ -72,10 +59,8 @@ const fixture = await build({
       inline={fromStream} returnToStream={fromStream}
       openDesktop={window.desktop && tool === "workspace" ? () => window.desktopOpens = (window.desktopOpens ?? 0) + 1 : undefined}
       device={{id:"demo",name:"Demo",os:"darwin"}} onClose={()=>window.didClose=true}/>);
-  `,
-  },
-});
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  `, { outdir: "out" });
+const browser = await launchBrowser();
 async function openTool(platform, tool = "terminal", desktop = false, workspaceFromDevices = false, hasTouch = false, dropNextSignal = false) {
   const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch });
   await page.addInitScript((value) => Object.defineProperty(navigator, "platform", { value }), platform);

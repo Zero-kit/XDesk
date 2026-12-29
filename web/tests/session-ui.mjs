@@ -1,12 +1,11 @@
 // Optional browser regression against the production build with local fixtures only.
 import { APP_VERSION, GITHUB_REPO } from "../src/lib/product.ts";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./ui-fixture.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ reducedMotion: "reduce", locale: "en-US" });
   page.setDefaultTimeout(4000);

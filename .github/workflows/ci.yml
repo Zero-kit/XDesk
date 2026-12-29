@@ -19,6 +19,14 @@ jobs:
   server:
     name: Go Server & Tests
     runs-on: ubuntu-latest
+    env:
+      FFMPEG_VERSION: '8.0'
+      FFMPEG_SHA256: b2751fccb6cc4c77708113cd78b561059b6fa904b24162fa0be2d60273d27b8e
+      FFMPEG_CONFIGURE: >-
+        --disable-autodetect --disable-everything --disable-programs --disable-doc
+        --disable-static --enable-shared --disable-avformat --disable-swscale
+        --disable-avfilter --disable-avdevice --disable-swresample --disable-debug
+        --disable-optimizations --disable-x86asm --enable-libopenh264 --enable-encoder=libopenh264
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash
@@ -59,10 +67,53 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
-      - name: Install Linux viewer CGO dependencies
+      - name: Install Linux viewer and encoder dependencies
+        id: media-deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config
+          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config cmake libopenh264-dev
+          digest=$(printf '%s\n' "$FFMPEG_SHA256" "$FFMPEG_CONFIGURE" "$ImageOS" \
+            "$(cc -dumpfullversion)" "$(pkg-config --modversion openh264)" | sha256sum)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache minimal FFmpeg libraries
+        uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: ${{ runner.temp }}/av
+          key: ffmpeg-${{ env.FFMPEG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.media-deps.outputs.digest }}
+
+      - name: Build minimal LGPL FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --show-error --silent --retry 3 --output ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+          echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf ffmpeg.tar.xz
+          cd "ffmpeg-$FFMPEG_VERSION"
+          read -ra flags <<< "$FFMPEG_CONFIGURE"
+          ./configure --prefix="$RUNNER_TEMP/av" "${flags[@]}"
+          make -j4 install
+
+      - name: Build and test the C11 encoder
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/av/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          cmake -S "$GITHUB_WORKSPACE/server/media/xdesk_media" -B "$RUNNER_TEMP/media" \
+            -DCMAKE_BUILD_TYPE=Release -DFFMPEG_ROOT="$RUNNER_TEMP/av" -DXDESK_TEST_OPENH264=ON
+          cmake --build "$RUNNER_TEMP/media"
+          ctest --test-dir "$RUNNER_TEMP/media" --output-on-failure --no-tests=error
+
+      - name: Check workflows and unused Go code across build targets
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          actionlint -shellcheck="" -pyflakes=""
+          cd server
+          staticcheck -checks=U1000 -matrix ./... <<'EOF'
+          linux: GOOS=linux GOARCH=amd64 CGO_ENABLED=1
+          fallback: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+          windows: GOOS=windows GOARCH=amd64 CGO_ENABLED=0
+          EOF
 
       - name: Go vet & unit tests (with race detector)
         working-directory: server
@@ -116,9 +167,16 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+          npm run knip
           npm test
           npm run build
           git diff --exit-code -- ../server/internal/webui/dist/.gitkeep
+
+      - name: Run Chromium regressions
+        working-directory: web
+        run: |
+          npx playwright install --with-deps chromium --only-shell
+          npm run test:ui
 
   client-rust:
     name: Tauri Rust (${{ matrix.os }})
@@ -138,6 +196,13 @@ jobs:
           git init --object-format="$format" .
           git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
           git checkout --detach "$GITHUB_SHA"
+
+      - name: Check macOS stereo resampling
+        if: runner.os == 'macOS'
+        run: |
+          clang -fobjc-arc -framework Foundation -framework AudioToolbox \
+            server/internal/hostagent/testdata/audio_resample.m -o "$RUNNER_TEMP/check-audio"
+          "$RUNNER_TEMP/check-audio"
 
       - uses: dtolnay/rust-toolchain@stable
 

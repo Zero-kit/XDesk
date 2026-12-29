@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/hostagent/winservice"
 )
 
 var (
@@ -386,7 +388,7 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 		defer procPrivacySetThreadDPI.Call(previousDPI)
 	}
 
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		if !IsPrivacyBlackoutActive() {
 			return
 		}

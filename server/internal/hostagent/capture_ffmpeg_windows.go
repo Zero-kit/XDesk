@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/encode"
+	"xdesk/server/internal/hostagent/winservice"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/windows"
@@ -91,7 +92,7 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 }
 
 func windowsGraphicsCaptureDesktop() bool {
-	desk := activeInputDesktopName()
+	desk := winservice.ActiveInputDesktopName()
 	return desk == "" || strings.EqualFold(desk, "Default")
 }
 
@@ -104,12 +105,12 @@ func canWarmWindowsOutput(d winOutput, fps int, encoder, desktop string) bool {
 // is opening. Verify the actual output (including HMONITOR, device name,
 // adapter and geometry) before letting its first frame reach the viewer.
 func windowsWarmPolicy(ctx context.Context, d winOutput, fps int, encoder string) *cliWarmPolicy {
-	if !canWarmWindowsOutput(d, fps, encoder, activeInputDesktopName()) {
+	if !canWarmWindowsOutput(d, fps, encoder, winservice.ActiveInputDesktopName()) {
 		return nil
 	}
 	return &cliWarmPolicy{
 		admit: func(context.Context) bool {
-			return !displayTransition.Load() && strings.EqualFold(activeInputDesktopName(), "Default")
+			return !displayTransition.Load() && strings.EqualFold(winservice.ActiveInputDesktopName(), "Default")
 		},
 		validate: func() bool {
 			if displayTransition.Load() || ctx.Err() != nil {
@@ -117,7 +118,7 @@ func windowsWarmPolicy(ctx context.Context, d winOutput, fps int, encoder string
 			}
 			current, err := findOutput(controls(ctx).display, nil)
 			return err == nil && reflect.DeepEqual(current, d) && !displayTransition.Load() &&
-				strings.EqualFold(activeInputDesktopName(), "Default")
+				strings.EqualFold(winservice.ActiveInputDesktopName(), "Default")
 		},
 	}
 }
@@ -288,14 +289,14 @@ func runWindowsFFmpegCandidate(
 	var stdout, stderr io.ReadCloser
 	var waitProc func()
 	var err error
-	desk := activeInputDesktopName()
+	desk := winservice.ActiveInputDesktopName()
 	if observer, _ := ctx.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver); observer != nil && observer.ready != nil &&
 		(displayTransition.Load() || !strings.EqualFold(desk, "Default")) {
 		return errOutputChanged
 	}
-	if serviceWorkerMode.Load() && desk != "" {
+	if windowsServiceWorker() && desk != "" {
 		log.Printf("[capture] launching ffmpeg (%s) on winsta0\\%s", cand.Name, desk)
-		stdout, stderr, waitProc, err = startProcessOnDesktop(candCtx, ffmpegPath, cand.Args, desk)
+		stdout, stderr, waitProc, err = winservice.StartProcessOnDesktop(candCtx, ffmpegPath, cand.Args, desk)
 		if err != nil {
 			return err
 		}

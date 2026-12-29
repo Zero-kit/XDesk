@@ -3,10 +3,12 @@ package hostagent
 import (
 	"context"
 	"errors"
+
 	"xdesk/server/internal/hostcredential"
 )
 
-func enrollHost(ctx context.Context, server, device, login string) (string, error) {
+// EnrollHost obtains a scoped grant at startup and during legacy service migration.
+func EnrollHost(ctx context.Context, server, device, login string) (string, error) {
 	var token string
 	err := retryHostStartup(ctx, "enroll host", func(ctx context.Context) error {
 		var err error

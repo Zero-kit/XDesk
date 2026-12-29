@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"log"
 	"time"
-	"xdesk/server/internal/hostagent/microphone"
 
 	"xdesk/server/internal/hostagent/controlwire"
+	"xdesk/server/internal/hostagent/microphone"
+	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 )
@@ -322,7 +323,7 @@ func (a *Agent) handleInputControl(ps *peerSession, kind string, pkt *controlwir
 			return
 		}
 		if pkt.Combo == "Ctrl+Alt+Del" {
-			if !SendCtrlAltDel() {
+			if !winservice.SendCtrlAltDel() {
 				notice, _ := messages.Marshal(map[string]any{"type": "shortcut.notice", "message": "secure_attention_unavailable"})
 				a.sendCtrlJSON(ps, notice)
 			}

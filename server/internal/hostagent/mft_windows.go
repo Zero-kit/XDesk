@@ -16,6 +16,7 @@ import (
 
 	"xdesk/server/internal/hostagent/encode"
 	"xdesk/server/internal/hostagent/wincom"
+	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -36,7 +37,7 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 	errCh := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
-		syncInputDesktop()
+		winservice.SyncInputDesktop()
 		hr, _, _ := wincom.InitializeEx.Call(0, 0)
 		if e := wincom.CheckHR("CoInitializeEx", hr); e != nil {
 			errCh <- e

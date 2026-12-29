@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"xdesk/server/internal/hostagent/hostlang"
 	"xdesk/server/internal/messages"
 )
 
@@ -413,7 +414,7 @@ func extensionSize(w, h int) (int, int) {
 func TestLocalLauncher(raw string) error {
 	items := launchCatalog(raw)
 	if len(items) != 1 {
-		return fmt.Errorf("%s", hostText("请选择一个有效应用", "Choose a valid app"))
+		return fmt.Errorf("%s", hostlang.Text("请选择一个有效应用", "Choose a valid app"))
 	}
 	return launchLocal(items[0])
 }

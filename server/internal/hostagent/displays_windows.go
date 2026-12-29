@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/hostagent/wincom"
+	"xdesk/server/internal/hostagent/winservice"
 
 	"golang.org/x/sys/windows"
 )
@@ -265,7 +266,7 @@ func injectMouseOnDisplay(id uint32, nx, ny float64) {
 	y := absoluteAxis(ny, d.top, d.Height, cache.bounds.Min.Y, cache.bounds.Dy())
 	const virtualDesk = 0x4000
 	in := mouseInputStruct{Type: inputMouse, Mi: mouseInput{Dx: x, Dy: y, DwFlags: mouseEventMove | mouseEventAbsolute | virtualDesk}}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
 }

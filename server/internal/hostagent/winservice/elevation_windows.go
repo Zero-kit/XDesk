@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package winservice
 
 import (
 	"crypto/rand"
@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/hostagent/hostlang"
 )
 
 const (
@@ -31,35 +33,58 @@ type serviceElevationRequest struct {
 
 type serviceElevationResult struct{ Error string }
 
-func writeServiceElevation(view []byte, value any) error {
+// The mapping belongs to this process. Copy a bounded snapshot before
+// decoding so JSON never aliases a view shared with the other helper.
+type elevationView uintptr
+
+func (view elevationView) store(data *[serviceElevationLimit]byte) error {
+	var n uintptr
+	if err := windows.WriteProcessMemory(windows.CurrentProcess(), uintptr(view), &data[0], serviceElevationLimit, &n); err != nil {
+		return err
+	}
+	if n != serviceElevationLimit {
+		return errors.New("short Windows service mapping write")
+	}
+	return nil
+}
+
+func (view elevationView) write(value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	if len(data) > len(view)-4 {
+	defer clear(data)
+	if len(data) > serviceElevationLimit-4 {
 		return errors.New("Windows service request too large")
 	}
-	clear(view)
-	binary.LittleEndian.PutUint32(view, uint32(len(data)))
-	copy(view[4:], data)
-	return nil
+	var snapshot [serviceElevationLimit]byte
+	defer clear(snapshot[:])
+	binary.LittleEndian.PutUint32(snapshot[:], uint32(len(data)))
+	copy(snapshot[4:], data)
+	return view.store(&snapshot)
 }
 
-func readServiceElevation(view []byte, out any) error {
-	length := int(binary.LittleEndian.Uint32(view))
-	if length <= 0 || length > len(view)-4 {
+func (view elevationView) read(out any) error {
+	var snapshot [serviceElevationLimit]byte
+	defer clear(snapshot[:])
+	var n uintptr
+	if err := windows.ReadProcessMemory(windows.CurrentProcess(), uintptr(view), &snapshot[0], serviceElevationLimit, &n); err != nil {
+		return err
+	}
+	length := int(binary.LittleEndian.Uint32(snapshot[:]))
+	if n != serviceElevationLimit || length <= 0 || length > serviceElevationLimit-4 {
 		return errors.New("invalid Windows service request")
 	}
-	return json.Unmarshal(view[4:4+length], out)
+	return json.Unmarshal(snapshot[4:4+length], out)
 }
 
-func withServiceElevationView(mapping windows.Handle, run func([]byte) error) error {
+func withServiceElevationView(mapping windows.Handle, run func(elevationView) error) error {
 	address, err := windows.MapViewOfFile(mapping, windows.FILE_MAP_WRITE, 0, 0, serviceElevationLimit)
 	if err != nil {
 		return err
 	}
 	defer windows.UnmapViewOfFile(address)
-	return run(unsafe.Slice((*byte)(unsafe.Pointer(address)), serviceElevationLimit))
+	return run(elevationView(address))
 }
 
 type serviceShellExecuteInfo struct {
@@ -129,13 +154,13 @@ func elevateServiceChange(exePath string, request serviceElevationRequest) error
 	if err != nil {
 		return err
 	}
-	return withServiceElevationView(mapping, func(view []byte) error {
-		if err := writeServiceElevation(view, request); err != nil {
+	return withServiceElevationView(mapping, func(view elevationView) error {
+		if err := view.write(request); err != nil {
 			return err
 		}
 		child, err := launchElevatedServiceAction(exePath, name)
 		if errors.Is(err, windows.ERROR_CANCELLED) {
-			return errors.New(hostText("已取消管理员授权", "Administrator approval was canceled"))
+			return errors.New(hostlang.Text("已取消管理员授权", "Administrator approval was canceled"))
 		}
 		if err != nil {
 			return err
@@ -146,9 +171,9 @@ func elevateServiceChange(exePath string, request serviceElevationRequest) error
 			return err
 		}
 		if status == uint32(windows.WAIT_TIMEOUT) {
-			return errors.New(hostText("等待系统服务操作超时", "Timed out waiting for the service operation"))
+			return errors.New(hostlang.Text("等待系统服务操作超时", "Timed out waiting for the service operation"))
 		}
-		defer clear(view)
+		defer view.store(&[serviceElevationLimit]byte{})
 		var code uint32
 		if err := windows.GetExitCodeProcess(child, &code); err != nil {
 			return err
@@ -157,7 +182,7 @@ func elevateServiceChange(exePath string, request serviceElevationRequest) error
 			return fmt.Errorf("Windows service helper exited with code %d", code)
 		}
 		var result serviceElevationResult
-		if err := readServiceElevation(view, &result); err != nil {
+		if err := view.read(&result); err != nil {
 			return err
 		}
 		if result.Error != "" {
@@ -167,7 +192,7 @@ func elevateServiceChange(exePath string, request serviceElevationRequest) error
 	})
 }
 
-func RunWindowsServiceElevationWorker(name string) error {
+func RunElevationWorker(name string) error {
 	suffix, ok := strings.CutPrefix(name, serviceElevationPrefix)
 	if !ok || len(suffix) < 26 || len(suffix) > 64 || strings.IndexFunc(suffix, func(c rune) bool {
 		return !(c >= 'A' && c <= 'Z' || c >= '2' && c <= '7')
@@ -183,9 +208,9 @@ func RunWindowsServiceElevationWorker(name string) error {
 	}
 	mapping := windows.Handle(handle)
 	defer windows.CloseHandle(mapping)
-	return withServiceElevationView(mapping, func(view []byte) error {
+	return withServiceElevationView(mapping, func(view elevationView) error {
 		var request serviceElevationRequest
-		if err := readServiceElevation(view, &request); err != nil {
+		if err := view.read(&request); err != nil {
 			return err
 		}
 		if request.Language == "en" {
@@ -197,13 +222,13 @@ func RunWindowsServiceElevationWorker(name string) error {
 		if err := applyElevatedServiceRequest(request); err != nil {
 			result.Error = err.Error()
 		}
-		return writeServiceElevation(view, result)
+		return view.write(result)
 	})
 }
 
 func applyElevatedServiceRequest(request serviceElevationRequest) error {
 	if request.Uninstall {
-		return UninstallWindowsService()
+		return Uninstall()
 	}
 	fields, err := serviceCommandFields(append([]string{"-service-run"}, request.Args...))
 	if err != nil || fields["-token"] != 0 || fields["-service-credential"] != 0 || request.Token == "" {
@@ -213,5 +238,5 @@ func applyElevatedServiceRequest(request serviceElevationRequest) error {
 	if err != nil {
 		return err
 	}
-	return InstallWindowsService(exePath, request.Args, request.Token, request.EndpointKey)
+	return Install(exePath, request.Args, request.Token, request.EndpointKey)
 }

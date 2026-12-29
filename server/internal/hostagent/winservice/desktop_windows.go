@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package winservice
 
 import (
 	"context"
@@ -13,15 +13,16 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func EnableServiceInputDesktop(on bool) {
-	serviceWorkerMode.Store(on)
-}
+// SetWorkerMode enables attachment to the active input desktop for a SYSTEM
+// worker. Interactive hosts must never follow a desktop switch.
+func SetWorkerMode(on bool) bool { return serviceWorkerMode.Swap(on) }
+
+func WorkerMode() bool { return serviceWorkerMode.Load() }
 
 func desktopNameOf(hDesk uintptr) string {
 	var buf [128]uint16
@@ -33,7 +34,7 @@ func desktopNameOf(hDesk uintptr) string {
 	return ""
 }
 
-func syncInputDesktop() error {
+func SyncInputDesktop() error {
 	if !serviceWorkerMode.Load() {
 		return nil
 	}
@@ -62,24 +63,24 @@ func syncInputDesktop() error {
 }
 
 // Existing input and overlay callers retain their best-effort behavior.
-func withInputDesktop(fn func()) {
+func WithInputDesktop(fn func()) {
 	if !serviceWorkerMode.Load() {
 		fn()
 		return
 	}
-	runOnInputDesktop(func(error) { fn() })
+	RunOnInputDesktop(func(error) { fn() })
 }
 
 // Pin thread-local desktop and GDI state, and report attachment failures.
-func runOnInputDesktop(fn func(error)) {
+func RunOnInputDesktop(fn func(error)) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	fn(syncInputDesktop())
+	fn(SyncInputDesktop())
 }
 
 // Both interactive hosts and service workers must identify the input desktop
 // before overlapping captures. Only a worker explicitly attaches a child to it.
-func activeInputDesktopName() string {
+func ActiveInputDesktopName() string {
 	const maximumAllowed = 0x02000000
 	const desktopAllAccess = 0x01FF
 	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, maximumAllowed)
@@ -93,9 +94,9 @@ func activeInputDesktopName() string {
 	return desktopNameOf(hDesk)
 }
 
-// startProcessOnDesktop launches a child process (such as ffmpeg.exe) explicitly attached to
+// StartProcessOnDesktop launches a child process (such as ffmpeg.exe) explicitly attached to
 // winsta0\<desktop> (e.g. winsta0\Winlogon) so DXGI ddagrab can capture the UAC Secure Desktop.
-func startProcessOnDesktop(ctx context.Context, exe string, args []string, desktop string) (io.ReadCloser, io.ReadCloser, func(), error) {
+func StartProcessOnDesktop(ctx context.Context, exe string, args []string, desktop string) (io.ReadCloser, io.ReadCloser, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err
 	}
@@ -207,32 +208,32 @@ func sessionLocked(sid uint32) bool {
 	return uintptr(size) >= unsafe.Sizeof(*info) && info.Level == 1 && info.SessionID == sid && info.Flags == 0 // WTS_SESSIONSTATE_LOCK
 }
 
-func LockWorkstation() error {
+// RequestSessionLock starts the asynchronous OS request and returns a probe
+// for the same session so the caller can verify completion before replying.
+func RequestSessionLock() (func() bool, error) {
 	service := serviceWorkerMode.Load()
 	var sid uint32
 	if service {
 		raw, _, _ := procWTSGetActiveConsole.Call()
 		sid = uint32(raw)
 		if sid == 0xffffffff {
-			return fmt.Errorf("no interactive console session")
+			return nil, fmt.Errorf("no interactive console session")
 		}
 	} else if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &sid); err != nil {
-		return err
+		return nil, err
 	}
 	locked := func() bool { return sessionLocked(sid) }
 	if locked() {
-		return nil
+		return locked, nil
 	}
 	if service {
 		if !lockActiveUserWorkstation(sid) {
-			return fmt.Errorf("could not launch LockWorkStation in session %d", sid)
+			return nil, fmt.Errorf("could not launch LockWorkStation in session %d", sid)
 		}
 	} else if ok, _, err := procLockWorkStation.Call(); ok == 0 {
-		return fmt.Errorf("LockWorkStation: %w", err)
+		return nil, fmt.Errorf("LockWorkStation: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	return verifySessionLock(ctx, locked)
+	return locked, nil
 }
 
 // LocalSystem must invoke LockWorkStation in the interactive user's session.
@@ -290,14 +291,14 @@ func lockActiveUserWorkstation(sid uint32) bool {
 	return true
 }
 
-func canSendCtrlAltDel() bool {
+func CanSendCtrlAltDel() bool {
 	return serviceWorkerMode.Load() && procSendSAS.Find() == nil
 }
 
 // SendCtrlAltDel triggers the real Windows Secure Attention Sequence (Ctrl+Alt+Del)
 // when running in SYSTEM service mode. Returns false in normal user mode.
 func SendCtrlAltDel() bool {
-	if !canSendCtrlAltDel() {
+	if !CanSendCtrlAltDel() {
 		return false
 	}
 	procSendSAS.Call(0) // AsUser = FALSE (service)

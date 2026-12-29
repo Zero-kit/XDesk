@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/hostnet"
+	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/rtcmedia"
 
@@ -75,7 +76,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		Chroma444 bool   `json:"chroma_444"`
 	}
 	_ = json.Unmarshal(env.Payload, &prefs)
-	nativeOnly := runtime.GOOS == "windows" && prefs.Codec == codecAV1 && nativeWindowsCapture(captureEncoderPreference(a.cfg.SessionSettings))
+	nativeOnly := runtime.GOOS == "windows" && prefs.Codec == codecAV1 && nativeWindowsCapture(winservice.EncoderPreference(a.cfg.SessionSettings))
 	codec := rtcCaptureCodec(offer.SDP, prefs.Codec, runtime.GOOS, isLinuxWayland(), nativeOnly)
 
 	a.ice.EnsureFresh(rootCtx, a.cfg.ServerURL, a.token, env.Candidate)

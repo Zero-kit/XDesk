@@ -265,7 +265,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 			retry := !isNativeGPUUnsupported(nativeErr) && (isDesktopSwitchError(nativeErr) || (hadNativeSuccess && nativeErr != nil))
 			if retry && nativeFailures < maxNativeFailures {
 				retryDelay := 400 * time.Millisecond
-				if serviceWorkerMode.Load() {
+				if windowsServiceWorker() {
 					retryDelay = 150 * time.Millisecond
 				}
 				if !waitHostContext(ctx, retryDelay) {
@@ -288,7 +288,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		// reader reports "video stream ended" only after its first sample.
 		if isDesktopSwitchError(ffErr) || ffErr == errOutputChanged || ffErr != nil && strings.Contains(ffErr.Error(), "video stream ended") {
 			retryDelay := 400 * time.Millisecond
-			if serviceWorkerMode.Load() {
+			if windowsServiceWorker() {
 				retryDelay = 150 * time.Millisecond
 			}
 			select {

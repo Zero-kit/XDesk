@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/displayprotocol"
+	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/messages"
 )
 
@@ -87,7 +88,7 @@ func (a *Agent) publishCaptureState(ps *peerSession, generation chan struct{}) {
 	snapshot := state
 	state.Type = "stream.state"
 	state.OS = runtime.GOOS
-	state.CanSendCAD = !ps.assistance() && canSendCtrlAltDel()
+	state.CanSendCAD = !ps.assistance() && winservice.CanSendCtrlAltDel()
 	state.TargetKbps = state.Bitrate
 	if ps.abr != nil && supportsAdaptiveBitrate(state.Pipeline) {
 		state.TargetKbps = ps.abr.Current()
@@ -272,7 +273,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32, displays 
 	if displayID == 0 && hz == 0 && runtime.GOOS != "linux" {
 		hz = PrimaryRefreshRate()
 	}
-	encoder := captureEncoderPreference(a.cfg.SessionSettings)
+	encoder := winservice.EncoderPreference(a.cfg.SessionSettings)
 	ps.capLock.Lock()
 	ps.activeDisplayID = displayID
 	ps.keyframes = make(chan struct{}, 1)

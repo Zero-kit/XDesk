@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package winservice
 
 import (
 	"errors"

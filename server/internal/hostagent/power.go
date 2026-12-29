@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/gamepad"
+	"xdesk/server/internal/hostagent/hostlang"
 
 	"github.com/gorilla/websocket"
 )
@@ -88,7 +89,7 @@ func executeMacPower(ctx context.Context, flag, verb string) error {
 	if os.Geteuid() == 0 {
 		out, err := exec.CommandContext(ctx, "/sbin/shutdown", flag, "now").CombinedOutput()
 		if err != nil {
-			return fmt.Errorf(hostText("系统电源命令失败：%v %s", "System power command failed: %v %s"), err, strings.TrimSpace(string(out)))
+			return fmt.Errorf(hostlang.Text("系统电源命令失败：%v %s", "System power command failed: %v %s"), err, strings.TrimSpace(string(out)))
 		}
 		return nil
 	}
@@ -103,15 +104,15 @@ func executeMacPower(ctx context.Context, flag, verb string) error {
 	detail := strings.TrimSpace(string(out))
 	switch {
 	case strings.Contains(detail, "-1743"):
-		return fmt.Errorf("%s", hostText(
+		return fmt.Errorf("%s", hostlang.Text(
 			"macOS 拒绝了自动化权限。请在「隐私与安全性 → 自动化」中允许 XDesk 控制 System Events",
 			"macOS denied Automation access. Allow XDesk to control System Events in Privacy & Security → Automation"))
 	case ctx.Err() != nil || strings.Contains(detail, "-1712"):
-		return fmt.Errorf("%s", hostText(
+		return fmt.Errorf("%s", hostlang.Text(
 			"macOS 电源请求超时。请解锁本机并处理未保存窗口或权限提示",
 			"macOS power request timed out. Unlock the host and check for unsaved documents or permission prompts"))
 	default:
-		return fmt.Errorf(hostText("macOS 电源请求失败：%v %s", "macOS power request failed: %v %s"), err, detail)
+		return fmt.Errorf(hostlang.Text("macOS 电源请求失败：%v %s", "macOS power request failed: %v %s"), err, detail)
 	}
 }
 
@@ -179,7 +180,7 @@ func (a *Agent) handleDevicePower(conn *websocket.Conn, action, id string) {
 			time.AfterFunc(10*time.Second, reopen)
 		}
 	} else {
-		err = fmt.Errorf("%s", hostText("系统正在处理电源操作", "A system power operation is already in progress"))
+		err = fmt.Errorf("%s", hostlang.Text("系统正在处理电源操作", "A system power operation is already in progress"))
 	}
 	if err != nil {
 		log.Printf("[command] power action=%s failed: %v", action, err)

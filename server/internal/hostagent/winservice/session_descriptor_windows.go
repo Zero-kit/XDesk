@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package winservice
 
 import (
 	"crypto/rand"
@@ -17,7 +17,7 @@ var procImpersonateSessionUser = advapi32Svc.NewProc("ImpersonateLoggedOnUser")
 
 // The service worker publishes in the interactive user's profile with that
 // user's permissions. In particular, rename and cleanup run under that token.
-func withSessionDescriptorUser(run func() error) error {
+func WithSessionUser(run func() error) error {
 	process := windows.GetCurrentProcessToken()
 	user, err := process.GetTokenUser()
 	if err != nil {
@@ -54,7 +54,7 @@ func withInteractiveSessionUser(sessionID uint32, run func() error) error {
 	return run()
 }
 
-func createSessionDescriptor(dir string) (*os.File, error) {
+func CreateSessionDescriptor(dir string) (*os.File, error) {
 	var token windows.Token
 	err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY, true, &token)
 	if err != nil {

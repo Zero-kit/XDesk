@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	"xdesk/server/internal/hostagent/winservice"
 )
 
 type monitoredSession struct {
@@ -45,8 +47,8 @@ func (a *Agent) startSessionMonitor() func() {
 		return noop
 	}
 	path := filepath.Join(dir, "host-sessions.json")
-	err = withSessionDescriptorUser(func() error {
-		descriptor, err := createSessionDescriptor(dir)
+	err = winservice.WithSessionUser(func() error {
+		descriptor, err := winservice.CreateSessionDescriptor(dir)
 		if err != nil {
 			return err
 		}
@@ -78,7 +80,7 @@ func (a *Agent) startSessionMonitor() func() {
 	go server.Serve(listener)
 	return func() {
 		_ = server.Close()
-		_ = withSessionDescriptorUser(func() error { return os.Remove(path) })
+		_ = winservice.WithSessionUser(func() error { return os.Remove(path) })
 	}
 }
 

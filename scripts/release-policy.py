@@ -27,7 +27,7 @@ SENSITIVE = (
     "*/data/ServerCertTrust.kt", "*/data/PrefsStore.kt", "*/data/XDeskApi.kt", "*/ui/LoginScreen.kt",
     "*/res/xml/network_security_config.xml", "server/pkg/mobilecore/mobilecore.go",
     "server/cmd/xdesk-host/main.go", "server/cmd/xdesk-viewer/main.go",
-    "server/internal/hostagent/service_device_identity.go", "server/internal/hostagent/service_windows.go",
+    "server/internal/hostagent/winservice/*", "server/internal/hostagent/host_credential.go",
     "server/internal/stream/*", "server/internal/displayprotocol/*", "server/internal/signaling/*",
     "server/internal/hostcredential/*", "server/internal/relaywire/*",
     "server/internal/relay/*", "server/internal/qstream/*", "server/internal/auth/*",

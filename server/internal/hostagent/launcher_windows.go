@@ -11,7 +11,7 @@ import (
 )
 
 func launchLocal(entry launchEntry) error {
-	token, err := consoleuser.Token(serviceWorkerMode.Load())
+	token, err := consoleuser.Token(windowsServiceWorker())
 	if err != nil {
 		return err
 	}

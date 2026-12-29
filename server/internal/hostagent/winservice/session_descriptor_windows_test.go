@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package winservice
 
 import (
 	"os"
@@ -11,7 +11,7 @@ import (
 )
 
 func TestSessionDescriptorUsesProtectedUserACL(t *testing.T) {
-	file, err := createSessionDescriptor(t.TempDir())
+	file, err := CreateSessionDescriptor(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,14 +14,14 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"xdesk/server/internal/endpointkey"
 
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/hostagent"
+	"xdesk/server/internal/hostagent/winservice"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
-
-	"xdesk/server/internal/hostagent"
 )
 
 func init() {
@@ -32,7 +32,7 @@ func init() {
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "-service-elevation-worker" {
-		if err := hostagent.RunWindowsServiceElevationWorker(os.Args[2]); err != nil {
+		if err := winservice.RunElevationWorker(os.Args[2]); err != nil {
 			log.Fatalf("[service] elevated helper failed: %v", err)
 		}
 		return
@@ -95,11 +95,11 @@ func main() {
 		_ = os.Unsetenv(key)
 	}
 	if *serviceCredential != "" && (*serviceRun || *serviceWorker) {
-		value, err := hostagent.ReadWindowsServiceCredential(*serviceCredential)
+		value, err := winservice.ReadCredential(*serviceCredential)
 		if err != nil {
 			log.Fatalf("[service] credential: %v", err)
 		}
-		*token, endpointKey = hostagent.SplitServiceCredential(value)
+		*token, endpointKey = winservice.SplitCredential(value)
 	}
 	if *gamepadCapability {
 		result := "unavailable\n"
@@ -126,7 +126,7 @@ func main() {
 		return
 	}
 	if *serviceUninstall {
-		if err := hostagent.UninstallWindowsService(); err != nil {
+		if err := winservice.Uninstall(); err != nil {
 			log.Fatalf("[service] uninstall failed: %v", err)
 		}
 		return
@@ -153,6 +153,10 @@ func main() {
 	if !*serviceRun && (*serviceWorker || *serviceInstall || *serviceSync != "" || *ppid > 0 || os.Getenv("XDESK_PARENT_PIPE") == "1" || *token != "") && !hostcredential.ForDevice(*token, *deviceID) {
 		log.Fatal("[host] matching device credential and -id required")
 	}
+	serviceBinding := winservice.Binding{
+		Server: *serverURL, Token: *token, EndpointKey: endpointKey, DeviceID: *deviceID, SettingsPath: *forwardSettings,
+		ServerPin: *serverPin, FreshLogin: *serviceSync == "login",
+	}
 	if *serviceSync != "" {
 		if *serviceSync != "login" && *serviceSync != "restore" {
 			log.Fatal("[service] invalid sync mode")
@@ -161,10 +165,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if err = hostagent.SyncWindowsService(exePath, hostagent.ServiceBinding{
-			Server: *serverURL, Token: *token, EndpointKey: endpointKey, DeviceID: *deviceID, SettingsPath: *forwardSettings,
-			ServerPin: *serverPin, FreshLogin: *serviceSync == "login",
-		}); err != nil {
+		if err = winservice.Sync(exePath, serviceBinding); err != nil {
 			log.Fatalf("[service] sync failed: %v", err)
 		}
 		return
@@ -219,21 +220,21 @@ func main() {
 		if err != nil {
 			log.Fatalf("[service] resolve executable failed: %v", err)
 		}
-		if err := hostagent.InstallWindowsService(exePath, buildWorkerArgs(), *token, endpointKey); err != nil {
+		if err := winservice.Install(exePath, buildWorkerArgs(), *token, endpointKey); err != nil {
 			log.Fatalf("[service] install failed: %v", err)
 		}
 		return
 	}
 	if *serviceRun {
-		hostagent.InitServiceLog()
-		if err := hostagent.RunAsWindowsService(buildWorkerArgs(), *serverURL, *token, *forwardSettings, *deviceID, *serviceCredential); err != nil {
+		winservice.InitLog()
+		if err := winservice.Run(buildWorkerArgs(), serviceBinding, *serviceCredential, hostagent.EnrollHost); err != nil {
 			log.Fatalf("[service] run failed: %v", err)
 		}
 		return
 	}
 	if *serviceWorker {
-		hostagent.InitServiceLog()
-		hostagent.EnableServiceInputDesktop(true)
+		winservice.InitLog()
+		winservice.SetWorkerMode(true)
 	}
 
 	if *token == "" && (*username == "" || *password == "") {
@@ -243,7 +244,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *serviceWorker {
-		if err := hostagent.WatchServiceParent(stop, *serviceStopEvent); err != nil {
+		if err := winservice.WatchParent(stop, *serviceStopEvent); err != nil {
 			log.Fatalf("[service] parent: %v", err)
 		}
 	}

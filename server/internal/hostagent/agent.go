@@ -19,6 +19,7 @@ import (
 
 	"xdesk/server/internal/hostagent/consent"
 	"xdesk/server/internal/hostagent/gamepad"
+	"xdesk/server/internal/hostagent/hostlang"
 	"xdesk/server/internal/hostagent/hostnet"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
@@ -159,7 +160,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if bootstrap {
 		var err error
-		a.token, err = enrollHost(ctx, a.cfg.ServerURL, a.cfg.DeviceID, a.token)
+		a.token, err = EnrollHost(ctx, a.cfg.ServerURL, a.cfg.DeviceID, a.token)
 		if err != nil {
 			return fmt.Errorf("enroll host: %w", err)
 		}
@@ -189,7 +190,7 @@ func (a *Agent) login(ctx context.Context) error {
 		"username":    a.cfg.Username,
 		"password":    a.cfg.Password,
 		"code":        a.cfg.FactorCode,
-		"device_name": a.cfg.DeviceName + hostText(" (被控端)", " (Host)"),
+		"device_name": a.cfg.DeviceName + hostlang.Text(" (被控端)", " (Host)"),
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.ServerURL+"/api/auth/login", bytes.NewReader(body))
 	if err != nil {

@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostagent
+package winservice
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"xdesk/server/internal/hostagent/hostlang"
 )
 
 // Hold an exclusive handle while changing the SCM command and its credential.
@@ -31,7 +33,7 @@ func lockServiceConfiguration() (func(), error) {
 	handle, err := windows.CreateFile(path, windows.GENERIC_READ|windows.READ_CONTROL,
 		0, attrs, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-		return nil, errors.New(hostText("系统服务正在更新，请稍后重试", "Service configuration is changing. Try again shortly"))
+		return nil, errors.New(hostlang.Text("系统服务正在更新，请稍后重试", "Service configuration is changing. Try again shortly"))
 	}
 	if err != nil {
 		return nil, err
@@ -98,7 +100,9 @@ func decodeServiceCredential(data []byte) (token string, legacy bool, err error)
 		return "", false, errors.New("invalid service credential length")
 	}
 	if !bytes.HasPrefix(data, []byte(serviceCredentialMagic)) {
-		if len(data) > serviceCredentialMaxBytes || bytes.IndexByte(data, 0) >= 0 {
+		// Pre-pairing installations stored exactly one token. A paired
+		// credential is accepted only inside the protected format.
+		if len(data) > serviceCredentialMaxBytes || bytes.IndexAny(data, "\x00\r\n") >= 0 {
 			return "", false, errors.New("invalid legacy service credential")
 		}
 		return string(data), true, nil
@@ -167,7 +171,7 @@ func createServiceCredential(token string) (string, error) {
 	return ref, nil
 }
 
-func ReadWindowsServiceCredential(ref string) (string, error) {
+func ReadCredential(ref string) (string, error) {
 	token, _, err := readServiceCredential(ref)
 	return token, err
 }

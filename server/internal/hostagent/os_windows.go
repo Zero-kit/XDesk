@@ -3,9 +3,12 @@
 package hostagent
 
 import (
+	"context"
 	"syscall"
-
+	"time"
 	"unsafe"
+
+	"xdesk/server/internal/hostagent/winservice"
 )
 
 var (
@@ -21,7 +24,6 @@ var (
 	procGetIconInfo              = user32.NewProc("GetIconInfo")
 	procSendInput                = user32.NewProc("SendInput")
 	procMapVirtualKeyW           = user32.NewProc("MapVirtualKeyW")
-	procLockWorkStation          = user32.NewProc("LockWorkStation")
 	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
 	procEnumDisplaySettings      = user32.NewProc("EnumDisplaySettingsW")
 	procLoadCursorW              = user32.NewProc("LoadCursorW")
@@ -44,6 +46,16 @@ var (
 	procGlobalLock               = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock             = kernel32.NewProc("GlobalUnlock")
 )
+
+func LockWorkstation() error {
+	locked, err := winservice.RequestSessionLock()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return verifySessionLock(ctx, locked)
+}
 
 type devModeW struct {
 	DmDeviceName         [32]uint16

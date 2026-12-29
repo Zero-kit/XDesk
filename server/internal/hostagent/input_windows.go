@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"xdesk/server/internal/hostagent/winservice"
 )
 
 const (
@@ -125,7 +127,7 @@ func InjectMouseRelative(dx, dy int) {
 			DwFlags: mouseEventMove | mouseEventMoveNoCoalesce,
 		},
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
 }
@@ -176,7 +178,7 @@ func InjectMouseButton(button int, down bool) {
 			DwFlags:   flags,
 		},
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
 }
@@ -185,7 +187,7 @@ func InjectMouseWheelXY(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		if dy != 0 {
 			in := mouseInputStruct{
 				Type: inputMouse,
@@ -240,7 +242,7 @@ func InjectKey(vk uint16, down bool) {
 			DwFlags: flags,
 		},
 	}
-	withInputDesktop(func() {
+	winservice.WithInputDesktop(func() {
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
 }
@@ -277,7 +279,7 @@ func InjectText(text string) {
 				})
 			}
 			if len(inputs) > 0 {
-				withInputDesktop(func() {
+				winservice.WithInputDesktop(func() {
 					_, _, _ = procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
 				})
 			}

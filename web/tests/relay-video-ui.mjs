@@ -42,6 +42,7 @@ try {
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.origin !== "http://localhost") return route.abort();
+    if (url.pathname === "/relay-audio.js") return route.fulfill({ path: "../server/internal/webui/dist/relay-audio.js", contentType: "text/javascript" });
     if (url.pathname === "/fixture.js") return route.fulfill({ contentType: "text/javascript", body: fixture.outputFiles[0].text });
     if (url.pathname === "/wsRelayWorker.ts") return route.fulfill({ path: assets + worker, contentType: "text/javascript" });
     if (url.pathname === "/api/auth/ws-ticket") return route.fulfill({ json: { ticket: "local" } });

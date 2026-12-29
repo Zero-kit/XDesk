@@ -1,5 +1,7 @@
 // Run after npm run build with the same Playwright setup as i18n-layout.mjs.
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
@@ -249,12 +251,23 @@ const fixture = await buildFixture(`
     };
 
   `);
+// Chromium can fetch worklet modules outside Playwright route interception.
+const micModule = readFileSync("../server/internal/webui/dist/mic-capture.js");
+const server = createServer((req, res) => {
+  if (req.url === "/mic-capture.js") {
+    res.writeHead(200, { "Content-Type": "text/javascript" });
+    return res.end(micModule);
+  }
+  res.writeHead(200, { "Content-Type": "text/html" });
+  res.end(`<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>`);
+});
 const browser = await launchBrowser();
 try {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const fixtureOrigin = `http://127.0.0.1:${server.address().port}`;
   const page = await browser.newPage({ viewport: { width: 800, height: 600 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(7000);
-  await page.context().route("**/*", route => route.fulfill({ contentType: "text/html", body:
-    `<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>` }));
   await page.addInitScript(() => {
     window.blockStreamStorage = true;
     window.blockedStreamWrites = [];
@@ -273,7 +286,7 @@ try {
   page.on("pageerror", error => {
     if (error.message.includes("Storage unavailable")) storageErrors.push(error.message);
   });
-  await page.goto("http://localhost/");
+  await page.goto(fixtureOrigin);
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   assert.deepEqual(await page.evaluate(() => [
     '{"type":"audio.prefs"}', '{"type":"system.power"}', "null", "{!", new Uint8Array([1]),
@@ -319,7 +332,7 @@ try {
   const popup = page.waitForEvent("popup");
   await button("Files").click();
   const files = await popup;
-  await files.waitForURL("http://localhost/?files=pc%2F1");
+  await files.waitForURL(fixtureOrigin + "/?files=pc%2F1");
   await files.evaluate(() => {
     window.transfer = "running";
     window.addEventListener("xdesk:activate-tool", () => window.activated = true);
@@ -376,7 +389,7 @@ try {
   const opening = page.waitForEvent("popup");
   await button("Remote terminal").click();
   const terminal = await opening;
-  await terminal.waitForURL("http://localhost/?terminal=pc%2F1");
+  await terminal.waitForURL(fixtureOrigin + "/?terminal=pc%2F1");
   await terminal.close();
   await page.setViewportSize({ width: 1090, height: 720 });
   for (const lang of ["zh-CN", "en-US"]) {
@@ -862,5 +875,6 @@ try {
     JSON.stringify({ borders, floatingColor, dockedColor, popupColor }),
   );
 } finally {
+  server.close();
   await browser.close();
 }

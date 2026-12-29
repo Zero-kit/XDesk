@@ -1,4 +1,3 @@
-export const MIC_CAPTURE_CODE = `
 // The AudioContext resamples at 16 kHz. Only a confirmed microphone
 // session connects a source. The output is intentionally silent.
 class XDeskMicCapture extends AudioWorkletProcessor {
@@ -30,4 +29,3 @@ class XDeskMicCapture extends AudioWorkletProcessor {
 }
 
 registerProcessor("xdesk-mic-capture", XDeskMicCapture);
-`;

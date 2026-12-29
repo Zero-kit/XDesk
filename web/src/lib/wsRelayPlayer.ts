@@ -21,6 +21,7 @@ interface WSRelayStats {
 }
 
 interface WSRelayPlayerOptions {
+  endpointKey: CryptoKey;
   sessionId: string;
   canvas: HTMLCanvasElement | null;
   replaceCanvas: () => HTMLCanvasElement | null;
@@ -277,7 +278,7 @@ export class WSRelayPlayer {
     const url = `${getWsBaseUrl()}/ws/relay?ticket=${encodeURIComponent(ticket)}&session_id=${encodeURIComponent(this.opts.sessionId)}&role=controller`;
     let ws: SecureRelay;
     try {
-      ws = new SecureRelay(url, this.opts.sessionId);
+      ws = new SecureRelay(url, "desktop/" + this.opts.sessionId, this.opts.endpointKey);
     } catch {
       this.failConnect(tr("relayUnavailable"));
       return;
@@ -336,8 +337,9 @@ export class WSRelayPlayer {
       }
     };
 
-    ws.onerror = () => {
+    ws.onerror = (authentication) => {
       if (this.closed) return;
+      if (authentication) return this.failConnect(tr("pairMismatch"));
       if (!opened) this.failConnect(tr("relayUnavailable"));
       else {
         this.close();

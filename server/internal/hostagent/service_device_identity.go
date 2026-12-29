@@ -87,7 +87,21 @@ func serviceWorkerDeviceArgs(workerArgs []string, deviceID string) []string {
 
 // ServiceBinding is submitted only after the desktop has registered this
 // device. A cached desktop login cannot replace another login's credentials.
+// Only the DPAPI-protected service credential may carry the endpoint key.
+// JWT and device tokens use the base64url alphabet and contain no newlines.
+func packServiceCredential(token, key string) string {
+	if key == "" {
+		return token
+	}
+	return token + "\n" + key
+}
+func SplitServiceCredential(value string) (string, string) {
+	token, key, _ := strings.Cut(value, "\n")
+	return token, key
+}
+
 type ServiceBinding struct {
+	EndpointKey                           string
 	Server, Token, DeviceID, SettingsPath string
 	ServerPin                             string
 	FreshLogin                            bool
@@ -146,6 +160,7 @@ func (b ServiceBinding) syncArgs(args []string, readCredential func(string) (str
 			return nil, err
 		}
 	}
+	oldToken, oldKey := SplitServiceCredential(oldToken)
 	scope := serviceAccountIdentityPath(b.Server, b.Token, b.SettingsPath)
 	// Restore may replace a revoked/legacy login only with a scoped grant
 	// for the already installed device, server and account.
@@ -154,7 +169,7 @@ func (b ServiceBinding) syncArgs(args []string, readCredential func(string) (str
 		scope != serviceAccountIdentityPath(args[fields["-server"]], oldToken, b.SettingsPath) {
 		return nil, errServiceBinding
 	}
-	if !legacy && oldToken == b.Token && args[id] == b.DeviceID {
+	if !legacy && oldKey == b.EndpointKey && oldToken == b.Token && args[id] == b.DeviceID {
 		return nil, nil
 	}
 	next := slices.Clone(args)
@@ -162,8 +177,8 @@ func (b ServiceBinding) syncArgs(args []string, readCredential func(string) (str
 	if tok != 0 {
 		ref = tok
 	}
-	if legacy || oldToken != b.Token {
-		value, err := storeCredential(b.Token)
+	if legacy || oldToken != b.Token || oldKey != b.EndpointKey {
+		value, err := storeCredential(packServiceCredential(b.Token, b.EndpointKey))
 		if err != nil {
 			return nil, err
 		}

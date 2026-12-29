@@ -16,7 +16,7 @@ func canSendCtrlAltDel() bool { return false }
 
 func SendCtrlAltDel() bool { return false }
 
-func InstallWindowsService(_ string, _ []string, _ string) error {
+func InstallWindowsService(_ string, _ []string, _, _ string) error {
 	return errors.New(hostText("仅 Windows 支持系统服务模式", "Service mode requires Windows"))
 }
 

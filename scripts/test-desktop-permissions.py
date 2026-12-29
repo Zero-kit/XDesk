@@ -41,7 +41,7 @@ class DesktopPermissions(unittest.TestCase):
             self.assertEqual("open_external_url" in granted, label == "tool-port_forward-x")
         self.assertEqual(commands("host-sessions"), PERMISSIONS["session-badge"])
         for name in ("start_host_agent", "install_windows_service", "install_update",
-                     "set_custom_server_url", "update_host_config", "install_virtual_driver"):
+                     "endpoint_pairing", "set_custom_server_url", "update_host_config", "install_virtual_driver"):
             self.assertIn(name, PERMISSIONS["manage-desktop"])
 
     def test_csp_starts_with_only_local_ipc(self):

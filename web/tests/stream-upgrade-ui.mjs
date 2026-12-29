@@ -6,6 +6,7 @@ const transportOptions = {
   plugins: [{
     name: "transport-fixture",
     setup(plugin) {
+      plugin.onLoad({filter:/pairing\.ts$/},()=>({contents:"export const controllerKey = async () => window.pairKey()"}));
       plugin.onResolve({ filter: /^\.\.\/lib\/wsRelayPlayer$/ }, ({ path }) => ({
         path, namespace: "transport-fixture",
       }));
@@ -42,6 +43,8 @@ const fixture = await buildFixture(`
       import { setLanguage } from "./src/i18n";
       import { VideoWatch } from "./src/lib/videoWatch";
       import { setStoredToken } from "./src/lib/api";
+      import { importEndpoint, endpointBits } from "./src/lib/endpointKey.ts";
+      window.pairKey = () => importEndpoint("xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
       setStoredToken("fixture");
       window.WebSocket = class {
         static OPEN = 1;
@@ -53,15 +56,21 @@ const fixture = await buildFixture(`
           queueMicrotask(() => this.onmessage({data: JSON.stringify(greeting)}));
         }
         close() { this.readyState = 3; this.onclose?.(); }
-        send(raw) {
+        async send(raw) {
           const msg = JSON.parse(raw);
           window.events.push(msg.type);
           if (msg.type === "relay.request") window.lastRelay = msg.payload;
           if (msg.type === "rtc.hangup") window.lastHangup = msg;
           if (msg.type === "rtc.offer") window.directSession = msg.session_id;
           if (msg.type === "rtc.offer") {
-            offers.push(msg.payload.codec);
-            window.lastOffer = msg.payload;
+            const bytes = Uint8Array.from(atob(msg.payload.sealed),c => c.charCodeAt(0));
+            const key = await crypto.subtle.importKey("raw", await endpointBits(await pairKey(),"signal"),"AES-GCM",false,["decrypt"]);
+            const plain = await crypto.subtle.decrypt({
+              name:"AES-GCM", iv:bytes.slice(0,12),
+              additionalData:new TextEncoder().encode("XDesk signal v1/rtc.offer/"+msg.session_id),
+            },key,bytes.slice(12));
+            window.lastOffer = JSON.parse(new TextDecoder().decode(plain));
+            offers.push(lastOffer.codec);
           }
         }
       };

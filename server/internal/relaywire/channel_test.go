@@ -5,18 +5,29 @@ import (
 	"testing"
 )
 
+const pairedKey = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+
 func pair(t *testing.T, otherID, secret string) (*Session, *Session) {
 	t.Helper()
 	a, _ := New(true)
 	b, _ := New(false)
 	ah, bh := a.Hello(), b.Hello()
-	if a.Accept(bh, "s", "invite") != nil || b.Accept(ah, otherID, secret) != nil {
+	if a.Accept(bh, "s", pairedKey) != nil || b.Accept(ah, otherID, secret) != nil {
 		t.Fatal("ECDH")
+	}
+	if _, err := a.Seal([]byte("\x03early")); err == nil {
+		t.Fatal("data before confirmation")
+	}
+	if otherID == "s" && secret == pairedKey {
+		proof, _ := b.Proof()
+		if err := a.Verify(proof); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return a, b
 }
 func TestRelayRecords(t *testing.T) {
-	a, b := pair(t, "s", "invite")
+	a, b := pair(t, "s", pairedKey)
 	proof, _ := a.Proof()
 	if b.Verify(proof) != nil || b.Verify(proof) == nil {
 		t.Fatal("proof replay")
@@ -43,14 +54,18 @@ func TestRelayRecords(t *testing.T) {
 	}
 }
 func TestRelayBindingAndDrop(t *testing.T) {
-	for _, v := range [][2]string{{"other", "invite"}, {"s", "wrong"}} {
+	for _, v := range [][2]string{{"other", pairedKey}, {"s", "xdp1_B" + pairedKey[6:]}} {
 		a, b := pair(t, v[0], v[1])
 		proof, _ := a.Proof()
 		if b.Verify(proof) == nil {
 			t.Fatal("other context accepted")
 		}
 	}
-	a, b := pair(t, "s", "invite")
+	a, b := pair(t, "s", pairedKey)
+	proof, _ := a.Proof()
+	if b.Verify(proof) != nil {
+		t.Fatal("proof")
+	}
 	a.Seal([]byte("\x01drop frame"))
 	frame, _ := a.Seal([]byte("\x01next frame"))
 	if _, err := b.Open(frame); err != nil {

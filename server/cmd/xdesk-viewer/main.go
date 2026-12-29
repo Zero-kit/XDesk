@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"xdesk/server/internal/endpointkey"
 
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
@@ -78,8 +79,10 @@ func main() {
 		}
 	}
 
-	if strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
-		fmt.Fprintln(os.Stderr, "usage: XDESK_TOKEN=<jwt> xdesk-viewer --server <url> --device-id <id>")
+	endpointKey := os.Getenv("XDESK_ENDPOINT_KEY")
+	_ = os.Unsetenv("XDESK_ENDPOINT_KEY")
+	if !endpointkey.Valid(endpointKey) || strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
+		fmt.Fprintln(os.Stderr, "usage: XDESK_ENDPOINT_KEY=<pairing> XDESK_TOKEN=<jwt> xdesk-viewer --server <url> --device-id <id>")
 		os.Exit(2)
 	}
 
@@ -115,6 +118,7 @@ func main() {
 
 	var sess *viewer.Session
 	sess = viewer.NewSession(viewer.Config{
+		EndpointKey:         endpointKey,
 		WaitForPresentation: true,
 		NativeFileClipboard: true,
 		ParallelDirect:      true,

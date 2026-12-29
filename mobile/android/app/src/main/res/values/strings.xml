@@ -556,4 +556,17 @@
     <string name="setup_token">Setup token</string>
     <string name="setup_token_hint">From the server administrator or startup logs</string>
     <string name="setup_unavailable">Setup token is invalid or setup is complete</string>
+    <string name="pairing_local">Show this device’s pairing key</string>
+    <string name="pairing_remote">Device pairing</string>
+    <string name="pairing_local_hint">Enter these three lines in order on a trusted controller. Anyone with this key and account access can view a shared screen. Keep it private.</string>
+    <string name="pairing_rotate">Generate a new key</string>
+    <string name="pairing_rotate_warning">The old key will stop working. Pair all controllers again with the new key.</string>
+    <string name="pairing_stop_first">Stop sharing before changing this key.</string>
+    <string name="pairing_import_hint">Get the key directly from the device you want to control. Verify the device ID and use a trusted channel. The key stays on this phone.</string>
+    <string name="pairing_invalid">Enter the 48-character key starting with %1$s.</string>
+    <string name="pairing_forget">Forget pairing</string>
+    <string name="pairing_forget_warning">Remove the key from this phone? You will need to import it again to reconnect.</string>
+    <string name="pairing_replace">Replace key</string>
+    <string name="pairing_required">Pair this device from its menu before connecting.</string>
+    <string name="pairing_store_failed">Cannot access the local pairing key. Check your device lock and try again.</string>
 </resources>

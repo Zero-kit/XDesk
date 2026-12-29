@@ -19,7 +19,7 @@ type relayChannel struct {
 	conn *relaywire.Conn
 }
 
-func DialRelay(ctx context.Context, server, token, id, role string) (FrameChannel, error) {
+func DialRelay(ctx context.Context, server, token, id, role, key string) (FrameChannel, error) {
 	if len(id) <= len(relayPrefix) || id[:len(relayPrefix)] != relayPrefix {
 		return nil, ErrProtocol
 	}
@@ -29,7 +29,7 @@ func DialRelay(ctx context.Context, server, token, id, role string) (FrameChanne
 	if err != nil {
 		return nil, err
 	}
-	secure, err := relaywire.Connect(ctx, conn, id, role == "host", "")
+	secure, err := relaywire.Connect(ctx, conn, "forward/"+id, role == "host", key)
 	if err != nil {
 		conn.Close()
 		return nil, err

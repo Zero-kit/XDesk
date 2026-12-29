@@ -7,12 +7,14 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"xdesk/server/internal/relaywire"
-	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
+
 	"xdesk/server/internal/auth"
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/store"
+	"xdesk/server/internal/stream"
 )
 
 func TestWSRelayPairingAndIsolation(t *testing.T) {
@@ -94,10 +96,22 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	a, _ := relaywire.New(true)
 	b, _ := relaywire.New(false)
 	ah, bh := a.Hello(), b.Hello()
-	if a.Accept(bh, "rel_1", "") != nil || b.Accept(ah, "rel_1", "") != nil {
+	key := endpointkey.Generate()
+	if a.Accept(bh, "desktop/rel_1", key) != nil || b.Accept(ah, "desktop/rel_1", key) != nil {
 		t.Fatal("key agreement")
 	}
-	payload, _ := a.Seal([]byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65, 1})
+	hostProof, err := a.Proof()
+	if err != nil || b.Verify(hostProof) != nil {
+		t.Fatal("host proof")
+	}
+	controllerProof, err := b.Proof()
+	if err != nil || a.Verify(controllerProof) != nil {
+		t.Fatal("controller proof")
+	}
+	payload, err := a.Seal([]byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := hostConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
 		t.Fatalf("host write binary: %v", err)
 	}
@@ -111,7 +125,10 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected relayed payload: mt=%d got=%v", mt, got)
 	}
 
-	inputPkt, _ := b.Seal([]byte{4, 1, 2, 3})
+	inputPkt, err := b.Seal([]byte{4, 1, 2, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := ctrlConn.WriteMessage(websocket.BinaryMessage, inputPkt); err != nil {
 		t.Fatalf("controller write input: %v", err)
 	}

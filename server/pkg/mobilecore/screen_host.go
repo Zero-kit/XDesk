@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
@@ -29,6 +30,7 @@ const shareAudioQueueFrames = 4
 
 // ScreenHostConfig configures a view-only mobile screen sharing host session.
 type ScreenHostConfig struct {
+	endpointKey  string
 	ServerURL    string
 	Token        string
 	DeviceID     string
@@ -43,6 +45,10 @@ type ScreenHostConfig struct {
 	Codec        string // "h264" | "h265" | "av1"
 	AudioEnabled bool
 }
+
+// SetEndpointKey deliberately has no exported field or getter. Generated
+// gomobile bindings include all exported fields in their Java toString.
+func (c *ScreenHostConfig) SetEndpointKey(key string) { c.endpointKey = key }
 
 // ScreenHostListener receives lifecycle and viewer callbacks for mobile screen sharing.
 type ScreenHostListener interface {
@@ -209,6 +215,12 @@ func (h *ScreenHost) Start() {
 	h.mu.Lock()
 	if h.started || h.closed {
 		h.mu.Unlock()
+		return
+	}
+	if !endpointkey.Valid(h.cfg.endpointKey) {
+		h.mu.Unlock()
+		h.notifyError(viewer.Localized("需要本机配对密钥", "This device needs a pairing key"))
+		h.notifyStatus("stopped")
 		return
 	}
 	h.started = true
@@ -550,12 +562,21 @@ func (h *ScreenHost) reserveViewerOffer(parent context.Context, env hostEnvelope
 }
 
 func (h *ScreenHost) startViewerOffer(parent context.Context, env hostEnvelope) {
-	if env.Type == "relay.request" {
+	switch env.Type {
+	case "rtc.offer", "quic.offer":
+		raw, err := endpointkey.Open(h.cfg.endpointKey, env.SessionID, env.Type, env.Payload)
+		if err != nil {
+			return
+		}
+		env.Payload = raw
+	case "relay.request":
 		// Screen sharing has no desktop tools. Reject these before reserving
 		// a viewer so a tool request cannot replace a live screen share.
 		if tool, valid := stream.RelayTool(env.Payload); !valid || tool != "" {
 			return
 		}
+	default:
+		return
 	}
 	ctx, offer := h.reserveViewerOffer(parent, env)
 	go func() {

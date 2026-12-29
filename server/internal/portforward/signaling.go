@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"xdesk/server/internal/endpointkey"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
@@ -40,18 +41,18 @@ type offer struct {
 }
 
 type HostSignaling struct {
-	host          *Host
-	server, token string
-	mu            sync.Mutex
-	active        map[hostSession]context.CancelFunc
-	send          func(Signal)
-	ice           func() []webrtc.ICEServer
+	host                       *Host
+	server, token, endpointKey string
+	mu                         sync.Mutex
+	active                     map[hostSession]context.CancelFunc
+	send                       func(Signal)
+	ice                        func() []webrtc.ICEServer
 }
 
 type hostSession struct{ from, id string }
 
-func NewHostSignaling(host *Host, server, token string, send func(Signal), ice func() []webrtc.ICEServer) *HostSignaling {
-	return &HostSignaling{host: host, server: server, token: token, send: send, ice: ice, active: make(map[hostSession]context.CancelFunc)}
+func NewHostSignaling(host *Host, server, token, endpointKey string, send func(Signal), ice func() []webrtc.ICEServer) *HostSignaling {
+	return &HostSignaling{host: host, endpointKey: endpointKey, server: server, token: token, send: send, ice: ice, active: make(map[hostSession]context.CancelFunc)}
 }
 
 // Handle is scoped to the host's current authenticated signaling connection.
@@ -118,6 +119,12 @@ func (s *HostSignaling) reply(msg Signal, kind string, payload any, err error) {
 	out := Signal{Type: kind, Purpose: Purpose, To: msg.From, SessionID: msg.SessionID}
 	if payload != nil {
 		out.Payload, _ = json.Marshal(payload)
+		if kind == "quic.answer" || kind == "rtc.answer" {
+			out.Payload, err = endpointkey.Seal(s.endpointKey, msg.SessionID, "forward."+kind, out.Payload)
+			if err != nil {
+				return
+			}
+		}
 	}
 	if err != nil {
 		out.Error = errorCode(err)
@@ -140,8 +147,19 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) (err error) {
 	}()
 	handshake, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
+	var routed struct {
+		Rule Rule            `json:"rule"`
+		Body json.RawMessage `json:"body"`
+	}
+	if json.Unmarshal(msg.Payload, &routed) != nil {
+		return ErrProtocol
+	}
+	body, err := endpointkey.Open(s.endpointKey, msg.SessionID, "forward."+msg.Type, routed.Body)
+	if err != nil {
+		return ErrProtocol
+	}
 	var req offer
-	if err := json.Unmarshal(msg.Payload, &req); err != nil || req.Rule == nil || req.Rule.ID == "" || !ValidProtocol(req.Rule.Protocol) {
+	if err := json.Unmarshal(body, &req); err != nil || req.Rule == nil || *req.Rule != routed.Rule || req.Rule.ID == "" || !ValidProtocol(req.Rule.Protocol) {
 		return ErrProtocol
 	}
 	ctx = context.WithValue(ctx, sessionRuleKey{}, sessionRule{id: req.Rule.ID, protocol: req.Rule.Protocol})
@@ -230,7 +248,7 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) (err error) {
 		}
 		answered = true
 		s.reply(msg, "port_forward.accepted", nil, nil)
-		wire, err := DialRelay(handshake, s.server, s.token, msg.SessionID, "host")
+		wire, err := DialRelay(handshake, s.server, s.token, msg.SessionID, "host", s.endpointKey)
 		if err != nil {
 			return err
 		}
@@ -239,14 +257,15 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) (err error) {
 }
 
 type controllerSignal struct {
-	conn       *websocket.Conn
-	id, target string
-	revoked    atomic.Bool
-	expired    atomic.Bool
-	writeMu    sync.Mutex
-	incoming   chan Signal
-	auditAck   chan struct{}
-	done       chan struct{}
+	endpointKey string
+	conn        *websocket.Conn
+	id, target  string
+	revoked     atomic.Bool
+	expired     atomic.Bool
+	writeMu     sync.Mutex
+	incoming    chan Signal
+	auditAck    chan struct{}
+	done        chan struct{}
 }
 
 func (s *controllerSignal) send(kind string, payload any) error {
@@ -257,6 +276,13 @@ func (s *controllerSignal) sendBefore(kind string, payload any, deadline time.Ti
 	msg := Signal{Type: kind, To: s.target, Purpose: Purpose, SessionID: s.id}
 	if payload != nil {
 		msg.Payload, _ = json.Marshal(payload)
+		if req, ok := payload.(offer); ok {
+			body, err := endpointkey.Seal(s.endpointKey, s.id, "forward."+kind, msg.Payload)
+			if err != nil {
+				return ErrProtocol
+			}
+			msg.Payload, _ = json.Marshal(map[string]any{"rule": req.Rule, "body": body})
+		}
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -329,15 +355,19 @@ func (s *controllerSignal) next(ctx context.Context, kind string) (Signal, error
 	}
 }
 
-func NewDialer(server, token string) DialTransport {
+func NewDialer(server, token string, lookup func(string) string) DialTransport {
 	return func(ctx context.Context, rule Rule) (Transport, error) {
+		key := lookup(rule.Device)
+		if !endpointkey.Valid(key) {
+			return nil, ErrProtocol
+		}
 		var lastErr error
 		for _, kind := range []string{"quic.offer", "rtc.offer", "relay.request"} {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			attempt, cancel := context.WithTimeout(ctx, 9*time.Second)
-			transport, err := connect(attempt, server, token, rule, kind)
+			transport, err := connect(attempt, server, token, key, rule, kind)
 			cancel()
 			if err == nil {
 				return transport, nil
@@ -351,12 +381,12 @@ func NewDialer(server, token string) DialTransport {
 	}
 }
 
-func connect(ctx context.Context, server, token string, rule Rule, kind string) (Transport, error) {
+func connect(ctx context.Context, server, token, key string, rule Rule, kind string) (Transport, error) {
 	random := make([]byte, 32)
 	if _, err := rand.Read(random); err != nil {
 		return nil, err
 	}
-	s := &controllerSignal{id: relayPrefix + hex.EncodeToString(random), target: rule.Device, incoming: make(chan Signal, 8), auditAck: make(chan struct{}, 1), done: make(chan struct{})}
+	s := &controllerSignal{endpointKey: key, id: relayPrefix + hex.EncodeToString(random), target: rule.Device, incoming: make(chan Signal, 8), auditAck: make(chan struct{}, 1), done: make(chan struct{})}
 	socket, err := stream.DialSignaling(ctx, stream.ControllerSignalURL(server), token)
 	if err != nil {
 		return nil, err
@@ -467,7 +497,7 @@ func (s *controllerSignal) connect(ctx context.Context, server, token, kind stri
 		if _, err := s.next(ctx, "port_forward.accepted"); err != nil {
 			return nil, err
 		}
-		wire, err := DialRelay(ctx, server, token, s.id, "controller")
+		wire, err := DialRelay(ctx, server, token, s.id, "controller", s.endpointKey)
 		if err != nil {
 			return nil, err
 		}
@@ -481,7 +511,8 @@ func (s *controllerSignal) answer(ctx context.Context, kind string) (offer, erro
 		return offer{}, err
 	}
 	var answer offer
-	if json.Unmarshal(msg.Payload, &answer) != nil {
+	body, err := endpointkey.Open(s.endpointKey, s.id, "forward."+kind, msg.Payload)
+	if err != nil || json.Unmarshal(body, &answer) != nil {
 		return offer{}, ErrProtocol
 	}
 	return answer, nil

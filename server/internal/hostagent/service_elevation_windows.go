@@ -22,10 +22,11 @@ const (
 )
 
 type serviceElevationRequest struct {
-	Uninstall bool
-	Args      []string
-	Token     string
-	Language  string
+	EndpointKey string
+	Uninstall   bool
+	Args        []string
+	Token       string
+	Language    string
 }
 
 type serviceElevationResult struct{ Error string }
@@ -212,5 +213,5 @@ func applyElevatedServiceRequest(request serviceElevationRequest) error {
 	if err != nil {
 		return err
 	}
-	return InstallWindowsService(exePath, request.Args, request.Token)
+	return InstallWindowsService(exePath, request.Args, request.Token, request.EndpointKey)
 }

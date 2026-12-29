@@ -140,8 +140,11 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 	requireForbidden(otherHost)
 	host := dial(route+"host", hostToken)
 	hostCh := make(chan *relaywire.Conn, 1)
-	go func() { c, _ := relaywire.Connect(t.Context(), host, "desktop-fixture", true, ""); hostCh <- c }()
-	receiver, err := relaywire.Connect(t.Context(), controller, "desktop-fixture", false, "")
+	go func() {
+		c, _ := relaywire.Connect(t.Context(), host, "desktop-fixture", true, relayTestPairingKey)
+		hostCh <- c
+	}()
+	receiver, err := relaywire.Connect(t.Context(), controller, "desktop-fixture", false, relayTestPairingKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,3 +294,5 @@ func TestSignalingRequiresExactlyOneRole(t *testing.T) {
 		}
 	}
 }
+
+const relayTestPairingKey = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"

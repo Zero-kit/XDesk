@@ -91,8 +91,8 @@ func TestAssistanceCrossAccountSingleUse(t *testing.T) {
 	ctrl := dial(stream.RelayURL(srv.URL, session, "controller"), helper)
 	sender := dial(route, host)
 	ready := make(chan *relaywire.Conn, 1)
-	go func() { c, _ := relaywire.Connect(t.Context(), sender, session, true, ""); ready <- c }()
-	receiver, err := relaywire.Connect(t.Context(), ctrl, session, false, "")
+	go func() { c, _ := relaywire.Connect(t.Context(), sender, session, true, relayTestPairingKey); ready <- c }()
+	receiver, err := relaywire.Connect(t.Context(), ctrl, session, false, relayTestPairingKey)
 	if err != nil {
 		t.Fatal(err)
 	}

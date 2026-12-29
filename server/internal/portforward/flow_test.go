@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/relaywire"
 )
 
 func TestSmallCreditReturnsAndPartialReads(t *testing.T) {
@@ -119,6 +121,7 @@ func TestConcurrentCreditWindowsMakeProgressBothWays(t *testing.T) {
 }
 
 func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
+	key := endpointkey.Generate()
 	payload := bytes.Repeat([]byte{0x37}, framePayload+5)
 	done := make(chan error, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +133,7 @@ func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
 		}
 		defer ws.Close()
 		_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-		secure, err := relaywire.Connect(r.Context(), ws, "hl_pf_flow", true, "")
+		secure, err := relaywire.Connect(r.Context(), ws, "forward/hl_pf_flow", true, key)
 		if err != nil {
 			done <- err
 			return
@@ -147,7 +150,7 @@ func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secure, err := relaywire.Connect(t.Context(), ws, "hl_pf_flow", false, "")
+	secure, err := relaywire.Connect(t.Context(), ws, "forward/hl_pf_flow", false, key)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/endpointkey"
 )
 
 func TestNativeProbeRecoversMissingDisplayOnly(t *testing.T) {
@@ -52,6 +54,7 @@ func TestNativeProbeFallsBackFromQUICToDirectRTC(t *testing.T) {
 			name = "input_during_handshake"
 		}
 		t.Run(name, func(t *testing.T) {
+			key := endpointkey.Generate()
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			host, err := webrtc.NewPeerConnection(webrtc.Configuration{})
@@ -99,10 +102,19 @@ func TestNativeProbeFallsBackFromQUICToDirectRTC(t *testing.T) {
 				for ws.ReadJSON(&msg) == nil {
 					switch msg.Type {
 					case "quic.offer":
-						_ = ws.WriteJSON(signalingMsg{Type: "quic.answer", SessionID: msg.SessionID})
+						if _, err := endpointkey.Open(key, msg.SessionID, msg.Type, msg.Payload); err != nil {
+							t.Error("invalid QUIC candidate offer")
+							return
+						}
+						// Authenticated but unusable QUIC answer forces WebRTC fallback.
+						reply, err := endpointkey.Seal(key, msg.SessionID, "quic.answer", json.RawMessage(`{}`))
+						if err != nil || ws.WriteJSON(signalingMsg{Type: "quic.answer", SessionID: msg.SessionID, Payload: reply}) != nil {
+							return
+						}
 					case "rtc.offer":
 						var offer webrtc.SessionDescription
-						if !msg.Candidate || msg.CandidateFor == "" || json.Unmarshal(msg.Payload, &offer) != nil || host.SetRemoteDescription(offer) != nil {
+						plain, err := endpointkey.Open(key, msg.SessionID, msg.Type, msg.Payload)
+						if err != nil || !msg.Candidate || msg.CandidateFor == "" || json.Unmarshal(plain, &offer) != nil || host.SetRemoteDescription(offer) != nil {
 							t.Error("invalid RTC candidate offer")
 							return
 						}
@@ -118,7 +130,10 @@ func TestNativeProbeFallsBackFromQUICToDirectRTC(t *testing.T) {
 							return
 						}
 						raw, _ := json.Marshal(host.LocalDescription())
-						_ = ws.WriteJSON(signalingMsg{Type: "rtc.answer", SessionID: msg.SessionID, Payload: raw})
+						sealed, err := endpointkey.Seal(key, msg.SessionID, "rtc.answer", raw)
+						if err != nil || ws.WriteJSON(signalingMsg{Type: "rtc.answer", SessionID: msg.SessionID, Payload: sealed}) != nil {
+							return
+						}
 					case "rtc.ice":
 						var ice webrtc.ICECandidateInit
 						if json.Unmarshal(msg.Payload, &ice) == nil {
@@ -130,7 +145,7 @@ func TestNativeProbeFallsBackFromQUICToDirectRTC(t *testing.T) {
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
 			presented := make(chan struct{}, 1)
-			root := NewSession(Config{ParallelDirect: true, ServerURL: srv.URL, DeviceID: "mac"}, Callbacks{
+			root := NewSession(Config{ParallelDirect: true, EndpointKey: key, ServerURL: srv.URL, DeviceID: "mac"}, Callbacks{
 				OnVideoFrame:     func([]byte, string) {},
 				OnVideoPresented: func() { presented <- struct{}{} },
 			})

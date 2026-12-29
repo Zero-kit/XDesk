@@ -457,7 +457,22 @@ try {
     assert.equal(await page.getByRole("dialog").getByText("Files", { exact: true }).count(), 0);
     if (method === "keyboard") await query.press("Enter");
     else await phoneRow.click();
+    if (method === "keyboard") {
+      const pairing = page.getByRole("dialog", { name:/Pair device/ });
+      await pairing.waitFor();
+      assert.equal(await page.locator("body").getAttribute("data-stream"),null);
+      const input = pairing.getByLabel("Enter the host pairing key");
+      await input.fill("xdh1.not-a-pairing.fixture");
+      await pairing.getByText("Save pairing").click();
+      await pairing.getByRole("alert").waitFor();
+      await input.fill("xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
+      await pairing.getByText("Save pairing").click();
+      await pairing.waitFor({state:"hidden"});
+    }
+    await page.waitForFunction(() => !!document.body.dataset.stream);
     const url = new URL(await page.locator("body").getAttribute("data-stream"));
+    assert.ok(!url.href.includes("xdp1_"));
+    assert.equal(await page.evaluate(() => JSON.stringify([localStorage,sessionStorage]).includes("xdp1_")),false);
     assert.equal(url.searchParams.get("stream"), "phone");
     assert.equal(url.searchParams.get("view"), "1");
     await page.evaluate(() => delete document.body.dataset.stream);

@@ -10,6 +10,7 @@ mod viewer_window;
 mod product;
 pub mod config;
 mod device_identity;
+mod pairing;
 pub mod host_manager;
 mod host_sessions;
 mod virtual_display;
@@ -174,6 +175,7 @@ async fn start_host_agent(
         let server_pin = config::server_pin(&cfg, &server);
         let resource_dir = app.path().resource_dir().ok();
         manager.start(HostLaunchParams {
+            endpoint_key: pairing::host_key(&server, &device_id)?,
             language: crate::i18n::locale(),
             launchers: cfg.launcher_args(),
             server_url: server,
@@ -429,6 +431,8 @@ pub fn run() {
             host_sessions::dismiss_host_session_badge, host_sessions::disable_host_session_badge,
             host_sessions::host_session_count,
             device_identity::local_device_identity,
+            pairing::endpoint_pairing,
+            pairing::controller_pairing,
             local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
             local_files::local_pin, local_files::local_unpin,

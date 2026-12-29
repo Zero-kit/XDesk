@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"xdesk/server/internal/endpointkey"
 
 	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
@@ -73,7 +75,14 @@ func main() {
 	forwardSettings := flag.String("port-forward-settings", "", "Desktop host settings file for port forwarding")
 	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
 	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
+	generateKey := flag.Bool("generate-endpoint-key", false, "Print a new endpoint pairing key and exit; keep it private")
 	flag.Parse()
+	if *generateKey {
+		fmt.Println(endpointkey.Generate())
+		return
+	}
+	endpointKey := os.Getenv("XDESK_ENDPOINT_KEY")
+	_ = os.Unsetenv("XDESK_ENDPOINT_KEY")
 	if *token == "" {
 		if *forwardController != "" {
 			*token = os.Getenv("XDESK_TOKEN")
@@ -90,7 +99,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("[service] credential: %v", err)
 		}
-		*token = value
+		*token, endpointKey = hostagent.SplitServiceCredential(value)
 	}
 	if *gamepadCapability {
 		result := "unavailable\n"
@@ -138,6 +147,9 @@ func main() {
 
 	// A previous SCM installation can exchange its legacy login once. Never
 	// give account credentials to desktop children, installers or workers.
+	if !*serviceRun && !endpointkey.Valid(endpointKey) {
+		log.Fatal("missing or invalid XDESK_ENDPOINT_KEY")
+	}
 	if !*serviceRun && (*serviceWorker || *serviceInstall || *serviceSync != "" || *ppid > 0 || os.Getenv("XDESK_PARENT_PIPE") == "1" || *token != "") && !hostcredential.ForDevice(*token, *deviceID) {
 		log.Fatal("[host] matching device credential and -id required")
 	}
@@ -150,7 +162,7 @@ func main() {
 			log.Fatal(err)
 		}
 		if err = hostagent.SyncWindowsService(exePath, hostagent.ServiceBinding{
-			Server: *serverURL, Token: *token, DeviceID: *deviceID, SettingsPath: *forwardSettings,
+			Server: *serverURL, Token: *token, EndpointKey: endpointKey, DeviceID: *deviceID, SettingsPath: *forwardSettings,
 			ServerPin: *serverPin, FreshLogin: *serviceSync == "login",
 		}); err != nil {
 			log.Fatalf("[service] sync failed: %v", err)
@@ -207,7 +219,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("[service] resolve executable failed: %v", err)
 		}
-		if err := hostagent.InstallWindowsService(exePath, buildWorkerArgs(), *token); err != nil {
+		if err := hostagent.InstallWindowsService(exePath, buildWorkerArgs(), *token, endpointKey); err != nil {
 			log.Fatalf("[service] install failed: %v", err)
 		}
 		return
@@ -262,6 +274,7 @@ func main() {
 		forwardHost = portforward.WatchSettings(ctx, *forwardSettings)
 	}
 	agent := hostagent.NewAgent(hostagent.Config{
+		EndpointKey:          endpointKey,
 		PortForward:          forwardHost,
 		SessionSettings:      *forwardSettings,
 		ServerURL:            *serverURL,

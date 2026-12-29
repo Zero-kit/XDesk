@@ -19,6 +19,7 @@ pub struct WinServiceStatus {
 #[derive(Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) struct HostLaunchParams {
+    pub(crate) endpoint_key: String,
     pub(crate) language: &'static str,
     pub(crate) server_url: String,
     pub(crate) server_pin: Option<String>,
@@ -89,6 +90,7 @@ fn service_command(params: &HostLaunchParams) -> Result<Command, String> {
         .env_remove("XDESK_USERNAME")
         .env_remove("XDESK_PASSWORD")
         .env_remove("XDESK_OTP")
+        .env("XDESK_ENDPOINT_KEY", &params.endpoint_key)
         .env("XDESK_HOST_CREDENTIAL", &params.token)
         .env("XDESK_SERVER_CERT_SHA256", params.server_pin.as_deref().unwrap_or_default())
         .arg("-server").arg(&params.server_url)
@@ -449,6 +451,7 @@ impl HostProcessManager {
             .env_remove("XDESK_USERNAME")
             .env_remove("XDESK_PASSWORD")
             .env_remove("XDESK_OTP")
+            .env("XDESK_ENDPOINT_KEY", &params.endpoint_key)
             .env("XDESK_HOST_CREDENTIAL", &params.token)
             .env("XDESK_SERVER_CERT_SHA256", params.server_pin.as_deref().unwrap_or_default())
             .env("XDESK_ENCODER", &params.encoder)
@@ -559,7 +562,7 @@ mod runtime_status_tests {
         let manager = HostProcessManager::default();
         let start = |hz| manager.start(HostLaunchParams {
             language: crate::i18n::locale(), server_url: "local".into(), server_pin: None,
-            token: "xdh1.test.fixture".into(), device_id: "id".into(), device_name: "host".into(),
+            endpoint_key: "fixture".into(), token: "xdh1.test.fixture".into(), device_id: "id".into(), device_name: "host".into(),
             launchers: "[]".into(), allow_terminal: false, disable_files: false,
             lock_on_disconnect: false, virtual_display: true, virtual_display_res: "1920x1080".into(),
             virtual_display_hz: hz, privacy_screen: false, encoder: "auto".into(), resource_dir: Some(dir.clone()),

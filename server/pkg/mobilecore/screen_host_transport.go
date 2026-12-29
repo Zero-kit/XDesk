@@ -8,15 +8,16 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"github.com/quic-go/quic-go"
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/rtcmedia"
 	"xdesk/server/internal/stream"
 )
@@ -69,12 +70,16 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 		"opus_datagrams": req.Opus,
 		"capabilities":   negotiated,
 	})
-	h.sendWS(hostEnvelope{
+	sealed, err := endpointkey.Seal(h.cfg.endpointKey, env.SessionID, "quic.answer", ansPayload)
+	if err != nil || !h.sendWSContext(sessCtx, hostEnvelope{
 		Type:      "quic.answer",
 		To:        env.From,
 		SessionID: env.SessionID,
-		Payload:   ansPayload,
-	})
+		Payload:   sealed,
+	}) {
+		cleanup()
+		return
+	}
 
 	cancel := offer.cancel
 	v := &shareViewer{
@@ -308,12 +313,19 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 	if err := pc.SetLocalDescription(ans); err != nil {
 		return
 	}
+	ansRaw, err := json.Marshal(ans)
+	if err != nil {
+		return
+	}
+	sealed, err := endpointkey.Seal(h.cfg.endpointKey, env.SessionID, "rtc.answer", ansRaw)
+	if err != nil {
+		return
+	}
 	attached = h.addViewer(sessCtx, v, pending)
 	if !attached {
 		return
 	}
-	ansRaw, _ := json.Marshal(ans)
-	if !signal.Answer(ansRaw) {
+	if !signal.Answer(sealed) {
 		h.removeViewer(v)
 	}
 }
@@ -346,7 +358,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 	if err != nil {
 		return
 	}
-	secure, err := relaywire.Connect(sessCtx, conn, env.SessionID, true, "")
+	secure, err := relaywire.Connect(sessCtx, conn, "desktop/"+env.SessionID, true, h.cfg.endpointKey)
 	if err != nil {
 		conn.Close()
 		return

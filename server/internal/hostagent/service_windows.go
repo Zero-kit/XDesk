@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+	"xdesk/server/internal/endpointkey"
 
 	"xdesk/server/internal/hostcredential"
 
@@ -81,14 +82,17 @@ func startWindowsService(s *mgr.Service) error {
 	return waitServiceState(s, svc.Running)
 }
 
-func InstallWindowsService(exePath string, workerArgs []string, token string) error {
+func InstallWindowsService(exePath string, workerArgs []string, token, key string) error {
+	if !endpointkey.Valid(key) {
+		return errServiceBinding
+	}
 	args := append([]string{"-service-run"}, workerArgs...)
 	fields, err := serviceCommandFields(args)
 	if err != nil || fields["-token"] != 0 || fields["-service-credential"] != 0 || fields["-id"] == 0 || !hostcredential.ForDevice(token, args[fields["-id"]]) {
 		return errServiceBinding
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		return elevateServiceChange(exePath, serviceElevationRequest{Args: workerArgs, Token: token})
+		return elevateServiceChange(exePath, serviceElevationRequest{Args: workerArgs, Token: token, EndpointKey: key})
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -100,7 +104,7 @@ func InstallWindowsService(exePath string, workerArgs []string, token string) er
 		return err
 	}
 	defer unlock()
-	ref, err := createServiceCredential(token)
+	ref, err := createServiceCredential(packServiceCredential(token, key))
 	if err != nil {
 		return err
 	}
@@ -162,7 +166,7 @@ func applyWindowsServiceCredential(s *mgr.Service, old, next, newRef string, syn
 }
 
 func SyncWindowsService(exePath string, binding ServiceBinding) error {
-	if !hostcredential.ForDevice(binding.Token, binding.DeviceID) {
+	if !endpointkey.Valid(binding.EndpointKey) || !hostcredential.ForDevice(binding.Token, binding.DeviceID) {
 		return errServiceBinding
 	}
 	m, err := mgr.Connect()

@@ -7,9 +7,12 @@ import (
 	"xdesk/server/internal/relaywire"
 )
 
-func workspacePeers(t *testing.T, hostID string) (*WorkspaceRelay, *relaywire.Session, []byte) {
+const mobilePairingKey = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+const otherPairingKey = "xdp1_AQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+
+func workspacePeers(t *testing.T, hostID, key string) (*WorkspaceRelay, *relaywire.Session, []byte) {
 	t.Helper()
-	client, err := NewWorkspaceRelay("hl_workspace")
+	client, err := NewWorkspaceRelay("hl_workspace", mobilePairingKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,14 +25,14 @@ func workspacePeers(t *testing.T, hostID string) (*WorkspaceRelay, *relaywire.Se
 		t.Fatalf("bad hello: %v len=%d", err, len(hello))
 	}
 	hostHello := host.Hello()
-	if err = host.Accept(hello, hostID, ""); err != nil {
+	if err = host.Accept(hello, hostID, key); err != nil {
 		t.Fatal(err)
 	}
 	return client, host, hostHello
 }
 
 func TestAndroidWorkspaceRelay(t *testing.T) {
-	client, host, hello := workspacePeers(t, "hl_workspace")
+	client, host, hello := workspacePeers(t, "workspace/hl_workspace", mobilePairingKey)
 	request := []byte("\x03{\"type\":\"workspace.list\"}")
 	if _, err := client.Seal(request); err == nil {
 		t.Fatal("accepted request before handshake")
@@ -87,7 +90,7 @@ func TestAndroidWorkspaceRelay(t *testing.T) {
 }
 
 func TestAndroidWorkspaceRejectMismatch(t *testing.T) {
-	client, host, hello := workspacePeers(t, "hl_other")
+	client, host, hello := workspacePeers(t, "workspace/hl_other", mobilePairingKey)
 	if _, err := client.Handshake(hello); err != nil {
 		t.Fatal(err)
 	}
@@ -97,5 +100,26 @@ func TestAndroidWorkspaceRejectMismatch(t *testing.T) {
 	}
 	if _, err = client.Handshake(proof); err == nil {
 		t.Fatal("accepted mismatching session ID")
+	}
+}
+
+func TestAndroidWorkspaceRequiresPairing(t *testing.T) {
+	for _, bad := range []string{"", "account.jwt.token", mobilePairingKey + "="} {
+		if _, err := NewWorkspaceRelay("hl_workspace", bad); err == nil {
+			t.Fatal("workspace accepted an invalid key")
+		}
+	}
+	for _, tc := range []struct{ mode, key string }{{"workspace", otherPairingKey}, {"desktop", mobilePairingKey}} {
+		client, host, hello := workspacePeers(t, tc.mode+"/hl_workspace", tc.key)
+		if _, err := client.Handshake(hello); err != nil {
+			t.Fatal(err)
+		}
+		proof, err := host.Proof()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = client.Handshake(proof); err == nil {
+			t.Fatal("workspace accepted a different device key or mode")
+		}
 	}
 }

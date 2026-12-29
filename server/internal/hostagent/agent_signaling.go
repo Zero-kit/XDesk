@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"xdesk/server/internal/endpointkey"
 
 	"xdesk/server/internal/hostagent/hostnet"
 	"xdesk/server/internal/hostagent/sysmetrics"
@@ -69,7 +70,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	defer hbCancel()
 	var forward *portforward.HostSignaling
 	if a.cfg.PortForward != nil && !a.cfg.ConfirmConnections {
-		forward = portforward.NewHostSignaling(a.cfg.PortForward, a.cfg.ServerURL, a.token, func(msg portforward.Signal) {
+		forward = portforward.NewHostSignaling(a.cfg.PortForward, a.cfg.ServerURL, a.token, a.cfg.EndpointKey, func(msg portforward.Signal) {
 			a.sendWS(signalingEnvelope{Type: msg.Type, Purpose: msg.Purpose, To: msg.To, SessionID: msg.SessionID,
 				Payload: msg.Payload, Error: msg.Error})
 		}, a.ice.Snapshot)
@@ -134,6 +135,13 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 					SessionID: env.SessionID, Error: portforward.ErrDisabled.Error()})
 			}
 			continue
+		}
+		if env.Type == "quic.offer" || env.Type == "rtc.offer" {
+			payload, err := endpointkey.Open(a.cfg.EndpointKey, env.SessionID, env.Type, env.Payload)
+			if err != nil {
+				continue
+			}
+			env.Payload = payload
 		}
 		switch env.Type {
 		case "device.preview.req":
@@ -235,6 +243,13 @@ func (a *Agent) sendWS(env signalingEnvelope) bool {
 }
 
 func (a *Agent) sendWSLocked(env signalingEnvelope) bool {
+	if env.Purpose != portforward.Purpose && (env.Type == "quic.answer" || env.Type == "rtc.answer") {
+		payload, err := endpointkey.Seal(a.cfg.EndpointKey, env.SessionID, env.Type, env.Payload)
+		if err != nil {
+			return false
+		}
+		env.Payload = payload
+	}
 	if a.ws == nil {
 		return false
 	}

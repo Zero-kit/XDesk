@@ -1,5 +1,5 @@
 import {
-  ArrowLeftRight, Download, Info, MoreHorizontal, PanelsTopLeft, Pencil, Power,
+  ArrowLeftRight, KeyRound, Download, Info, MoreHorizontal, PanelsTopLeft, Pencil, Power,
   RotateCw, SlidersHorizontal, Star, Tag, Trash2,
 } from "lucide-react";
 import { tr } from "../../i18n/index.ts";
@@ -18,6 +18,7 @@ interface DeviceActionMenuProps {
   onMenuChange: (open: boolean) => void;
   onToggleFavorite?: () => void;
   onDetails: () => void;
+  onPair: () => void;
   onRename: () => void;
   onEditMeta: () => void;
   onOpenTool: (tool: "workspace" | "port_forward") => void;
@@ -28,7 +29,7 @@ interface DeviceActionMenuProps {
 
 export function DeviceActionMenu({
   menuOpen, savingEdit, favorite, canUseWorkspace, canManageForwarding, canRemoteManage,
-  updateStatus, onMenuChange, onToggleFavorite, onDetails, onRename, onEditMeta, onOpenTool,
+  updateStatus, onMenuChange, onToggleFavorite, onDetails, onPair, onRename, onEditMeta, onOpenTool,
   onUpdatePolicy, onRequestCommand, onRequestDelete,
 }: DeviceActionMenuProps) {
   return (
@@ -48,6 +49,10 @@ export function DeviceActionMenu({
           <Star className={`w-3.5 h-3.5 shrink-0 text-muted-foreground  ${favorite ? "fill-current" : ""}`} />
           <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
         </DropdownMenuItem>}
+        <DropdownMenuItem onClick={onPair}>
+          <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>{tr("pairDevice")}</span>
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={onDetails}>
           <Info className="size-3.5 shrink-0 text-muted-foreground" />
           <span>{tr("deviceDetails")}</span>

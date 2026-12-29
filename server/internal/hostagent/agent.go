@@ -30,6 +30,7 @@ import (
 const Version = product.Version
 
 type Config struct {
+	EndpointKey          string
 	ConfirmConnections   bool
 	PortForward          *portforward.Host
 	SessionSettings      string

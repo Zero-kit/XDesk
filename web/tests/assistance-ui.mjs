@@ -9,6 +9,8 @@ const fixture = await buildFixture(`
   import { Assistance } from "./src/components/devices/Assistance";
   import { StreamPage } from "./src/pages/StreamPage";
   import { setStoredToken } from "./src/lib/api";
+  import {importEndpoint} from "./src/lib/endpointKey";
+  const fixture = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
   import { RelayKeys } from "./src/lib/secureRelay";
   import { DEFAULT_PREFS } from "./src/lib/prefs";
   import { setLanguage } from "./src/i18n";
@@ -38,7 +40,7 @@ const fixture = await buildFixture(`
       if (!this.keys) {
         this.keys = new RelayKeys();
         const hello = await this.keys.hello();
-        await this.keys.accept(data,this.id,"",true);
+        await this.keys.accept(data,"desktop/"+this.id,await importEndpoint(fixture),true);
         window.approve = () => this.onmessage({data: hello.buffer});
       } else if (!this.proof) {
         this.proof = await this.keys.open(data,true);
@@ -58,7 +60,9 @@ const fixture = await buildFixture(`
       prefs={DEFAULT_PREFS} iceServers={[]} assistanceCode={code} onDisconnect={() => setCode("")}/>;
   }
   createRoot(document.getElementById("root")).render(<Demo/>);
-`, { format: "esm" });
+`, { format:"esm",plugins:[{name:"local-invitation",setup(build) {
+    build.onLoad({filter:/pairing\.ts$/},()=>({contents:'export const controllerKey=async()=>null;export const localPairing=async()=>"assist_1800000000-0123456789abcdef0123456789abcdef.xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";'}));
+  }}] });
 const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
@@ -82,10 +86,11 @@ try {
   await page.locator("summary").click();
   await page.getByText("New invitation").click();
   await page.getByText(code).waitFor();
+  const full = await page.locator("output").innerText();
   await page.getByText("Revoke and end assistance").click();
   await page.getByText(code).waitFor({state:"detached"});
   assert.deepEqual(actions,["POST","DELETE"]);
-  await page.getByRole("textbox").fill(code.toLowerCase());
+  await page.getByRole("textbox").fill(full);
   await page.getByText("Offer assistance").click();
   await page.waitForFunction(() => !!window.approve);
   assert.equal(await page.evaluate(() => window.opened),undefined);
@@ -98,6 +103,7 @@ try {
   assert.equal(requests.length,1);
   assert.match(requests[0].session_id,/^assist_/);
   assert.deepEqual(requests[0].payload,{code});
+  assert.equal(await page.evaluate(() => JSON.stringify([messages,addresses]).includes("xdp1_")),false);
   assert.equal(await page.evaluate(code => JSON.stringify([addresses,localStorage,sessionStorage,location.href]).includes(code),code),false);
   assert.deepEqual(errors,[]);
   console.log("Invitation issue, revoke, approval wait, WebCrypto key confirmation and single-use disconnect passed.");

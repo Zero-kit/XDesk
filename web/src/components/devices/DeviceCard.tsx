@@ -48,6 +48,7 @@ interface DeviceCardProps {
   onOpenTool: (device: Device, tool: HeadlessMode) => void;
   onRefreshPreview: (id: string) => void;
   onMenuChange: (open: boolean) => void;
+  onPair: () => void;
   onStartRename: () => void;
   onRenameCancel: () => void;
   onStartEditMeta: () => void;
@@ -95,6 +96,7 @@ export function DeviceCard({
   onOpenTool,
   onRefreshPreview,
   onMenuChange,
+  onPair,
   onStartRename,
   onRenameCancel,
   onStartEditMeta,
@@ -336,7 +338,7 @@ export function DeviceCard({
               canUseWorkspace={canConnect && !isMobileDevice} canManageForwarding={canManageForwarding}
               canRemoteManage={canRemoteManage} updateStatus={policy?.latest_update_task_status}
               onMenuChange={onMenuChange} onToggleFavorite={onToggleFavorite}
-              onDetails={() => setDetailsOpen(true)}
+              onPair={onPair} onDetails={() => setDetailsOpen(true)}
               onRename={() => {
                 setRenameText(d.name);
                 onStartRename();

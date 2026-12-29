@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun LauncherDialog(
-    session: AuthSession, api: XDeskApi, device: DeviceItem, dismiss: () -> Unit, connect: () -> Unit,
+    session: AuthSession, api: XDeskApi, device: DeviceItem, endpointKey: String, dismiss: () -> Unit, connect: () -> Unit,
 ) {
     var apps by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     var message by remember { mutableStateOf(msgText(R.string.loading_apps)) }
@@ -49,7 +49,7 @@ internal fun LauncherDialog(
     val scope = rememberCoroutineScope()
     LaunchedEffect(device.id) {
         runCatching {
-            val list = api.workspace(session, device.id).getValue("apps").jsonArray
+            val list = api.workspace(session, device.id, endpointKey).getValue("apps").jsonArray
             apps = list.map { element ->
                 val item = element.jsonObject
                 item.string("id") to item.string("name")
@@ -80,7 +80,7 @@ internal fun LauncherDialog(
                         failed = false
                         message = msgText(R.string.requesting_launch)
                         scope.launch {
-                            val result = runCatching { api.workspace(session, device.id, id) }.getOrNull()
+                            val result = runCatching { api.workspace(session, device.id, endpointKey, id) }.getOrNull()
                             launchAccepted = result?.boolean("ok") == true
                             failed = !launchAccepted
                             message = result?.string("message")?.takeIf { it.isNotBlank() }

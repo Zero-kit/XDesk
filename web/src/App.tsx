@@ -1,3 +1,5 @@
+import { Pairing, type PairingTarget } from "./components/devices/Pairing";
+import { controllerKey } from "./lib/pairing";
 import { hdrCompatible } from "./lib/videoNegotiation";
 import { hostStatus, type WinServiceStatus } from "./lib/hostStatus";
 import { useDeviceList } from "./hooks/useDeviceList";
@@ -6,7 +8,7 @@ import { useSessionStartup } from "./hooks/useSessionStartup";
 import { UpdatePolicyContext, useUpdatePolicies } from "./hooks/useUpdatePolicies";
 import { useRemoteDesktopUpdate } from "./hooks/useRemoteDesktopUpdate";
 import { devicePreferencesEvent, preferencesForDevice, updateDevicePreference } from "./lib/devicePreferences";
-import { accountPreferenceFields, accountScope, accountSyncActive, accountSyncError, accountSyncLoaded,
+import { accountPreferenceFields, accountScope, accountSyncOwner, accountSyncActive, accountSyncError, accountSyncLoaded,
   openAccountSync, refreshAccountSync, subscribeAccountSync, updateAccountSync } from "./lib/accountSync";
 import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot, setLanguage, restoreLocalLanguage } from "./i18n/index.ts";
@@ -492,7 +494,17 @@ export function App() {
     return () => window.removeEventListener("xdesk:unauthorized", onUnauthorized);
   }, []);
 
-  const handleConnectDevice = (d: Pick<Device, "id" | "name" | "os"> & Partial<Pick<Device, "resolution" | "refresh_rate">>, viewOnly = false) => {
+  const [pairing,setPairing] = useState<PairingTarget>();
+  useEffect(() => setPairing(undefined), [preferenceScope]);
+  const withPairing = (device:PairingTarget["device"], resume:()=>void) => {
+    const current = () => preferenceScope && preferenceScope === accountSyncOwner();
+    void controllerKey(device.id).then(() => {
+      if (current()) resume();
+    }, () => {
+      if (current()) setPairing({ device, resume: () => { if (current()) resume(); } });
+    });
+  };
+  const handleConnectDevice = (d: Pick<Device, "id" | "name" | "os"> & Partial<Pick<Device, "resolution" | "refresh_rate">>, viewOnly = false) => withPairing(d, () => {
     updateDevicePreference(d.id, { connectedAt: Date.now() });
     const openStream = () => openDisplayWindow(mode, d, { viewOnly }).catch(() => setActiveStreamDevice({ ...d, viewOnly }));
     if (mode === "desktop") {
@@ -530,19 +542,19 @@ export function App() {
       return;
     }
     void openStream();
-  };
+  });
 
   const closeWindow = () => {
     if (mode === "desktop") void invokeTauri("close_current_window");
     else window.close();
   };
 
-  const handleOpenTool = (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => {
+  const handleOpenTool = (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => withPairing(device, () => {
     // Forwarding changes are restricted to dedicated desktop tool windows.
     void openToolWindow(mode, device, tool, { notify: tool === "port_forward" ? notify : undefined }).then((opened) => {
       if (!opened && tool !== "port_forward") setActiveToolTarget({ device, tool });
     });
-  };
+  });
 
   if (!authReady) {
     return (
@@ -666,6 +678,7 @@ export function App() {
   );
   return (
     <UpdatePolicyContext.Provider value={updatePolicies}>
+      {pairing && <Pairing {...pairing} close={() => setPairing(undefined)} />}
       <AppShell
         mode={mode}
         activeTab={activeTab}
@@ -687,6 +700,7 @@ export function App() {
           <div className="animate-page-enter">
             {activeTab === "devices" && (
               <DevicesPage
+                onPair={(device, local) => setPairing({device,local})}
                 mode={mode}
                 devices={devices}
                 loading={deviceListStatus === "loading"}

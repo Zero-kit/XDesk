@@ -663,8 +663,8 @@ class XDeskApi(
             parseApiObject(text).string("ticket")
         }
 
-    internal suspend fun workspace(session: AuthSession, device: String, appId: String? = null) =
-        clientFor(session.serverUrl).workspaceRequest(session, device, appId)
+    internal suspend fun workspace(session: AuthSession, device: String, endpointKey: String, appId: String? = null) =
+        clientFor(session.serverUrl).workspaceRequest(session, device, endpointKey, appId)
 
     // Do not send or consume state before a valid controller greeting.
     suspend fun watchDeviceStatus(

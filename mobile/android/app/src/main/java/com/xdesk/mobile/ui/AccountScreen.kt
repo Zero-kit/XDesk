@@ -60,6 +60,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AccountScreen(
     session: AuthSession,
+    localDeviceId: String,
     lanAction: LocalNetworkAction?,
     api: XDeskApi,
     health: HealthInfo?,
@@ -246,6 +247,10 @@ fun AccountScreen(
             AppUpdateSection()
         }
 
+        var pairingOpen by remember(session, localDeviceId) { mutableStateOf(false) }
+        if (pairingOpen) {
+            LocalPairingDialog(session, localDeviceId, shareState.sharing) { pairingOpen = false }
+        }
         // Screen Sharing (View-Only) Card
         ZincCard {
             Row(
@@ -288,6 +293,11 @@ fun AccountScreen(
                     }
                 }
             }
+            ZincButton(
+                onClick = { pairingOpen = true },
+                enabled = localDeviceId.isNotBlank(),
+                variant = ZincButtonVariant.Outline,
+            ) { Text(msgText(R.string.pairing_local)) }
             if (shareState.error.isNotEmpty()) {
                 Text(shareState.error, color = colors.danger, fontSize = 11.sp)
             }

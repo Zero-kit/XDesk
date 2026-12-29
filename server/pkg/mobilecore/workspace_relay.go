@@ -3,6 +3,7 @@ package mobilecore
 import (
 	"sync"
 
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/relaywire"
 )
 
@@ -13,18 +14,19 @@ type WorkspaceRelay struct {
 	mu       sync.Mutex
 	session  *relaywire.Session
 	sid      string
+	key      string
 	verified bool
 }
 
-func NewWorkspaceRelay(sid string) (*WorkspaceRelay, error) {
-	if sid == "" {
+func NewWorkspaceRelay(sid, key string) (*WorkspaceRelay, error) {
+	if sid == "" || !endpointkey.Valid(key) {
 		return nil, relaywire.ErrProtocol
 	}
 	session, err := relaywire.New(false)
 	if err != nil {
 		return nil, err
 	}
-	return &WorkspaceRelay{session: session, sid: sid}, nil
+	return &WorkspaceRelay{session: session, sid: sid, key: key}, nil
 }
 
 func (r *WorkspaceRelay) Hello() ([]byte, error) {
@@ -45,10 +47,10 @@ func (r *WorkspaceRelay) Handshake(packet []byte) ([]byte, error) {
 		return nil, relaywire.ErrProtocol
 	}
 	if r.sid != "" {
-		if err := r.session.Accept(packet, r.sid, ""); err != nil {
+		if err := r.session.Accept(packet, "workspace/"+r.sid, r.key); err != nil {
 			return nil, err
 		}
-		r.sid = ""
+		r.sid, r.key = "", ""
 		return r.session.Proof()
 	}
 	if err := r.session.Verify(packet); err != nil {

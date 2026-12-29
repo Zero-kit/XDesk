@@ -7,11 +7,13 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
-	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 	"github.com/quic-go/quic-go"
+
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/viewer/relayqueue"
 )
@@ -53,6 +55,7 @@ func TestReconnectOwnsPromotedRouteCleanup(t *testing.T) {
 
 func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 	t.Helper()
+	key := endpointkey.Generate()
 	flags := byte(1)
 	idr := []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 0x22}
 	delta := []byte{0, 0, 1, 0x41, 0x24}
@@ -112,7 +115,8 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 				Token string `json:"auth_token"`
 				Opus  bool   `json:"opus_datagrams"`
 			}
-			if json.Unmarshal(offer.Payload, &request) != nil || request.Token == "" {
+			plain, err := endpointkey.Open(key, offer.SessionID, offer.Type, offer.Payload)
+			if err != nil || json.Unmarshal(plain, &request) != nil || request.Token == "" {
 				t.Error("invalid QUIC authentication request")
 				return
 			}
@@ -125,7 +129,8 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 			case <-ctx.Done():
 				return
 			}
-			if conn.WriteJSON(signalingMsg{Type: "quic.answer", SessionID: offer.SessionID, Payload: raw}) != nil {
+			sealed, err := endpointkey.Seal(key, offer.SessionID, "quic.answer", raw)
+			if err != nil || conn.WriteJSON(signalingMsg{Type: "quic.answer", SessionID: offer.SessionID, Payload: sealed}) != nil {
 				return
 			}
 			hc, err := qstream.AcceptHost(ctx, listener, request.Token, func(raw []byte) {
@@ -160,7 +165,7 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 			return
 		}
 		defer conn.Close()
-		secure, err := relaywire.Connect(r.Context(), conn, r.URL.Query().Get("session_id"), true, "")
+		secure, err := relaywire.Connect(r.Context(), conn, "desktop/"+r.URL.Query().Get("session_id"), true, key)
 		if err != nil {
 			return
 		}
@@ -204,7 +209,7 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 	if hevc {
 		play = func([]int16) {}
 	}
-	root := NewSession(Config{ServerURL: server.URL, DeviceID: "test", ParallelDirect: true, WaitForPresentation: true}, Callbacks{
+	root := NewSession(Config{ServerURL: server.URL, EndpointKey: key, DeviceID: "test", ParallelDirect: true, WaitForPresentation: true}, Callbacks{
 		OnPCM: play,
 		OnVideoFrame: func(frame []byte, _ string) {
 			frames <- frame[len(frame)-1]

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"runtime"
 	"time"
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/relaywire"
 
 	"xdesk/server/internal/messages"
@@ -30,6 +31,18 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 	headless := mode != ""
+	scope := mode
+	if !headless {
+		scope = "desktop"
+	}
+	key := a.cfg.EndpointKey
+	if assist {
+		var err error
+		key, err = endpointkey.Assistance(key, env.SessionID, time.Now())
+		if err != nil {
+			return
+		}
+	}
 
 	relayURL := stream.RelayURL(a.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
@@ -40,7 +53,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	secure, err := relaywire.Connect(rootCtx, conn, env.SessionID, true, "")
+	secure, err := relaywire.Connect(rootCtx, conn, scope+"/"+env.SessionID, true, key)
 	if err != nil {
 		conn.Close()
 		return

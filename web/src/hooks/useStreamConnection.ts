@@ -1,3 +1,5 @@
+import { controllerKey } from "../lib/pairing";
+import { importEndpoint, parseInvitation, openAnswer, sealOffer } from "../lib/endpointKey.ts";
 import { icePath, WarmRouteDelay } from "../lib/routeTelemetry";
 import { directIceServers, offerCodec, type CodecSession } from "../lib/videoNegotiation";
 import { serverMessage } from "../i18n/errors.ts";
@@ -101,6 +103,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
   };
 
   const usageSession = useRef(0);
+  const paired = useRef<CryptoKey>();
+  const loadAttempt = useRef(0);
+  const invitation = p.assistanceCode ? parseInvitation(p.assistanceCode) : null;
   const firstFrame = useRef<{ peer: RTCPeerConnection; cancel: () => void }>();
   const closePeer = (pc: RTCPeerConnection | null) => {
     if (firstFrame.current?.peer === pc) {
@@ -197,7 +202,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     p.watchRef.current = new VideoWatch();
     const relayWatch = p.watchRef.current;
     nextProbeAt.current = performance.now() + 1000;
+    if (!paired.current) return;
     p.wsRelayRef.current = new WSRelayPlayer({
+      endpointKey: paired.current,
       sessionId: p.sessionIdRef.current,
       canvas: p.canvasRef.current,
       replaceCanvas: p.replaceCanvas,
@@ -245,6 +252,12 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         if (p.watchRef.current !== relayWatch) return;
         relayWatch.failed = true;
         if (p.assistanceCode) { retryConnection(sock, msg); return; }
+        if (msg === tr("pairMismatch")) {
+          p.retryRef.current.cancel();
+          p.setConnState("error");
+          p.setConnError(msg);
+          return;
+        }
         if (relayFirst.current && p.transportPrefRef.current === "auto") {
           relayFirst.current = false;
           startConnection();
@@ -267,7 +280,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
     const requested = sock.send({
       type: "relay.request",
-      payload: p.assistanceCode ? { code: p.assistanceCode } : latest.current.fixedProfile ? undefined : latest.current.relayPreferences(),
+      payload: p.assistanceCode ? { code: invitation?.code } : latest.current.fixedProfile ? undefined : latest.current.relayPreferences(),
       to: p.deviceId,
       session_id: p.sessionIdRef.current,
     });
@@ -275,6 +288,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
   };
 
   const openConnection = (probe = false) => {
+    const endpoint = paired.current;
+    if (!endpoint) return;
     if (!probe) {
       latest.current.stopMic();
       latest.current.cancelPendingPaste();
@@ -287,7 +302,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       p.socketRef.current?.close();
       closePeer(p.pcRef.current);
       if (p.videoRef.current) p.videoRef.current.srcObject = null;
-      p.sessionIdRef.current = p.assistanceCode ? "assist_" + crypto.randomUUID() : "rtc_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      p.sessionIdRef.current = invitation?.id ?? "rtc_" + crypto.randomUUID();
       p.wsRelayRef.current?.close();
       p.wsRelayRef.current = null;
       p.transportModeRef.current = "p2p";
@@ -306,7 +321,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
     const sock = new SignalingSocket("controller");
     const previous = p.socketRef.current;
-    const sessionID = probe ? "rtc_" + Math.random().toString(36).slice(2) + Date.now().toString(36) : p.sessionIdRef.current;
+    const sessionID = probe ? "rtc_" + crypto.randomUUID() : p.sessionIdRef.current;
     const routeWatch = probe ? new VideoWatch() : p.watchRef.current;
     let promoted = !probe;
     let abandoned = false;
@@ -684,17 +699,20 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           if (!active()) return;
           negotiated = offerCodec(pref, offer.sdp ?? "");
           if (!probe) rtcCodec.current = negotiated;
+          const description = {
+              type: offer.type, sdp: offer.sdp, codec: negotiated,
+              auto_av1: negotiated === "av1" && p.codecPrefRef.current === "auto",
+              chroma_444: !latest.current.fixedProfile && negotiated === "h264" && p.chroma444Ref.current,
+          };
+          const payload = await sealOffer(endpoint, sessionID, description);
+          if (!active()) return;
           const offered = sock.send({
             type: "rtc.offer",
             candidate: probe || undefined,
             candidate_for: probe ? p.sessionIdRef.current : undefined,
             to: p.deviceId,
             session_id: sessionID,
-            payload: {
-              type: offer.type, sdp: offer.sdp, codec: negotiated,
-              auto_av1: negotiated === "av1" && p.codecPrefRef.current === "auto",
-              chroma_444: !latest.current.fixedProfile && negotiated === "h264" && p.chroma444Ref.current,
-            },
+            payload,
           });
           if (!offered) {
             if (probe) abandonProbe();
@@ -712,9 +730,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
             }
           }, fallbackMs);
         } else if (msg.type === "rtc.answer" && msg.payload) {
-          await pc.setRemoteDescription(
-            new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit),
-          );
+          const answer = await openAnswer(endpoint, sessionID, msg.payload);
+          if (!active()) return;
+          await pc.setRemoteDescription(new RTCSessionDescription(answer));
           for (const candidate of earlyIce.splice(0)) {
             if (!active()) return;
             await pc.addIceCandidate(candidate);
@@ -752,7 +770,23 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     }
   };
 
-  const startConnection = () => openConnection();
+  const startConnection = () => {
+    const attempt = ++loadAttempt.current;
+    paired.current = undefined;
+    void (async () => {
+      try {
+        if (p.assistanceCode && !invitation) throw new Error("invalid_invitation");
+        const key = await (invitation ? importEndpoint(invitation.secret) : controllerKey(p.deviceId));
+        if (attempt !== loadAttempt.current) return;
+        paired.current = key;
+        openConnection();
+      } catch {
+        if (attempt !== loadAttempt.current) return;
+        p.setConnState("error");
+        p.setConnError(tr(p.assistanceCode ? "assistEnded" : "pairRequired"));
+      }
+    })();
+  };
 
   useEffect(() => {
     p.audioEnabledRef.current = p.audioOn;
@@ -772,6 +806,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     relayFirst.current = !p.assistanceCode && !p.fixedProfile;
     startConnection();
     return () => {
+      loadAttempt.current++;
+      paired.current = undefined;
       releaseStandby();
       p.retryRef.current.reset();
       probeCleanup.current?.();

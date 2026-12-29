@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"xdesk/server/internal/endpointkey"
 	cursorimg "xdesk/server/internal/viewer/cursor"
 
 	"context"
@@ -28,6 +29,7 @@ import (
 )
 
 type Config struct {
+	EndpointKey         string
 	WaitForPresentation bool
 	NativeFileClipboard bool
 	ParallelDirect      bool
@@ -251,7 +253,7 @@ type Session struct {
 }
 
 func randomSessionID() string {
-	var b [8]byte
+	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return "v_" + hex.EncodeToString(b[:])
 }
@@ -340,6 +342,13 @@ func (s *Session) StartAsync(parentCtx context.Context) {
 func (s *Session) run() error {
 	if s.closing.Load() || s.ctx.Err() != nil {
 		return nil
+	}
+	if !endpointkey.Valid(s.cfg.EndpointKey) {
+		s.cancel()
+		if s.cb.OnError != nil {
+			s.cb.OnError(Localized("需要有效的设备配对密钥，请先配对", "Pair this device with a valid key before connecting"))
+		}
+		return endpointkey.ErrPairing
 	}
 	defer s.stopRumble()
 	go s.mouseMoveLoop()
@@ -526,6 +535,13 @@ func (s *Session) runAttempt() error {
 		if msg.SessionID != "" && msg.SessionID != a.id {
 			continue
 		}
+		if msg.Type == "rtc.answer" || msg.Type == "quic.answer" {
+			payload, err := endpointkey.Open(s.cfg.EndpointKey, a.id, msg.Type, msg.Payload)
+			if err != nil {
+				continue
+			}
+			msg.Payload = payload
+		}
 		switch msg.Type {
 		case "quic.answer":
 			go s.handleQUICAnswer(a, msg.Payload)
@@ -686,6 +702,13 @@ func (s *Session) RemoteOS() string {
 }
 
 func (s *Session) sendSignaling(msg signalingMsg) {
+	if msg.Type == "rtc.offer" || msg.Type == "quic.offer" {
+		payload, err := endpointkey.Seal(s.cfg.EndpointKey, msg.SessionID, msg.Type, msg.Payload)
+		if err != nil {
+			return
+		}
+		msg.Payload = payload
+	}
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	if s.ws != nil && msg.SessionID == s.attempt.Load().id {

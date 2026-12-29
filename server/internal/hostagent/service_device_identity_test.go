@@ -287,3 +287,25 @@ func TestServiceRestoreOnlyReplacesLoginForSameScopedDevice(t *testing.T) {
 		t.Fatal("restore changed account")
 	}
 }
+
+func TestServiceKeyRotationUsesProtectedReference(t *testing.T) {
+	const key = "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	b := ServiceBinding{Server: "https://desk.example.com", Token: testServiceToken("owner", "s"), DeviceID: "dev_same", SettingsPath: filepath.Join(t.TempDir(), "host_config.json"), EndpointKey: key}
+	args := []string{"-service-run", "-server", b.Server, "-service-credential", "ref", "-id", b.DeviceID, "-port-forward-settings", b.SettingsPath}
+	stored := b.Token
+	read := func(string) (string, bool, error) { return stored, false, nil }
+	store := func(value string) (string, error) { stored = value; return "protected", nil }
+	next, err := b.syncArgs(args, read, store)
+	token, got := SplitServiceCredential(stored)
+	if err != nil || token != b.Token || got != key || len(next) != len(args) || next[4] != "protected" {
+		t.Fatal("pairing upgrade failed")
+	}
+	for _, v := range next {
+		if v == key || v == stored {
+			t.Fatal("secret in process arguments")
+		}
+	}
+	if next, err = b.syncArgs(next, read, store); err != nil || next != nil {
+		t.Fatal("unchanged key caused service restart")
+	}
+}

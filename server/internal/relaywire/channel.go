@@ -1,6 +1,6 @@
 // Package relaywire protects application data on a relay WebSocket.
-// Each connection uses a fresh ephemeral P-256 key. A shared invitation
-// secret optionally binds possession independently of the signaling server.
+// Each connection uses a fresh ephemeral P-256 key. A mandatory, out-of-band
+// pairing secret authenticates the ephemeral keys independently of signaling.
 package relaywire
 
 import (
@@ -17,6 +17,7 @@ import (
 	"errors"
 	"github.com/gorilla/websocket"
 	"time"
+	"xdesk/server/internal/endpointkey"
 	"xdesk/server/internal/stream"
 )
 
@@ -57,6 +58,7 @@ type Session struct {
 	host       bool
 	send, recv cipher.AEAD
 	tx, rx     [7]uint64
+	verified   bool
 }
 
 func New(host bool) (*Session, error) {
@@ -70,6 +72,10 @@ func (s *Session) Hello() []byte { return append([]byte{Hello}, s.private.Public
 func (s *Session) Accept(peer []byte, id, secret string) error {
 	if s.private == nil || id == "" || len(peer) != 66 || peer[0] != Hello || bytes.Equal(peer, s.Hello()) {
 		return ErrProtocol
+	}
+	psk, err := endpointkey.Relay(secret)
+	if err != nil {
+		return err
 	}
 	pub, err := ecdh.P256().NewPublicKey(peer[1:])
 	if err != nil {
@@ -87,7 +93,7 @@ func (s *Session) Accept(peer []byte, id, secret string) error {
 	salt.Write(host)
 	salt.Write(controller)
 	salt.Write([]byte(id))
-	material, err := hkdf.Key(sha256.New, append(shared, secret...), salt.Sum(nil), "XDesk relay v1", 64)
+	material, err := hkdf.Key(sha256.New, append(shared, psk...), salt.Sum(nil), "XDesk relay v2", 64)
 	if err != nil {
 		return err
 	}
@@ -183,12 +189,20 @@ func (s *Session) seal(lane, flags byte, data []byte) ([]byte, error) {
 	return s.send.Seal(b, nonce(b), data, b), nil
 }
 func (s *Session) Seal(data []byte) ([]byte, error) {
+	if !s.verified {
+		return nil, ErrProtocol
+	}
 	lane, flags := Class(data)
 	return s.seal(lane, flags, data)
 }
-func (s *Session) Proof() ([]byte, error) { return s.seal(Confirm, 0, []byte{1}) }
+func (s *Session) Proof() ([]byte, error) {
+	if s.tx[Confirm-Video] != 0 {
+		return nil, ErrProtocol
+	}
+	return s.seal(Confirm, 0, []byte{1})
+}
 func (s *Session) open(b []byte, proof bool) ([]byte, error) {
-	if s.recv == nil || !Valid(b) || b[0] == Hello || (b[0] == Confirm) != proof {
+	if proof == s.verified || s.recv == nil || !Valid(b) || b[0] == Hello || (b[0] == Confirm) != proof {
 		return nil, ErrProtocol
 	}
 	i := b[0] - Video
@@ -211,6 +225,7 @@ func (s *Session) Verify(b []byte) error {
 	if err != nil || !bytes.Equal(d, []byte{1}) {
 		return ErrProtocol
 	}
+	s.verified = true
 	return nil
 }
 func (s *Session) Open(b []byte) ([]byte, error) { return s.open(b, false) }
@@ -223,6 +238,9 @@ type Conn struct {
 }
 
 func Connect(ctx context.Context, c *websocket.Conn, id string, host bool, secret string) (*Conn, error) {
+	if !endpointkey.Valid(secret) {
+		return nil, endpointkey.ErrPairing
+	}
 	s, err := New(host)
 	if err != nil {
 		return nil, err

@@ -29,6 +29,7 @@ interface DevicesPageProps {
   serverVersion?: string;
   onRefresh: () => Promise<void>;
   onOpenHostSettings: () => void;
+  onPair: (device: Pick<Device,"id"|"name">, local?: boolean) => void;
   onAssist: (code: string) => void;
   onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => void;
@@ -43,6 +44,7 @@ export function DevicesPage({
   serverVersion,
   onRefresh,
   onOpenHostSettings,
+  onPair,
   onAssist,
   onConnect,
   onOpenTool,
@@ -276,6 +278,11 @@ export function DevicesPage({
           <Button size="xs" variant="ghost" className="ml-auto" onClick={onOpenHostSettings}>{tr("hostSettings")}</Button>
         </div>
       )}
+      {mode === "desktop" && localDeviceId && (
+        <Button size="xs" className="self-start" variant="secondary" onClick={() => onPair({id:localDeviceId,name:local?.name ?? tr("thisDevice")},true)}>
+          {tr("pairHost")}
+        </Button>
+      )}
       <Assistance local={local} onAssist={onAssist} />
       {hasRemoteDevices && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
@@ -406,6 +413,7 @@ export function DevicesPage({
                   policy={policies?.loadError ? undefined : byDevice.get(d.id)}
                   policyMessage={policyMessage}
                   onRegisterEl={previews.watch}
+                  onPair={() => onPair(d)}
                   onConnect={onConnect}
                   favorite={Boolean(preferences[d.id]?.favorite)}
                   onToggleFavorite={() => {

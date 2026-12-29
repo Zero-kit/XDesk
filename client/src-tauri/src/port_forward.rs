@@ -199,7 +199,7 @@ impl ForwardProcess {
     }
 }
 
-fn forward_account(server: &str, user_id: &str) -> String {
+pub(crate) fn forward_account(server: &str, user_id: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(server.trim().trim_end_matches('/').as_bytes());
     digest.update([0]);

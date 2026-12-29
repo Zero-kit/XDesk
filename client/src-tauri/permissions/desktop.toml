@@ -7,6 +7,7 @@ commands.allow = [
     "window_close",
     "window_toggle_maximize",
     "get_server_tls_state",
+    "controller_pairing",
     "get_device_info",
     "get_host_config",
 ]
@@ -76,6 +77,7 @@ commands.allow = [
     "install_windows_service",
     "linux_outputs",
     "local_device_identity",
+    "endpoint_pairing",
     "open_log_dir",
     "open_macos_privacy_settings",
     "probe_hardware_encoders",

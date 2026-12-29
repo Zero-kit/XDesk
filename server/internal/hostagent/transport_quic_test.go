@@ -15,12 +15,14 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/stun/v3"
 	"github.com/pion/webrtc/v4"
+
+	"xdesk/server/internal/endpointkey"
 )
 
 func TestQUICOfferReturnsWithoutWaitingWhenSignalingIsUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := Agent{}
+	a := Agent{cfg: Config{EndpointKey: endpointkey.Generate()}}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -104,7 +106,7 @@ func quicAnswerWhileRefreshing(t *testing.T, cached []webrtc.ICEServer) []string
 	defer conn.Close()
 	peer := <-sockets
 	defer peer.Close()
-	a := NewAgent(Config{ServerURL: srv.URL, DeviceID: "host"})
+	a := NewAgent(Config{ServerURL: srv.URL, EndpointKey: endpointkey.Generate(), DeviceID: "host"})
 	a.ws = conn
 	if cached != nil {
 		// Seed through the real API decoder rather than editing cache internals.
@@ -130,7 +132,8 @@ func quicAnswerWhileRefreshing(t *testing.T, cached []webrtc.ICEServer) []string
 		t.Fatalf("missed the viewer's QUIC answer deadline while ICE was pending: %v", err)
 	}
 	var payload struct{ Endpoints []string }
-	if answer.Type != "quic.answer" || json.Unmarshal(answer.Payload, &payload) != nil || len(payload.Endpoints) == 0 {
+	plain, err := endpointkey.Open(a.cfg.EndpointKey, offer.SessionID, answer.Type, answer.Payload)
+	if err != nil || answer.Type != "quic.answer" || json.Unmarshal(plain, &payload) != nil || len(payload.Endpoints) == 0 {
 		t.Fatal("missing QUIC endpoints")
 	}
 	return payload.Endpoints

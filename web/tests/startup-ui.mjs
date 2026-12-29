@@ -261,6 +261,7 @@ try {
       window.viewerRequests = [];
       window.__TAURI_INTERNALS__ = {
         async invoke(command, args) {
+          if (command === "controller_pairing" && args.deviceId === "win-remote") return "xdp1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
           if (command === "open_native_viewer") {
             window.viewerRequests.push(args.request);
             return true;

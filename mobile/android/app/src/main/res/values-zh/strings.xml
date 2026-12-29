@@ -556,4 +556,17 @@
     <string name="setup_token">初始化令牌</string>
     <string name="setup_token_hint">从服务端启动日志或部署者处获取</string>
     <string name="setup_unavailable">初始化令牌无效或已完成初始化</string>
+    <string name="pairing_local">查看本机配对密钥</string>
+    <string name="pairing_remote">设备配对</string>
+    <string name="pairing_local_hint">在可信控制端按顺序输入以下三行。持有密钥且有账号访问权限的人可以观看共享屏幕，请妥善保管。</string>
+    <string name="pairing_rotate">重新生成密钥</string>
+    <string name="pairing_rotate_warning">旧密钥将立即失效。所有控制端都需要使用新密钥重新配对。</string>
+    <string name="pairing_stop_first">停止共享后才能更换密钥。</string>
+    <string name="pairing_import_hint">请直接从目标设备获取密钥，核对设备 ID 后通过可信渠道导入。密钥只保存在本机。</string>
+    <string name="pairing_invalid">请输入以 %1$s 开头的 48 位配对密钥。</string>
+    <string name="pairing_forget">忘记配对</string>
+    <string name="pairing_forget_warning">从本机删除这台设备的密钥？下次连接时需要重新导入。</string>
+    <string name="pairing_replace">替换密钥</string>
+    <string name="pairing_required">请先在设备菜单中选择“设备配对”。</string>
+    <string name="pairing_store_failed">无法访问本机配对密钥，请检查设备锁后重试。</string>
 </resources>

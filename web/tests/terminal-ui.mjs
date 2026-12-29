@@ -62,6 +62,7 @@ const fixture = await buildFixture(`
   `, { outdir: "out", plugins: [{
     name: "terminal-transport-fixture",
     setup(build) {
+      build.onLoad({filter: /pairing\.ts$/}, () => ({ contents: "export const controllerKey = async () => ({})" }));
       build.onLoad({filter: /secureRelay\.ts$/}, () => ({
         contents: "export class SecureRelay { constructor(url) { return new WebSocket(url); } }",
       }));

@@ -36,6 +36,7 @@ func ControlMessage(code, argsJSON, fallback string) string {
 // Config holds connection and preference settings passed from Kotlin/Swift.
 // All fields use gomobile-compatible primitive types.
 type Config struct {
+	endpointKey      string
 	ServerURL        string
 	Token            string
 	DeviceID         string
@@ -59,6 +60,10 @@ type Config struct {
 	ABREnabled       bool
 	VideoLimitKbps   int
 }
+
+// SetEndpointKey deliberately has no exported field or getter. Generated
+// gomobile bindings include all exported fields in their Java toString.
+func (c *Config) SetEndpointKey(key string) { c.endpointKey = key }
 
 // Listener receives callbacks from the Go streaming engine.
 // Video frames are Annex B NALUs or low-overhead AV1 OBUs.
@@ -139,6 +144,7 @@ func NewSession(cfg *Config, listener Listener) *Session {
 		TransportMode:       transport,
 		ServerURL:           cfg.ServerURL,
 		Token:               cfg.Token,
+		EndpointKey:         cfg.endpointKey,
 		DeviceID:            cfg.DeviceID,
 		DeviceName:          cfg.DeviceName,
 		DeviceOS:            cfg.DeviceOS,

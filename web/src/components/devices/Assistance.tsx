@@ -1,3 +1,5 @@
+import { parseInvitation } from "../../lib/endpointKey.ts";
+import { localPairing } from "../../lib/pairing";
 import { useEffect, useState } from "react";
 import { tr } from "../../i18n/index.ts";
 import { assistanceInvite, type Device } from "../../lib/api";
@@ -10,7 +12,7 @@ export function Assistance({ local, onAssist }: { local?: Device; onAssist: (cod
   const [failed, setFailed] = useState(false);
   const available = local?.online && local.allow_remote_control;
   const secure = Boolean(globalThis.crypto?.subtle);
-  const code = entered.toUpperCase().replace(/[\s-]/g, "");
+  const code = entered.trim();
 
   useEffect(() => {
     if (!issued) return;
@@ -24,8 +26,10 @@ export function Assistance({ local, onAssist }: { local?: Device; onAssist: (cod
     setBusy(true);
     setFailed(false);
     try {
+      setIssued("");
+      const localSecret = revoke ? "" : await localPairing(local.id, "invite");
       const result = await assistanceInvite(local.id, revoke);
-      setIssued(result.code);
+      if (!revoke) setIssued(result.code + "." + localSecret);
     } catch {
       setFailed(true);
     } finally {
@@ -48,12 +52,12 @@ export function Assistance({ local, onAssist }: { local?: Device; onAssist: (cod
       {secure ? (
         <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={event => {
           event.preventDefault();
-          if (/^[A-Z2-7]{26}$/.test(code)) onAssist(code);
+          if (parseInvitation(code)) onAssist(code);
         }}>
           <Input aria-label={tr("assistCode")} placeholder={tr("assistCode")} autoComplete="off"
-            spellCheck={false} maxLength={48} value={entered} onChange={e => setEntered(e.target.value)}
+            spellCheck={false} maxLength={136} value={entered} onChange={e => setEntered(e.target.value)}
             className="min-w-0 max-w-xs font-mono" />
-          <Button size="xs" type="submit" disabled={!/^[A-Z2-7]{26}$/.test(code)}>{tr("assistJoin")}</Button>
+          <Button size="xs" type="submit" disabled={!parseInvitation(code)}>{tr("assistJoin")}</Button>
         </form>
       ) : <p className="mt-3" role="alert">{tr("assistSecure")}</p>}
     </details>

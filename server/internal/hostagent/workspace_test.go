@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/endpointkey"
+	"xdesk/server/internal/relaywire"
 )
 
 func TestLaunchCatalog(t *testing.T) {
@@ -87,7 +89,7 @@ func TestWorkspaceRelay(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	a := NewAgent(Config{ServerURL: srv.URL, Launchers: `[{"name":"Allowed","kind":"steam","target":"87654321"}]`})
+	a := NewAgent(Config{ServerURL: srv.URL, EndpointKey: endpointkey.Generate(), Launchers: `[{"name":"Allowed","kind":"steam","target":"87654321"}]`})
 	msg := signalingEnvelope{Type: "relay.request", From: "test", SessionID: "hl_test", Payload: json.RawMessage(`{"mode":"workspace"}`)}
 	slot := a.reservePeer(ctx, msg)
 	go a.connectPeer(slot, msg)
@@ -98,7 +100,7 @@ func TestWorkspaceRelay(t *testing.T) {
 		t.Fatal("relay connection timeout")
 	}
 	defer socket.Close()
-	secure, err := relaywire.Connect(ctx, socket, msg.SessionID, false, "")
+	secure, err := relaywire.Connect(ctx, socket, "workspace/"+msg.SessionID, false, a.cfg.EndpointKey)
 	if err != nil {
 		t.Fatal(err)
 	}

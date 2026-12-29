@@ -51,9 +51,9 @@ For WebRTC timing, queue recovery, and input behavior during route changes, see 
 
    Open XDesk at the LAN address (for example, `https://192.168.1.20:8080`) and select **Set up first administrator**. Use the latest one-time token marked `[setup]` in `docker compose logs xdesk-server`. Keep these logs private. You may supply a random `XDESK_SETUP_TOKEN` before startup to keep the token out of logs. New installations disable subsequent registration by default. If you use the generated certificate, compare its SHA-256 fingerprint with `docker compose logs xdesk-server` and [configure trust on each device](docs/deployment.md#同一端口使用-http-和-https). In the setup wizard, copy the LAN address for the other devices.
 
-2. **On the computer you want to control**, install XDesk for Windows, macOS or Linux from the [Download Center](https://zero-kit.github.io/XDesk/#download). Paste the server address, select **Test and save**, sign in and enable **Allow remote control from this account** under **Host settings**. Grant the system permissions shown for that computer.
+2. **On the computer you want to control**, install XDesk for Windows, macOS or Linux from the [Download Center](https://zero-kit.github.io/XDesk/#download). Paste the server address, select **Test and save**, sign in and enable **Allow remote control from this account** under **Host settings**. Grant the system permissions shown for that computer. In **My devices**, select **Host pairing key** and **Reveal key**. Transfer the key privately through a trusted channel independent of the XDesk server.
 
-3. **On the device you will control from**, open the same server address in your browser or enter it in the XDesk client. Sign in with the same account, find the host in **My devices**, and select **Connect**.
+3. **On the device you will control from**, open the same server address in your browser or enter it in the XDesk client. Sign in with the same account, find the host in **My devices**, and select **Connect**. On first use, verify the device ID and save its [pairing key](docs/user-guide.md#设备配对). Use HTTPS or localhost in a browser.
 
 The Linux host syncs up to 128 KiB of clipboard text per copy. For image formats, Windows Viewer text limits, and Linux clipboard prerequisites, see the [user guide](docs/user-guide.md).
 

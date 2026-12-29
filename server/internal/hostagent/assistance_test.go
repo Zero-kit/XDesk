@@ -3,11 +3,13 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+	"xdesk/server/internal/endpointkey"
 
 	"github.com/gorilla/websocket"
 
@@ -104,11 +106,16 @@ func TestAssistanceRelayEndsWithSignaling(t *testing.T) {
 	defer stop()
 	signal, cancelSignal := context.WithCancel(ctx)
 	defer cancelSignal()
-	a := NewAgent(Config{ServerURL: srv.URL, AllowTerminal: true, PrivacyScreen: true, LockOnDisconnect: true})
+	a := NewAgent(Config{EndpointKey: endpointkey.Generate(), ServerURL: srv.URL, AllowTerminal: true, PrivacyScreen: true, LockOnDisconnect: true})
 	// Exercise relay handshake, packet dispatch and shutdown without opening
 	// a real capture device or a local OS dialog during automated tests.
 	a.captures.drain(time.Second)
 	req := assistanceOffer()
+	req.SessionID = fmt.Sprintf("assist_%d-0123456789abcdef0123456789abcdef", time.Now().Unix()+300)
+	key, err := endpointkey.Assistance(a.cfg.EndpointKey, req.SessionID, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	slot := a.reservePeer(signal, req)
 	finished := make(chan struct{})
 	approved := make(chan struct{})
@@ -131,7 +138,7 @@ func TestAssistanceRelayEndsWithSignaling(t *testing.T) {
 	default:
 		t.Fatal("dialed before consent")
 	}
-	secure, err := relaywire.Connect(ctx, socket, req.SessionID, false, "")
+	secure, err := relaywire.Connect(ctx, socket, "desktop/"+req.SessionID, false, key)
 	if err != nil {
 		t.Fatal(err)
 	}

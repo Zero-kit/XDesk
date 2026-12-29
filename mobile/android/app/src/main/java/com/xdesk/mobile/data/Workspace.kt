@@ -15,11 +15,11 @@ import java.util.UUID
 
 // One short-lived, video-free request. Never replay a launch on reconnect.
 internal suspend fun OkHttpClient.workspaceRequest(
-    auth: AuthSession, device: String, appId: String? = null,
+    auth: AuthSession, device: String, endpointKey: String, appId: String? = null,
 ): JsonObject = withTimeout(15000L) {
     val base = auth.serverUrl.trimEnd('/').replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
     val sid = "hl_" + UUID.randomUUID().toString()
-    val cipher = Mobilecore.newWorkspaceRelay(sid)
+    val cipher = Mobilecore.newWorkspaceRelay(sid, endpointKey)
     val events = Channel<JsonObject>(16)
     fun emit(packet: JsonObject) {
         if (!events.trySend(packet).isSuccess) events.close()

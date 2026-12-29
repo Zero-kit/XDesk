@@ -396,6 +396,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     "account" -> AccountScreen(
                                         session = current,
+                                        localDeviceId = localDeviceId,
                                         lanAction = lanAction,
                                         api = api,
                                         health = health,

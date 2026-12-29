@@ -67,7 +67,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 				<-hostDone
 			}()
 			var incoming = make(chan portforward.Signal, 16)
-			hostControl := portforward.NewHostSignaling(host, ts.URL, hostToken, func(msg portforward.Signal) {
+			hostControl := portforward.NewHostSignaling(host, ts.URL, hostToken, relayTestPairingKey, func(msg portforward.Signal) {
 				select {
 				case incoming <- msg:
 				case <-ctx.Done():
@@ -127,7 +127,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			port := sharedForwardTestPort(t)
 			rule := portforward.Rule{Protocol: portforward.ProtocolTCP, ID: "rule", Device: device, TargetHost: "127.0.0.1", LocalPort: port, ListenAllIPv4: mode == "relay.request",
 				TargetPort: uint16(target.Addr().(*net.TCPAddr).Port)}
-			controller := portforward.NewController([]portforward.Rule{rule}, portforward.NewDialer(ts.URL, token), func([]portforward.Rule) error { return nil })
+			controller := portforward.NewController([]portforward.Rule{rule}, portforward.NewDialer(ts.URL, token, func(string) string { return relayTestPairingKey }), func([]portforward.Rule) error { return nil })
 			defer controller.Close("test_end")
 			if err := controller.Enable(ctx, rule.ID); err != nil {
 				t.Fatal(err)
@@ -407,7 +407,7 @@ func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, base
 		"target_port": target.Addr().(*net.TCPAddr).Port,
 	})
 	id := created["id"].(string)
-	controller := portforward.NewController(nil, portforward.NewDialer(baseURL, viewer), nil)
+	controller := portforward.NewController(nil, portforward.NewDialer(baseURL, viewer, func(string) string { return relayTestPairingKey }), nil)
 	defer controller.Close("test_end")
 	apply := func(mutation map[string]any) {
 		t.Helper()

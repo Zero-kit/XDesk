@@ -29,7 +29,7 @@ fn changes(old: &HostConfig, new: &HostConfig) -> Vec<&'static str> {
     labels
 }
 
-fn confirm(app: &tauri::AppHandle, message: String) -> Result<(), String> {
+pub(crate) fn confirm(app: &tauri::AppHandle, message: String) -> Result<(), String> {
     use std::sync::Mutex;
     static PROMPT: Mutex<()> = Mutex::new(());
     let _guard = PROMPT.try_lock().map_err(|_| "approval_pending")?;

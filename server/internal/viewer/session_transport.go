@@ -343,11 +343,11 @@ func (s *Session) startWSRelay(a *attempt) {
 		To:        s.cfg.DeviceID,
 		SessionID: a.id,
 	})
-	secure, err := relaywire.Connect(s.ctx, conn, a.id, false, "")
+	secure, err := relaywire.Connect(s.ctx, conn, "desktop/"+a.id, false, s.cfg.EndpointKey)
 	if err != nil {
 		conn.Close()
 		if s.live(a) {
-			s.reconnectAttempt(a, Localized("中继加密协商失败", "Relay encryption failed"))
+			s.reconnectAttempt(a, Localized("中继认证失败，请核对配对密钥和客户端版本", "Relay authentication failed. Check the pairing key and client versions."))
 		}
 		return
 	}

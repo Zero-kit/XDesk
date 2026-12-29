@@ -1,5 +1,7 @@
 package com.xdesk.mobile.share
 
+import com.xdesk.mobile.data.AuthSession
+import com.xdesk.mobile.data.EndpointPairing
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.Manifest
@@ -201,7 +203,7 @@ class ScreenShareService : Service() {
                         stopSelfResult(startId)
                         return@post
                     }
-                    startSharing(startId, resultCode, resultData, session.serverUrl, session.token, deviceId, deviceName, prefCodec, shareAudio, profile)
+                    startSharing(startId, resultCode, resultData, session, deviceId, deviceName, prefCodec, shareAudio, profile)
                 }
             }
         }
@@ -380,8 +382,7 @@ class ScreenShareService : Service() {
         startId: Int,
         resultCode: Int,
         resultData: Intent,
-        serverUrl: String,
-        token: String,
+        session: AuthSession,
         deviceId: String,
         deviceName: String,
         prefCodec: String,
@@ -391,6 +392,8 @@ class ScreenShareService : Service() {
         stopSharing()
         val currentGeneration = generation
         try {
+            val pairing = runCatching { EndpointPairing.local(this, session, deviceId) }.getOrNull()
+                ?: error(msgText(R.string.pairing_store_failed))
             val metrics = resources.displayMetrics
             activeProfile = profile
             activeDpi = metrics.densityDpi.coerceAtLeast(160)
@@ -464,8 +467,9 @@ class ScreenShareService : Service() {
                 }
             }
             val cfg = ScreenHostConfig().apply {
-                setServerURL(serverUrl)
-                setToken(token)
+                setServerURL(session.serverUrl)
+                setToken(session.token)
+                setEndpointKey(pairing)
                 setDeviceID(deviceId)
                 setDeviceName(deviceName)
                 setOS("Android ${Build.VERSION.RELEASE}")

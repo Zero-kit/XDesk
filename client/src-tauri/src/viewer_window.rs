@@ -334,6 +334,8 @@ fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> 
     let Some(bin) = resolve_sidecar_binary(app, "xdesk-viewer") else {
         return Ok(None);
     };
+    let endpoint_key = crate::pairing::controller_key(account_scope.as_deref().unwrap_or(""), &device_id)?
+        .ok_or("endpoint_pairing_required")?;
     let log_dir = HostProcessManager::state_dir();
     let _ = std::fs::create_dir_all(&log_dir);
     let log_path = log_dir.join("viewer.log");
@@ -374,6 +376,7 @@ fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> 
         "--fps",
         &fps_cap.to_string(),
     ])
+    .env("XDESK_ENDPOINT_KEY", endpoint_key)
     .env("XDESK_TOKEN", &token)
     .env("XDESK_VIEWER_ACCOUNT_SCOPE", account_scope.as_deref().unwrap_or(""))
     .env("XDESK_DEVICE_OS", &device_os)

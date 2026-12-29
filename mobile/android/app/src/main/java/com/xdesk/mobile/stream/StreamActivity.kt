@@ -1,5 +1,6 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.data.EndpointPairing
 import com.xdesk.mobile.data.parseApiObject
 import com.xdesk.mobile.data.int
 import com.xdesk.mobile.data.long
@@ -656,6 +657,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val login = activeLogin() ?: return finish()
         val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
         val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty()
+        // Resolve against the current login on every reconnect. Activity intents
+        // and saved state only identify the device and session.
+        val pairing = runCatching { EndpointPairing.remote(this, login, deviceId) }.getOrNull()
+        if (pairing == null) {
+            Toast.makeText(this, msgText(R.string.pairing_required), Toast.LENGTH_LONG).show()
+            return finish()
+        }
         StreamKeepAliveService.start(this, deviceName)
         val prefs = prefsStore.loadStreamPrefs(deviceId)
         hudPrefs = prefs
@@ -672,6 +680,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val cfg = Config().apply {
             setServerURL(login.serverUrl)
             setToken(login.token)
+            setEndpointKey(pairing)
             setDeviceID(deviceId)
             setDeviceName(deviceName)
             setDeviceOS(deviceOs)

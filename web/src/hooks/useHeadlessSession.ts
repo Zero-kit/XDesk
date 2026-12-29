@@ -1,3 +1,4 @@
+import { SecureRelay } from "../lib/secureRelay";
 import { RelaySender } from "../lib/wsRelaySender";
 import { useLocalizedText } from "../i18n/useLocalizedText";
 import { controlError, serverMessage, localizeControl, type ControlMessages } from "../i18n/errors.ts";
@@ -35,7 +36,7 @@ export function useHeadlessSession({
   onPacketRef.current = onControlPacket;
 
   const sockRef = useRef<SignalingSocket | null>(null);
-  const relayWsRef = useRef<WebSocket | null>(null);
+  const relayWsRef = useRef<SecureRelay | null>(null);
   const sessionIdRef = useRef("");
   const handshake = useRef<{ timer: ReturnType<typeof setTimeout>; controller: AbortController }>();
   const [sender] = useState(() => new RelaySender());
@@ -100,8 +101,7 @@ export function useHeadlessSession({
           return;
         }
         const url = `${getWsBaseUrl()}/ws/relay?session_id=${encodeURIComponent(sid)}&role=controller&ticket=${encodeURIComponent(res.ticket)}`;
-        const ws = new WebSocket(url);
-        ws.binaryType = "arraybuffer";
+        const ws = new SecureRelay(url, sid);
         relayWsRef.current = ws;
 
         ws.onopen = () => {

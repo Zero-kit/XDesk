@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/pion/webrtc/v4"
 
@@ -323,19 +324,6 @@ func (s *Session) startWSRelay(a *attempt) {
 		return
 	}
 
-	s.relayMu.Lock()
-	if !s.live(a) {
-		s.relayMu.Unlock()
-		_ = conn.Close()
-		return
-	}
-	conn.SetReadLimit(stream.MaxVideoFrameSize + stream.RelayVideoHeader)
-	writer := newRelayWriter(conn, &s.inputSent)
-	s.relayWS = writer
-	s.relayMu.Unlock()
-	defer writer.stop()
-	defer conn.Close()
-
 	// Start capture with the requested codec and dynamic range. The normal
 	// control packet still synchronizes changes made during the handshake.
 	var initial json.RawMessage
@@ -354,11 +342,32 @@ func (s *Session) startWSRelay(a *attempt) {
 		To:        s.cfg.DeviceID,
 		SessionID: a.id,
 	})
+	secure, err := relaywire.Connect(s.ctx, conn, a.id, false, "")
+	if err != nil {
+		conn.Close()
+		if s.live(a) {
+			s.reconnectAttempt(a, Localized("中继加密协商失败", "Relay encryption failed"))
+		}
+		return
+	}
+	s.relayMu.Lock()
+	if !s.live(a) {
+		s.relayMu.Unlock()
+		_ = conn.Close()
+		return
+	}
+
+	writer := newRelayWriter(secure, &s.inputSent)
+	s.relayWS = writer
+	s.relayMu.Unlock()
+	defer writer.stop()
+	defer conn.Close()
+
 	s.sendCurrentPrefs()
 	a.watch.start(time.Now())
 	relayReady := false
 
-	read := stream.NewWSReader(conn)
+	read := secure.ReadMessage
 	for {
 		_, data, err := read()
 		if err != nil {

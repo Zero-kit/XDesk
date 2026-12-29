@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
@@ -63,7 +64,7 @@ func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *w
 
 type desktopRelayFixture struct {
 	hostSignal, controllerSignal *websocket.Conn
-	host, controller             *websocket.Conn
+	host, controller             *relaywire.Conn
 	hostToken, controllerToken   string
 	user, parent                 string
 }
@@ -133,6 +134,16 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 	}
 	requireForbidden(controllerToken)
 	host := dial(route+"host", hostToken)
+	hostCh := make(chan *relaywire.Conn, 1)
+	go func() { c, _ := relaywire.Connect(t.Context(), host, "desktop-fixture", true, ""); hostCh <- c }()
+	receiver, err := relaywire.Connect(t.Context(), controller, "desktop-fixture", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := <-hostCh
+	if sender == nil {
+		t.Fatal("host handshake")
+	}
 	// One live connection must preserve codec and dynamic range flags,
 	// including the transition back to SDR.
 	for _, frame := range [][]byte{
@@ -141,20 +152,20 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 		{1, 3 | stream.RelayFlagHDR10, 0, 0, 0, 2, 0, 0, 1, 0x26, 1, 0x80},
 		{1, 1, 0, 0, 0, 3, 0, 0, 1, 0x65, 0x80},
 	} {
-		if err := host.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+		if err := sender.WriteMessage(websocket.BinaryMessage, frame); err != nil {
 			t.Fatal(err)
 		}
-		if _, got, err := controller.ReadMessage(); err != nil || string(got) != string(frame) {
+		if _, got, err := receiver.ReadMessage(); err != nil || string(got) != string(frame) {
 			t.Fatalf("authorized relay did not forward the fixture: %v %v", got, err)
 		}
 	}
 	return desktopRelayFixture{
-		hostSignal: hostSignal, controllerSignal: controllerSignal, host: host, controller: controller,
+		hostSignal: hostSignal, controllerSignal: controllerSignal, host: sender, controller: receiver,
 		hostToken: hostToken, controllerToken: controllerToken, user: account["user"].(map[string]any)["id"].(string), parent: parent,
 	}
 }
 
-func requireRelayClosed(t *testing.T, controller *websocket.Conn) {
+func requireRelayClosed(t *testing.T, controller *relaywire.Conn) {
 	t.Helper()
 	_ = controller.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err := controller.ReadMessage(); err == nil {

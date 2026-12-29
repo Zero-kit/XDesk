@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 )
@@ -129,7 +130,12 @@ func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
 		}
 		defer ws.Close()
 		_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-		kind, data, err := ws.ReadMessage()
+		secure, err := relaywire.Connect(r.Context(), ws, "hl_pf_flow", true, "")
+		if err != nil {
+			done <- err
+			return
+		}
+		kind, data, err := secure.ReadMessage()
 		if err == nil && (kind != websocket.BinaryMessage || len(data) != 1+len(payload) ||
 			data[0] != 3 || !bytes.Equal(data[1:], payload)) {
 			err = ErrProtocol
@@ -141,7 +147,11 @@ func TestRelayWritesPrefixAndFullFrameAsOneMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	relay := &relayChannel{conn: ws}
+	secure, err := relaywire.Connect(t.Context(), ws, "hl_pf_flow", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &relayChannel{conn: secure}
 	defer relay.Close()
 	if err := relay.Send(payload); err != nil {
 		t.Fatal(err)

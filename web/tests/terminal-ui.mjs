@@ -59,7 +59,14 @@ const fixture = await buildFixture(`
       inline={fromStream} returnToStream={fromStream}
       openDesktop={window.desktop && tool === "workspace" ? () => window.desktopOpens = (window.desktopOpens ?? 0) + 1 : undefined}
       device={{id:"demo",name:"Demo",os:"darwin"}} onClose={()=>window.didClose=true}/>);
-  `, { outdir: "out" });
+  `, { outdir: "out", plugins: [{
+    name: "terminal-transport-fixture",
+    setup(build) {
+      build.onLoad({filter: /secureRelay\.ts$/}, () => ({
+        contents: "export class SecureRelay { constructor(url) { return new WebSocket(url); } }",
+      }));
+    },
+  }] });
 const browser = await launchBrowser();
 async function openTool(platform, tool = "terminal", desktop = false, workspaceFromDevices = false, hasTouch = false, dropNextSignal = false) {
   const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch });

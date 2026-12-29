@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"xdesk/server/internal/stream"
 
@@ -66,6 +67,11 @@ func TestRelayPresentationAndInput(t *testing.T) {
 			return
 		}
 		defer c.Close()
+		secure, err := relaywire.Connect(r.Context(), c, r.URL.Query().Get("session_id"), true, "")
+		if err != nil {
+			return
+		}
+
 		select {
 		case m := <-request:
 			if m.Type != "relay.request" || m.To != "host" || m.SessionID != r.URL.Query().Get("session_id") {
@@ -81,11 +87,11 @@ func TestRelayPresentationAndInput(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			return
 		}
-		if c.WriteMessage(websocket.BinaryMessage, []byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65}) != nil {
+		if secure.WriteMessage(websocket.BinaryMessage, []byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65}) != nil {
 			return
 		}
 		for {
-			_, data, err := c.ReadMessage()
+			_, data, err := secure.ReadMessage()
 			if err != nil {
 				return
 			}

@@ -119,6 +119,22 @@ func (q *RelayVideoQueue[T]) oversize(ch chan T, queued *atomic.Int64, now time.
 // recovery frame outside the lock. A new random access picture can replace
 // the entire unsent reference chain, including a previously queued keyframe.
 func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bool) RelayRefresh {
+	data, _ := msg.RelayVideoInfo()
+	complete, disposable := false, false
+	if len(data) > RelayVideoHeader {
+		if data[1]&RelayFlagAV1 != 0 {
+			complete = key && AV1DecoderReady(data[RelayVideoHeader:])
+		} else {
+			hevc := data[1]&RelayFlagHEVC != 0
+			complete = key && DecoderAccessUnitReady(data[RelayVideoHeader:], hevc)
+			disposable = !key && AnnexBDroppableNonRef(data[RelayVideoHeader:], hevc)
+		}
+	}
+	return q.PushClassified(ch, queued, msg, key, complete, disposable)
+}
+
+// PushClassified queues ciphertext without inspecting any codec payload.
+func (q *RelayVideoQueue[T]) PushClassified(ch chan T, queued *atomic.Int64, msg T, key, complete, disposable bool) RelayRefresh {
 	data, now := msg.RelayVideoInfo()
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -127,16 +143,6 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 		return q.oversize(ch, queued, now, key)
 	}
 	if key {
-		// A bare IDR may depend on parameter sets just queued separately.
-		// Keep their original order while the FIFO still has room.
-		complete := false
-		if len(data) > RelayVideoHeader {
-			if data[1]&RelayFlagAV1 != 0 {
-				complete = AV1DecoderReady(data[RelayVideoHeader:])
-			} else {
-				complete = DecoderAccessUnitReady(data[RelayVideoHeader:], data[1]&RelayFlagHEVC != 0)
-			}
-		}
 		if complete || len(ch) == cap(ch) {
 			q.discard(ch, queued)
 			q.newestKey = now
@@ -159,8 +165,7 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 	}
 	queued.Add(-n)
 	q.dropped.Add(1)
-	if !key && len(data) > RelayVideoHeader && data[1]&RelayFlagAV1 == 0 &&
-		AnnexBDroppableNonRef(data[RelayVideoHeader:], data[1]&RelayFlagHEVC != 0) {
+	if !key && disposable {
 		return RelayOK
 	}
 	q.discard(ch, queued)

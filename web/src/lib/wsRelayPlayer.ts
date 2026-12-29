@@ -1,3 +1,4 @@
+import { SecureRelay } from "../lib/secureRelay";
 import { RelayAudioKind, RelayAV1Flag, RelayControlKind, RelayHEVCFlag, RelayInputKind, RelayVideoHeader, RelayVideoKind } from "./wsRelayProtocol.ts";
 import { RelayDelay } from "./routeTelemetry";
 import { RelaySender } from "./wsRelaySender";
@@ -44,7 +45,7 @@ interface WSRelayPlayerOptions {
 const transferredCanvases = new WeakSet<HTMLCanvasElement>();
 
 export class WSRelayPlayer {
-  private ws: WebSocket | null = null;
+  private ws: SecureRelay | null = null;
   private handshake = new AbortController();
   private handshakeTimer: number | null = null;
   private videoWorker: Worker | null = null;
@@ -273,14 +274,13 @@ export class WSRelayPlayer {
       return;
     }
     const url = `${getWsBaseUrl()}/ws/relay?ticket=${encodeURIComponent(ticket)}&session_id=${encodeURIComponent(this.opts.sessionId)}&role=controller`;
-    let ws: WebSocket;
+    let ws: SecureRelay;
     try {
-      ws = new WebSocket(url);
+      ws = new SecureRelay(url, this.opts.sessionId);
     } catch {
       this.failConnect(tr("relayUnavailable"));
       return;
     }
-    ws.binaryType = "arraybuffer";
     this.ws = ws;
     let opened = false;
 

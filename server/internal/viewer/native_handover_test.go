@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 	"github.com/quic-go/quic-go"
@@ -157,12 +158,17 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 			return
 		}
 		defer conn.Close()
-		send := func(data []byte) { _ = conn.WriteMessage(websocket.BinaryMessage, data) }
+		secure, err := relaywire.Connect(r.Context(), conn, r.URL.Query().Get("session_id"), true, "")
+		if err != nil {
+			return
+		}
+
+		send := func(data []byte) { _ = secure.WriteMessage(websocket.BinaryMessage, data) }
 		send(append([]byte{3}, []byte(`{"type":"displays.list","active_id":1,"displays":[{"id":1,"is_main":true}]}`)...))
 		send(append([]byte{3}, []byte(`{"type":"privacy.state","enabled":true,"complete":true}`)...))
 		send([]byte{1, flags, 0, 0, 0, 0, 0x21})
 		for {
-			_, data, err := conn.ReadMessage()
+			_, data, err := secure.ReadMessage()
 			if err != nil {
 				return
 			}

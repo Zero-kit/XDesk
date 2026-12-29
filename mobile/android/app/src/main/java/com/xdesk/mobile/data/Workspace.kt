@@ -1,5 +1,6 @@
 package com.xdesk.mobile.data
 
+import com.xdesk.core.mobilecore.Mobilecore
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -18,18 +19,26 @@ internal suspend fun OkHttpClient.workspaceRequest(
 ): JsonObject = withTimeout(15000L) {
     val base = auth.serverUrl.trimEnd('/').replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
     val sid = "hl_" + UUID.randomUUID().toString()
+    val cipher = Mobilecore.newWorkspaceRelay(sid)
     val events = Channel<JsonObject>(16)
     fun emit(packet: JsonObject) {
         if (!events.trySend(packet).isSuccess) events.close()
     }
-    val listener = object : WebSocketListener() {
+    open class SocketListener : WebSocketListener() {
+        fun refuse() = events.close(IllegalStateException(msgText(R.string.connection_refused)))
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { events.close(t) }
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { events.close() }
+        override fun onMessage(webSocket: WebSocket, text: String) { refuse() }
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) { refuse() }
+    }
+    val signalListener = object : SocketListener() {
         private var ready = false
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             val packet = runCatching { parseApiObject(text) }.getOrNull()
             if (!ready) {
                 if (packet == null || !isSignalingGreeting(packet.text("type"), packet.text("to"))) {
-                    events.close(IllegalStateException(msgText(R.string.connection_refused)))
+                    refuse()
                     return
                 }
                 ready = true
@@ -38,28 +47,40 @@ internal suspend fun OkHttpClient.workspaceRequest(
                 emit(packet)
             }
         }
+    }
+    val relayListener = object : SocketListener() {
+        private var verified = false
+
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (webSocket.request().url.encodedPath.endsWith("/relay")) emit(buildJsonObject { put("type", "relay.open") })
+            if (runCatching { webSocket.send(cipher.hello().toByteString()) }.getOrDefault(false)) {
+                emit(buildJsonObject { put("type", "relay.open") })
+            } else refuse()
         }
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (!ready) {
-                events.close(IllegalStateException(msgText(R.string.connection_refused)))
+            val plain = try {
+                if (!verified) {
+                    val reply = cipher.handshake(bytes.toByteArray())
+                    if (reply == null || reply.isEmpty()) verified = true
+                    else check(webSocket.send(reply.toByteString()))
+                    return
+                }
+                cipher.open(bytes.toByteArray())
+            } catch (_: Exception) {
+                refuse()
                 return
             }
-            if (!webSocket.request().url.encodedPath.endsWith("/relay") || bytes.size < 2 || bytes[0].toInt() != 3) return
-            val packet = runCatching { parseApiObject(bytes.substring(1).utf8()) }.getOrNull() ?: return
+            if (plain.size < 2 || plain[0].toInt() != 3) return
+            val packet = runCatching { parseApiObject(plain.decodeToString(1)) }.getOrNull() ?: return
             if ("message_code" in packet) {
                 val code = packet.string("message_code")
                 emit(buildJsonObject {
                     packet.forEach { (key, value) -> put(key, value) }
-                    put("message", com.xdesk.core.mobilecore.Mobilecore.controlMessage(code, packet.string("message_args"), code))
+                    put("message", Mobilecore.controlMessage(code, packet.string("message_args"), code))
                 })
             } else emit(packet)
         }
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { events.close(t) }
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { events.close() }
     }
-    fun socket(path: String) = newWebSocket(Request.Builder().url(base + path)
+    fun socket(path: String, listener: WebSocketListener) = newWebSocket(Request.Builder().url(base + path)
         .header("Authorization", "Bearer " + auth.token).build(), listener)
     fun signal(type: String, workspace: Boolean = false) = buildJsonObject {
         put("type", type)
@@ -76,11 +97,11 @@ internal suspend fun OkHttpClient.workspaceRequest(
         }
         error(msgText(R.string.connection_closed))
     }
-    val signalSocket = socket(CONTROLLER_PATH)
+    val signalSocket = socket(CONTROLLER_PATH, signalListener)
     var relay: WebSocket? = null
     try {
         awaitPacket("ws.ready")
-        relay = socket("/ws/relay?role=controller&session_id=$sid")
+        relay = socket("/ws/relay?role=controller&session_id=$sid", relayListener)
         awaitPacket("relay.open")
         check(signalSocket.send(signal("relay.request", workspace = true).toString()))
         check(awaitPacket("session.ready").string("mode") == "workspace")
@@ -88,7 +109,7 @@ internal suspend fun OkHttpClient.workspaceRequest(
             put("type", if (appId == null) "workspace.list" else "app.start")
             if (appId != null) put("id", appId)
         }
-        check(relay.send((byteArrayOf(3) + request.toString().toByteArray()).toByteString()))
+        check(relay.send(cipher.seal(byteArrayOf(3) + request.toString().toByteArray()).toByteString()))
         awaitPacket(if (appId == null) "workspace.list" else "app.result")
     } finally {
         events.close()

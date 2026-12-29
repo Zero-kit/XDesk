@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
@@ -79,7 +80,13 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	}
 	defer otherConn.Close()
 
-	payload := []byte{0x01, 0x01, 0x00, 0x00, 0x00, 0x10, 0xDE, 0xAD, 0xBE, 0xEF}
+	a, _ := relaywire.New(true)
+	b, _ := relaywire.New(false)
+	ah, bh := a.Hello(), b.Hello()
+	if a.Accept(bh, "rel_1", "") != nil || b.Accept(ah, "rel_1", "") != nil {
+		t.Fatal("key agreement")
+	}
+	payload, _ := a.Seal([]byte{1, 1, 0, 0, 0, 0, 0, 0, 1, 0x65, 1})
 	if err := hostConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
 		t.Fatalf("host write binary: %v", err)
 	}
@@ -93,7 +100,7 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected relayed payload: mt=%d got=%v", mt, got)
 	}
 
-	inputPkt := []byte{0x04, '{', '"', 't', '"', ':', '"', 'm', 'b', '"', '}'}
+	inputPkt, _ := b.Seal([]byte{4, 1, 2, 3})
 	if err := ctrlConn.WriteMessage(websocket.BinaryMessage, inputPkt); err != nil {
 		t.Fatalf("controller write input: %v", err)
 	}
@@ -111,10 +118,10 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer replacement.Close()
-	if err := replacement.WriteMessage(websocket.TextMessage, []byte("new")); err != nil {
+	if err := replacement.WriteMessage(websocket.BinaryMessage, bh); err != nil {
 		t.Fatal(err)
 	}
-	if _, got, err := hostConn.ReadMessage(); err != nil || string(got) != "new" {
+	if _, got, err := hostConn.ReadMessage(); err != nil || !bytes.Equal(got, bh) {
 		t.Fatalf("replacement input %q %v", got, err)
 	}
 	if err := hostConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {

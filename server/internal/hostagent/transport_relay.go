@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"runtime"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
@@ -34,6 +35,11 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
+	secure, err := relaywire.Connect(rootCtx, conn, env.SessionID, true, "")
+	if err != nil {
+		conn.Close()
+		return
+	}
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	ctrlCh := make(chan []byte, 128)
 	var videoCh, audioCh chan relayFrame
@@ -79,10 +85,10 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		a.auditTool(ps, mode+".denied")
 		b, _ := messages.Marshal(map[string]any{"type": "session.denied", "error": reason})
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if conn.WriteMessage(websocket.BinaryMessage, append([]byte{stream.RelayControl}, b...)) == nil {
+		if secure.WriteMessage(websocket.BinaryMessage, append([]byte{stream.RelayControl}, b...)) == nil {
 			// Give the controller time to consume the denial before the relay closes both sockets.
 			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-			_, _, _ = conn.ReadMessage()
+			_, _, _ = secure.ReadMessage()
 		}
 		a.retirePeer(slot)
 		return
@@ -91,7 +97,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	go func() {
 		writeBin := func(msg []byte) bool {
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return conn.WriteMessage(websocket.BinaryMessage, msg) == nil
+			return secure.WriteMessage(websocket.BinaryMessage, msg) == nil
 
 		}
 		for {
@@ -146,7 +152,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		go a.runClipboardSyncLoop(sessCtx, ps)
 	}
 
-	read := stream.NewWSReader(conn)
+	read := secure.ReadMessage
 	for {
 		_, data, err := read()
 		if err != nil {

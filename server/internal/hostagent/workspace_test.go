@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 )
@@ -97,11 +98,15 @@ func TestWorkspaceRelay(t *testing.T) {
 		t.Fatal("relay connection timeout")
 	}
 	defer socket.Close()
+	secure, err := relaywire.Connect(ctx, socket, msg.SessionID, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	deadline, _ := ctx.Deadline()
 	socket.SetReadDeadline(deadline)
 	read := func(want string) string {
 		t.Helper()
-		kind, raw, err := socket.ReadMessage()
+		kind, raw, err := secure.ReadMessage()
 		if err != nil || kind != websocket.BinaryMessage || len(raw) < 2 || raw[0] != 3 {
 			t.Fatalf("expected control packet %s: %v", want, err)
 		}
@@ -113,7 +118,7 @@ func TestWorkspaceRelay(t *testing.T) {
 	}
 	send := func(s string) {
 		t.Helper()
-		if err := socket.WriteMessage(websocket.BinaryMessage, append([]byte{3}, s...)); err != nil {
+		if err := secure.WriteMessage(websocket.BinaryMessage, append([]byte{3}, s...)); err != nil {
 			t.Fatal(err)
 		}
 	}

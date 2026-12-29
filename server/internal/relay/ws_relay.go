@@ -1,8 +1,6 @@
 package relay
 
 import (
-	"bytes"
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -13,7 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
-	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/relaywire"
 	"xdesk/server/internal/stream"
 )
 
@@ -23,20 +21,15 @@ func allowRelayOrigin(r *http.Request) bool {
 
 const (
 	wsRelayPairTimeout   = 15 * time.Second
-	wsRelayMaxMessage    = stream.MaxVideoFrameSize + stream.RelayVideoHeader
+	wsRelayMaxMessage    = stream.MaxVideoFrameSize + stream.RelayVideoHeader + relaywire.Overhead
 	wsRelayPingInterval  = 25 * time.Second
 	wsRelayReadWait      = 65 * time.Second
 	wsRelayHiQueueCap    = 128
 	wsRelayBulkQueueCap  = 256
 	wsRelayVideoQueueCap = stream.RelayVideoQueueFrames
 	wsRelayMaxQueued     = stream.RelayQueueBytes
-	wsRelayCtrlReadMax   = 1 << 20
-	wsRelayBulkThreshold = 4096
+	wsRelayCtrlReadMax   = 1<<20 + relaywire.Overhead
 )
-
-var wsRelayKeyframeReqPkt = []byte("\x03{\"type\":\"keyframe.req\"}")
-
-var wsRelayCongestionPkt = []byte("\x03{\"type\":\"keyframe.req\",\"relay_congested\":true}")
 
 type relayMsg struct {
 	msgType int
@@ -100,48 +93,28 @@ func (p *relayPeer) isClosed() bool {
 }
 
 func (p *relayPeer) requestKeyframe(refresh stream.RelayRefresh) {
-	pkt := wsRelayKeyframeReqPkt
-	if refresh == stream.RelayCongested {
-		pkt = wsRelayCongestionPkt
-	}
-	p.enqueue(websocket.BinaryMessage, pkt, nil)
+	p.enqueueClass(websocket.BinaryMessage, []byte{relaywire.Feedback, byte(refresh)}, nil, relaywire.Feedback, 0)
 }
 
-func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
+func (p *relayPeer) enqueueClass(msgType int, data []byte, sender *relayPeer, lane, flags byte) bool {
 	if p.isClosed() {
 		return false
 	}
-	// Route video frames to a separate droppable queue so control/input/audio stay responsive.
-	if msgType == websocket.BinaryMessage && len(data) >= 2 && data[0] == stream.RelayVideo {
-		// Only independently decodable AV1 can replace a dropped chain.
-		// Don't treat a sequence header alone or a mislabeled delta as a key.
-		key := false
-		if len(data) > stream.RelayVideoHeader && data[1]&stream.RelayFlagKeyframe != 0 {
-			frame := data[stream.RelayVideoHeader:]
-			if data[1]&stream.RelayFlagAV1 != 0 {
-				key = stream.AV1DecoderReady(frame)
-			} else {
-				key = qstream.ContainsIDR(frame, data[1]&stream.RelayFlagHEVC != 0)
-			}
-		}
+	if lane == relaywire.Video {
 		msg := relayMsg{msgType: msgType, data: data, at: time.Now(), sender: sender}
-		if refresh := p.video.Push(p.videoCh, &p.queued, msg, key); refresh != stream.RelayOK && sender != nil {
+		if refresh := p.video.PushClassified(p.videoCh, &p.queued, msg, flags&relaywire.Key != 0, flags&relaywire.Independent != 0, flags&relaywire.Disposable != 0); refresh != stream.RelayOK && sender != nil {
 			sender.requestKeyframe(refresh)
 		}
 		return !p.isClosed()
 	}
 
-	// Keep the file header, chunks and short tail in one FIFO. Input/audio
-	// still use the high-priority queue on a desktop connection.
-	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == stream.RelayControl && stream.IsFileControl(data[1:]) {
+	if lane == relaywire.Ordered {
 		return p.enqueueOrdered(msgType, data, sender)
 	}
-
 	targetCh := p.hiCh
-	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == stream.RelayControl && bulkControl(data[1:]) {
+	if lane == relaywire.Bulk {
 		targetCh = p.bulkCh
 	}
-
 	n := int64(len(data))
 	if p.queued.Add(n) > wsRelayMaxQueued {
 		p.queued.Add(-n)
@@ -159,31 +132,9 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 	}
 }
 
-// Keep every part of a clipboard transfer in the same FIFO, including
-// the small start message and final chunk. A short tail in hiCh can arrive
-// before the first chunk. Cursor bitmaps and references also share a FIFO,
-// but remain interactive. Skip parsing large image bodies on the relay.
-func bulkControl(payload []byte) bool {
-	if len(payload)+1 >= wsRelayBulkThreshold {
-		// The host emits type first. Even a full 128x128 RGBA cursor is
-		// below this bound after PNG and base64 encoding.
-		return len(payload) > 128<<10 || !bytes.HasPrefix(payload, []byte(`{"type":"cursor.image"`))
-	}
-	if !bytes.Contains(payload, []byte(`"clipboard.`)) {
-		return false
-	}
-	var msg struct {
-		Type string `json:"type"`
-	}
-	if json.Unmarshal(payload, &msg) != nil {
-		return false
-	}
-	return msg.Type == "clipboard.text" || strings.HasPrefix(msg.Type, "clipboard.image.")
-}
-
 // Tool sessions and desktop file transfers must preserve packet order.
 func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) bool {
-	if msgType != websocket.BinaryMessage || len(data) == 0 || data[0] != stream.RelayControl || len(data) > wsRelayCtrlReadMax {
+	if msgType != websocket.BinaryMessage || len(data) == 0 || len(data) > wsRelayCtrlReadMax {
 		return false
 	}
 	if p.isClosed() || (sender != nil && sender.isClosed()) {
@@ -552,12 +503,12 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			sender, peer = peer, sender
 		}
 		sess.mu.Unlock()
-		ok := sender == me && peer != nil
+		ok := sender == me && peer != nil && msgType == websocket.BinaryMessage && relaywire.Valid(data)
 		if ok {
 			if toolSession {
-				ok = peer.enqueueOrdered(msgType, data, sender)
+				ok = (data[0] == relaywire.Hello || data[0] == relaywire.Confirm || data[0] == relaywire.Control || data[0] == relaywire.Bulk || data[0] == relaywire.Ordered) && peer.enqueueOrdered(msgType, data, sender)
 			} else {
-				ok = peer.enqueue(msgType, data, sender)
+				ok = peer.enqueueClass(msgType, data, sender, data[0], data[1])
 			}
 		}
 		if !ok {

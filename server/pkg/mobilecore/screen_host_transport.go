@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"xdesk/server/internal/relaywire"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
@@ -345,6 +346,11 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 	if err != nil {
 		return
 	}
+	secure, err := relaywire.Connect(sessCtx, conn, env.SessionID, true, "")
+	if err != nil {
+		conn.Close()
+		return
+	}
 	v := &shareViewer{
 		id:         env.From,
 		sessionID:  env.SessionID,
@@ -357,7 +363,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 	}
 	write := func(pkt []byte) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
-		return conn.WriteMessage(websocket.BinaryMessage, pkt)
+		return secure.WriteMessage(websocket.BinaryMessage, pkt)
 	}
 	if err := write(append([]byte{stream.RelayControl}, h.streamStateJSON()...)); err != nil {
 		v.close()
@@ -383,7 +389,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 		}
 	}()
 
-	read := stream.NewWSReader(conn)
+	read := secure.ReadMessage
 	for {
 		_, data, err := read()
 		if err != nil {

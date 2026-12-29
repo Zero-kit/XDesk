@@ -89,7 +89,7 @@ internal fun verifiedHealth(
 
 class XDeskApi(
     private val cleartextServer: () -> String = { "" },
-    private val insecureTlsServer: () -> String = { "" },
+    private val serverPin: () -> ServerPin? = { null },
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val previewSlots = Semaphore(3)
@@ -123,29 +123,20 @@ class XDeskApi(
         .build()
 
     private val tlsLock = Any()
-    private var cachedInsecureUrl: String = ""
-    private var cachedInsecureClient: OkHttpClient? = null
+    private var cachedPin: ServerPin? = null
+    private var cachedPinnedClient: OkHttpClient? = null
 
-    private fun clientFor(url: HttpUrl, overrideInsecureUrl: String? = null): OkHttpClient {
+    private fun clientFor(url: HttpUrl): OkHttpClient {
         if (!url.isHttps) return cleartextClient
-        if (overrideInsecureUrl != null) {
-            return if (overrideInsecureUrl.isNotEmpty() && insecureTlsMatchesUrl(overrideInsecureUrl, url)) {
-                buildInsecureOkHttpClient(baseClient, overrideInsecureUrl)
-            } else {
-                baseClient
+        return synchronized(tlsLock) {
+            val pin = serverPin()
+            if (pin != cachedPin) {
+                cachedPinnedClient?.connectionPool?.evictAll()
+                cachedPinnedClient = pin?.let { buildPinnedClient(baseClient, it) }
+                cachedPin = pin
             }
+            if (pin != null && pin.matches(url)) checkNotNull(cachedPinnedClient) else baseClient
         }
-        val activeInsecureUrl = insecureTlsServer()
-        val insecure = synchronized(tlsLock) {
-            if (activeInsecureUrl != cachedInsecureUrl) {
-                cachedInsecureClient?.connectionPool?.evictAll()
-                cachedInsecureUrl = activeInsecureUrl
-                cachedInsecureClient = activeInsecureUrl.takeIf { it.startsWith("https://") }
-                    ?.let { buildInsecureOkHttpClient(baseClient, it) }
-            }
-            cachedInsecureClient
-        }
-        return if (insecure != null && insecureTlsMatchesUrl(activeInsecureUrl, url)) insecure else baseClient
     }
 
     private fun clientFor(rawUrl: String): OkHttpClient {
@@ -195,18 +186,17 @@ class XDeskApi(
     private fun normalizeUrl(raw: String): String =
         requireNotNull(normalizeServerUrl(raw)) { msgText(R.string.server_address_invalid) }
 
-    suspend fun fetchHealth(serverUrl: String, allowInsecureDraft: Boolean? = null): Result<HealthInfo> {
+    suspend fun fetchHealth(serverUrl: String, draft: Boolean = false, pin: ServerPin? = null): Result<HealthInfo> {
         val request = runCatching {
             Request.Builder().url("${normalizeUrl(serverUrl)}/api/health").build()
         }.getOrElse { return Result.failure(it) }
-        val overrideInsecure = when (allowInsecureDraft) {
-            null -> null
-            true -> request.url.takeIf { it.isHttps }?.let { normalizeServerUrl(serverUrl).orEmpty() }.orEmpty()
-            false -> ""
+        val activeClient = when {
+            !draft -> clientFor(request.url)
+            !request.url.isHttps -> healthDraftClient
+            pin == null -> baseClient
+            pin.matches(request.url) -> buildPinnedClient(baseClient, pin)
+            else -> return Result.failure(IOException("Certificate pin does not match the draft"))
         }
-        val activeClient = if (!request.url.isHttps && allowInsecureDraft != null) healthDraftClient
-            else clientFor(request.url, overrideInsecure)
-        val oneShotInsecure = !overrideInsecure.isNullOrEmpty() && activeClient !== baseClient
         val start = android.os.SystemClock.elapsedRealtime()
         return try {
             withTimeoutOrNull(5_000L) {
@@ -233,7 +223,7 @@ class XDeskApi(
                 }
             } ?: Result.failure(SocketTimeoutException("XDesk health check timed out"))
         } finally {
-            if (oneShotInsecure) {
+            if (draft && pin != null && activeClient !== baseClient) {
                 activeClient.connectionPool.evictAll()
             }
         }

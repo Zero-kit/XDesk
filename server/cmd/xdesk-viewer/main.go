@@ -63,7 +63,7 @@ func main() {
 	runtime.LockOSThread()
 
 	serverURL := flag.String("server", product.DefaultServerURL, "XDesk server base URL")
-	insecureTLS := flag.Bool("insecure-tls", strings.EqualFold(os.Getenv("XDESK_INSECURE_TLS"), "true") || os.Getenv("XDESK_INSECURE_TLS") == "1", "Skip HTTPS certificate verification for the configured server")
+	serverPin := flag.String("server-cert-sha256", os.Getenv("XDESK_SERVER_CERT_SHA256"), "SHA-256 fingerprint of the trusted HTTPS server leaf certificate")
 	token := flag.String("token", os.Getenv("XDESK_TOKEN"), "Auth JWT token (prefer XDESK_TOKEN env var)")
 	deviceID := flag.String("device-id", "", "Target host device ID")
 	deviceName := flag.String("device-name", "Remote Desktop", "Target host display name")
@@ -71,9 +71,9 @@ func main() {
 	fps := flag.Int("fps", 0, "Target FPS cap")
 	videoLimit := flag.Int("video-limit-kbps", 0, "Video bitrate ceiling across routes (0 uses the quality preset)")
 	flag.Parse()
-	if *insecureTLS {
-		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
-			fmt.Fprintf(os.Stderr, "invalid --insecure-tls: %v\n", err)
+	if *serverPin != "" {
+		if err := stream.SetPinnedServerTLS(*serverURL, *serverPin); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid --server-cert-sha256: %v\n", err)
 			os.Exit(2)
 		}
 	}

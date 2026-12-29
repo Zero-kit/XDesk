@@ -479,8 +479,6 @@ class ScreenShareService : Service() {
                 setAudioEnabled(playback != null)
             }
 
-            val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
-            Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
             val host = Mobilecore.newScreenHost(
                 cfg,
                 object : ScreenHostListener {

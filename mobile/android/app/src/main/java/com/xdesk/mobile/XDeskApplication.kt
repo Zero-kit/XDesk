@@ -11,7 +11,8 @@ import androidx.annotation.StringRes
 import java.util.Locale
 import com.xdesk.core.mobilecore.Mobilecore
 import com.xdesk.mobile.data.XDeskApi
-import com.xdesk.mobile.data.readInsecureTlsServer
+import com.xdesk.mobile.data.PrefsStore
+import com.xdesk.mobile.data.readServerPin
 import com.xdesk.mobile.data.readCleartextServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 class XDeskApplication : Application() {
     internal val accountPreferences by lazy { com.xdesk.mobile.data.AccountPreferenceSync(this) }
     internal val api by lazy {
-        XDeskApi(cleartextServer = { readCleartextServer(this) }, insecureTlsServer = { readInsecureTlsServer(this) })
+        XDeskApi(cleartextServer = { readCleartextServer(this) }, serverPin = { readServerPin(this) })
     }
     internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val settings by lazy { getSharedPreferences("language", MODE_PRIVATE) }
@@ -52,8 +53,7 @@ class XDeskApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         if (!settings.contains("local_choice")) settings.edit { putString("local_choice", language) }
-        val insecureUrl = readInsecureTlsServer(this)
-        Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
+        PrefsStore(this).restoreServerTrust()
         refreshStrings()
     }
 

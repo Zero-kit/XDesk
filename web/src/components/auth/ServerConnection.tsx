@@ -4,7 +4,7 @@ import { tr, type MessageKey } from "../../i18n/index.ts";
 import { ApiError, fetchHealth, setStoredToken, type HealthInfo } from "../../lib/api";
 import {
   applyDesktopServerTlsState, getDefaultDesktopServerUrl, getServerBaseUrl,
-  invokeTauri, invokeTauriStrict, isDesktopInsecureTls, isTauriRuntime, normalizeServerUrl,
+  invokeTauri, invokeTauriStrict, desktopServerPin, isTauriRuntime, normalizeServerUrl,
   setCustomServerUrl, type DesktopServerTlsState,
 } from "../../lib/platform";
 import { Button, Input, Switch } from "../ui";
@@ -26,7 +26,7 @@ export function ServerConnection({
 }: ServerConnectionProps) {
   const server = getServerBaseUrl();
   const [draft, setDraft] = useState(server);
-  const [insecureTls, setInsecureTls] = useState(() => isDesktopInsecureTls(server));
+  const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<MessageKey>();
   const [fingerprint, setFingerprint] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -42,7 +42,7 @@ export function ServerConnection({
     setError(undefined);
     setFingerprint(undefined);
     setDraft(server);
-    setInsecureTls(isDesktopInsecureTls(server));
+    setConfirmed(false);
     onEditingChange(open);
     if (!open) editButton.current?.focus();
   }
@@ -54,10 +54,11 @@ export function ServerConnection({
       setError("invalidServerAddress");
       return;
     }
-    const allowInsecure = isTauriRuntime() && !reset && target.startsWith("https://") && insecureTls;
+    const candidate = !reset && confirmed && error === "serverCertificateRejected" ? fingerprint : undefined;
+    let pin: string | null = null;
     const controller = new AbortController();
     probe.current = controller;
-    const checkCertificate = target.startsWith("https:") && !allowInsecure;
+    const checkCertificate = isTauriRuntime() && target.startsWith("https:");
     const timer = window.setTimeout(() => {
       // Native probes cannot be cancelled by AbortSignal. Release the editor
       // here too, and disregard a late result after another probe starts.
@@ -68,12 +69,20 @@ export function ServerConnection({
       setBusy(false);
     }, 5000);
     setBusy(true);
+    setConfirmed(false);
     setError(undefined);
     setFingerprint(undefined);
     let result: HealthInfo;
     try {
-      result = allowInsecure
-        ? await invokeTauriStrict<HealthInfo>("test_insecure_server_health", { url: target })
+      if (checkCertificate) {
+        // Resolve a saved pin before any direct request, even when returning
+        // to an earlier server whose certificate now passes system trust.
+        const saved = desktopServerPin(target) ?? await invokeTauriStrict<string | null>("saved_server_pin", { url: target });
+        if (controller.signal.aborted) return;
+        pin = saved ?? candidate ?? null;
+      }
+      result = pin
+        ? await invokeTauriStrict<HealthInfo>("test_pinned_server_health", { url: target, certificateSha256: pin })
         // Check the address directly with the browser's TLS validation before saving.
         : await fetchHealth(controller.signal, target, { direct: true });
     } catch (e) {
@@ -84,9 +93,11 @@ export function ServerConnection({
           ? await invokeTauri<string>("diagnose_https_certificate", { url: target })
           : null;
         if (probe.current === controller) {
-          setFingerprint(presented ?? undefined);
+          const changed = Boolean(pin && presented && pin !== presented);
+          setFingerprint(changed || !pin ? presented ?? undefined : undefined);
           setError(invalidResponse ? "serverUnexpectedResponse" :
-            presented ? "serverCertificateRejected" : "serverUnreachable");
+            changed ? "serverCertificateChanged" :
+            presented && !pin ? "serverCertificateRejected" : "serverUnreachable");
           setBusy(false);
         }
       }
@@ -98,15 +109,15 @@ export function ServerConnection({
     if (controller.signal.aborted) return;
     try {
       const custom = reset ? "" : target;
-      const prevInsecure = isDesktopInsecureTls(server);
+      const previousPin = desktopServerPin(server);
       if (isTauriRuntime()) {
         const state = await invokeTauriStrict<DesktopServerTlsState>("set_custom_server_url", {
           url: custom || null,
-          insecureTls: allowInsecure,
+          certificateSha256: pin,
         });
         applyDesktopServerTlsState(state);
       }
-      const changed = target !== server || prevInsecure !== allowInsecure;
+      const changed = target !== server || previousPin !== pin;
       if (changed) setStoredToken("");
       setCustomServerUrl(custom);
       onVerified(result, changed);
@@ -119,20 +130,18 @@ export function ServerConnection({
   }
 
   const secure = server.startsWith("https://");
-  const insecureCurrent = secure && isDesktopInsecureTls(server);
+  const currentPin = desktopServerPin(server);
   const loopback = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(server);
   const offline = !health && !checking;
   const hint = secure ? "serverHttpsFailed" : "serverUnreachable";
-  const normalizedDraft = normalizeServerUrl(draft);
-  const draftIsHttps = Boolean(normalizedDraft?.startsWith("https://"));
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-left text-xs">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground">
           {!health ? <Globe aria-hidden className="size-3.5 shrink-0" /> :
-            secure && !insecureCurrent ? <Lock aria-hidden className="size-3.5 shrink-0" /> :
-            <LockOpen role="img" aria-label={tr(insecureCurrent ? "serverInsecureHttpsWarning" : "serverCleartext")} className="size-3.5 shrink-0 text-warning-text" />}
+            secure ? <Lock aria-hidden className="size-3.5 shrink-0" /> :
+            <LockOpen role="img" aria-label={tr("serverCleartext")} className="size-3.5 shrink-0 text-warning-text" />}
           <span className="break-all font-mono text-[11px]">{server}</span>
         </span>
         <div className="ml-auto flex items-center gap-1">
@@ -177,32 +186,21 @@ export function ServerConnection({
                 setDraft(next);
                 setError(undefined);
                 setFingerprint(undefined);
-                const norm = normalizeServerUrl(next);
-                setInsecureTls(Boolean(norm && isDesktopInsecureTls(norm)));
+                setConfirmed(false);
               }}
               placeholder="desk.example.com:8080" className="h-8 font-mono text-xs" />
           </label>
-          {isTauriRuntime() && draftIsHttps && (
-            <div className="flex flex-col gap-1.5">
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-muted-foreground has-[:disabled]:cursor-not-allowed">
-                <span>{tr("allowInsecureHttps")}</span>
-                <Switch
-                  checked={insecureTls}
-                  disabled={busy}
-                  label={tr("allowInsecureHttps")}
-                  onChange={setInsecureTls}
-                />
-              </label>
-              {insecureTls && (
-                <p className="text-warning-text">{tr("serverInsecureHttpsWarning")}</p>
-              )}
-            </div>
-          )}
           {error && (
             <div role="alert" className="text-error-text">
               <p>{tr(error)}</p>
               {fingerprint && <p className="break-all font-mono">SHA-256 {fingerprint}</p>}
             </div>
+          )}
+          {fingerprint && error === "serverCertificateRejected" && (
+            <label className="flex cursor-pointer items-center justify-between gap-2 text-muted-foreground">
+              <span>{tr("trustServerFingerprint")}</span>
+              <Switch checked={confirmed} disabled={busy} label={tr("trustServerFingerprint")} onChange={setConfirmed} />
+            </label>
           )}
           <div className="flex flex-wrap justify-end gap-2">
             <Button disabled={busy} onClick={() => void save(true)}>{tr("reset")}</Button>
@@ -213,8 +211,8 @@ export function ServerConnection({
         </div>
       ) : offline ? (
         <p className="text-muted-foreground">{tr(hint)}</p>
-      ) : insecureCurrent ? (
-        <p className="text-warning-text">{tr("serverInsecureHttpsWarning")}</p>
+      ) : currentPin ? (
+        <p className="break-all font-mono text-muted-foreground">SHA-256 {currentPin}</p>
       ) : !secure && !loopback && (
         <p className="text-warning-text">{tr("serverCleartext")}</p>
       )}

@@ -700,8 +700,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         fun postForSession(update: () -> Unit) {
             mainHandler.post { if (streamSession.isSessionCurrent(generation)) update() }
         }
-        val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
-        streamSession.open(cfg, insecureUrl, object : Listener {
+        streamSession.open(cfg, object : Listener {
             override fun onVideoFrame(data: ByteArray?, codec: String?, av1Key: Boolean, hdr10: Boolean, routeId: Long) {
                 if (streamSession.isSessionCurrent(generation) && data != null && data.isNotEmpty()) {
                     streamSession.decode(data, codec ?: "h264", av1Key, hdr10, routeId)

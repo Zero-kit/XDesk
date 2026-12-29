@@ -411,8 +411,8 @@ fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> 
     .stdin(std::process::Stdio::piped())
     .stdout(stdout_cfg)
     .stderr(stderr_cfg);
-    let insecure_tls = config::effective_insecure_tls(&load_host_config(), &server_url);
-    cmd.env("XDESK_INSECURE_TLS", if insecure_tls { "1" } else { "0" });
+    let server_pin = config::server_pin(&load_host_config(), &server_url);
+    cmd.env("XDESK_SERVER_CERT_SHA256", server_pin.unwrap_or_default());
     let ipc = app.state::<local_ipc::LocalIpcState>();
     if !ipc.addr.is_empty() {
         cmd.env("XDESK_TAURI_IPC", format!("http://{}", ipc.addr))

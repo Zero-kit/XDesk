@@ -42,7 +42,7 @@ func main() {
 		return
 	}
 	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", product.DefaultServerURL), "XDesk server base URL")
-	insecureTLS := flag.Bool("insecure-tls", envBool("XDESK_INSECURE_TLS"), "Skip HTTPS certificate verification for the configured server")
+	serverPin := flag.String("server-cert-sha256", os.Getenv("XDESK_SERVER_CERT_SHA256"), "SHA-256 fingerprint of the trusted HTTPS server leaf certificate")
 	token := flag.String("token", "", "Device credential (prefer XDESK_HOST_CREDENTIAL)")
 	username := flag.String("username", envOr("XDESK_USERNAME", ""), "Account username")
 	password := flag.String("password", envOr("XDESK_PASSWORD", ""), "Account password")
@@ -122,9 +122,9 @@ func main() {
 		}
 		return
 	}
-	if *insecureTLS {
-		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
-			log.Fatalf("[tls] invalid -insecure-tls: %v", err)
+	if *serverPin != "" {
+		if err := stream.SetPinnedServerTLS(*serverURL, *serverPin); err != nil {
+			log.Fatalf("[tls] invalid -server-cert-sha256: %v", err)
 		}
 	}
 	if *forwardController != "" {
@@ -151,7 +151,7 @@ func main() {
 		}
 		if err = hostagent.SyncWindowsService(exePath, hostagent.ServiceBinding{
 			Server: *serverURL, Token: *token, DeviceID: *deviceID, SettingsPath: *forwardSettings,
-			InsecureTLS: *insecureTLS, FreshLogin: *serviceSync == "login",
+			ServerPin: *serverPin, FreshLogin: *serviceSync == "login",
 		}); err != nil {
 			log.Fatalf("[service] sync failed: %v", err)
 		}
@@ -159,8 +159,8 @@ func main() {
 	}
 	buildWorkerArgs := func() []string {
 		args := []string{"-server", *serverURL}
-		if *insecureTLS {
-			args = append(args, "-insecure-tls")
+		if *serverPin != "" {
+			args = append(args, "-server-cert-sha256", *serverPin)
 		}
 		if *deviceID != "" && !*serviceRun {
 			args = append(args, "-id", *deviceID)

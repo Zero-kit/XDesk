@@ -36,13 +36,12 @@ impl RemoteUpdateTask {
         if self.id.len() != 32 || !self.id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("Invalid update task ID".into());
         }
-        let insecure_tls = crate::config::effective_insecure_tls(
-            &crate::config::load_host_config(),
-            &self.server,
-        );
-        let agent = updater::receipt_agent(insecure_tls)
+        let pin = crate::config::server_pin(&crate::config::load_host_config(), &self.server);
+        let bridge = crate::server_tls::PinnedServerBridge::default();
+        let base = bridge.configure(&self.server, pin.as_deref())?;
+        let agent = updater::receipt_agent(base.is_some())
             .map_err(|error| receipt_transport_error(status, error))?;
-        let response = agent.post(format!("{}/api/update-device/task/{}", self.server.trim_end_matches('/'), self.id))
+        let response = agent.post(format!("{}/api/update-device/task/{}", base.as_deref().unwrap_or(&self.server).trim_end_matches('/'), self.id))
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", "application/json")
             .send(serde_json::json!({ "status": status }).to_string())

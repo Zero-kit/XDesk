@@ -21,7 +21,7 @@ pub struct WinServiceStatus {
 pub(crate) struct HostLaunchParams {
     pub(crate) language: &'static str,
     pub(crate) server_url: String,
-    pub(crate) insecure_tls: bool,
+    pub(crate) server_pin: Option<String>,
     pub(crate) token: String,
     pub(crate) device_id: String,
     pub(crate) device_name: String,
@@ -90,7 +90,7 @@ fn service_command(params: &HostLaunchParams) -> Result<Command, String> {
         .env_remove("XDESK_PASSWORD")
         .env_remove("XDESK_OTP")
         .env("XDESK_HOST_CREDENTIAL", &params.token)
-        .env("XDESK_INSECURE_TLS", if params.insecure_tls { "1" } else { "0" })
+        .env("XDESK_SERVER_CERT_SHA256", params.server_pin.as_deref().unwrap_or_default())
         .arg("-server").arg(&params.server_url)
         .arg("-id").arg(&params.device_id)
         .arg("-port-forward-settings").arg(crate::config::config_path())
@@ -283,7 +283,7 @@ impl HostProcessManager {
                 params.virtual_display_res = cfg.virtual_display_res.clone();
                 params.virtual_display_hz = cfg.virtual_display_hz;
             }
-            params.insecure_tls = crate::config::effective_insecure_tls(&saved, &params.server_url);
+            params.server_pin = crate::config::server_pin(&saved, &params.server_url);
             let mut cmd = service_command(&params)?;
             Self::stop_locked(&mut child)?;
             Self::kill_stale_pid();
@@ -448,7 +448,7 @@ impl HostProcessManager {
             .env_remove("XDESK_PASSWORD")
             .env_remove("XDESK_OTP")
             .env("XDESK_HOST_CREDENTIAL", &params.token)
-            .env("XDESK_INSECURE_TLS", if params.insecure_tls { "1" } else { "0" })
+            .env("XDESK_SERVER_CERT_SHA256", params.server_pin.as_deref().unwrap_or_default())
             .env("XDESK_ENCODER", &params.encoder)
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
@@ -556,7 +556,7 @@ mod runtime_status_tests {
         fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
         let manager = HostProcessManager::default();
         let start = |hz| manager.start(HostLaunchParams {
-            language: crate::i18n::locale(), server_url: "local".into(), insecure_tls: false,
+            language: crate::i18n::locale(), server_url: "local".into(), server_pin: None,
             token: "xdh1.test.fixture".into(), device_id: "id".into(), device_name: "host".into(),
             launchers: "[]".into(), allow_terminal: false, disable_files: false,
             lock_on_disconnect: false, virtual_display: true, virtual_display_res: "1920x1080".into(),

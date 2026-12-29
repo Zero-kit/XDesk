@@ -351,8 +351,14 @@
     <string name="reset">"Reset"</string>
     <string name="test_and_save">Test and save</string>
     <string name="server_check_failed">Could not verify the XDesk server. Check the address and network, then try again.</string>
-    <string name="allow_insecure_https">Skip HTTPS certificate verification</string>
-    <string name="server_insecure_https_warning">Skipping certificate verification weakens HTTPS security. Use only for trusted servers.</string>
+    <string name="inspect_certificate">View self-signed certificate</string>
+    <string name="confirm_server_certificate">Confirm the fingerprint with the server administrator through another trusted channel before continuing.</string>
+    <string name="trust_certificate">Fingerprints match</string>
+    <string name="server_pin_selected">Test and save to trust only this certificate for this server.</string>
+    <string name="server_pin_active">The saved server certificate is pinned.</string>
+    <string name="use_system_trust">Use system trust instead</string>
+    <string name="certificate_read_failed">Could not read a valid HTTPS certificate. Check the address, network and certificate dates.</string>
+    <string name="pinned_server_failed">Could not verify the server with the selected certificate. If the certificate changed, verify the new fingerprint separately before trusting it.</string>
     <string name="username">"Username"</string>
     <string name="username_at_least2_characters">"Username (at least 2 characters)"</string>
     <string name="password">"Password"</string>

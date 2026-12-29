@@ -143,14 +143,14 @@ impl Process {
             resolve_sidecar_binary(app, "xdesk-host").ok_or("port_forward_helper_missing")?;
         let rules = config_path().with_file_name(format!("port-forward-{account}.json"));
         let mut command = Command::new(binary);
-        let insecure_tls = crate::config::effective_insecure_tls(&load_host_config(), server);
+        let server_pin = crate::config::server_pin(&load_host_config(), server);
         command
             .arg("-port-forward-controller")
             .arg(rules)
             .arg("-server")
             .arg(server)
             .env("XDESK_TOKEN", &token)
-            .env("XDESK_INSECURE_TLS", if insecure_tls { "1" } else { "0" })
+            .env("XDESK_SERVER_CERT_SHA256", server_pin.unwrap_or_default())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

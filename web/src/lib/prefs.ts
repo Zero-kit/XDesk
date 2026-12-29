@@ -74,7 +74,6 @@ export interface LocalHostConfig {
   privacy_screen: boolean;
   encoder: "auto" | "native" | "nvenc" | "amf" | "qsv" | "videotoolbox";
   input_injection: "sendinput" | "virtual_hid" | "hardware_hid";
-  insecure_tls_url?: string | null;
 }
 
 export const LOCAL_CONTROLLER_KEY = "xdesk_controller_local";

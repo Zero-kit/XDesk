@@ -66,10 +66,10 @@ func TestServiceBindingSyncPreservesInstalledOptions(t *testing.T) {
 		}
 		return "", errors.New("unexpected credential")
 	}
-	command := func(token, id string, insecure bool) []string {
+	command := func(token, id string, pin string) []string {
 		args := []string{"-service-run", "-server", server + "/"}
-		if insecure {
-			args = append(args, "-insecure-tls")
+		if pin != "" {
+			args = append(args, "-server-cert-sha256", pin)
 		}
 		return append(args, "-token", token, "-id", id,
 			"-name", "-token", "-fps", "120", "-bitrate", "5000", "-launchers", `[{"name":"My Game"}]`,
@@ -79,18 +79,19 @@ func TestServiceBindingSyncPreservesInstalledOptions(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, token, id string
-		login, insecure bool
+		login           bool
+		pin             string
 	}{
-		{"migrate unchanged legacy account", oldToken, oldID, false, false},
-		{"restore scoped device ID", oldToken, newID, false, false},
-		{"fresh login", newToken, oldID, true, false},
-		{"fresh login and new ID", newToken, newID, true, true},
+		{"migrate unchanged legacy account", oldToken, oldID, false, ""},
+		{"restore scoped device ID", oldToken, newID, false, ""},
+		{"fresh login", newToken, oldID, true, ""},
+		{"fresh login and new ID", newToken, newID, true, strings.Repeat("ab", 32)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := ServiceBinding{Server: server, Token: tc.token, DeviceID: tc.id, SettingsPath: settings, InsecureTLS: tc.insecure, FreshLogin: tc.login}
-			args := command(oldToken, oldID, tc.insecure)
+			b := ServiceBinding{Server: server, Token: tc.token, DeviceID: tc.id, SettingsPath: settings, ServerPin: tc.pin, FreshLogin: tc.login}
+			args := command(oldToken, oldID, tc.pin)
 			got, err := b.syncArgs(args, read, store)
-			want := command(tc.token, tc.id, tc.insecure)
+			want := command(tc.token, tc.id, tc.pin)
 			index := slices.Index(want, "-token")
 			wantRef, _ := store(tc.token)
 			want[index], want[index+1] = "-service-credential", wantRef
@@ -100,7 +101,7 @@ func TestServiceBindingSyncPreservesInstalledOptions(t *testing.T) {
 			if slices.Contains(got, oldToken) || slices.Contains(got, newToken) {
 				t.Fatal("service command contains a token")
 			}
-			if !slices.Equal(args, command(oldToken, oldID, tc.insecure)) {
+			if !slices.Equal(args, command(oldToken, oldID, tc.pin)) {
 				t.Fatal("sync mutated the original command needed for rollback")
 			}
 			if next, err := b.syncArgs(got, read, store); err != nil || next != nil {
@@ -136,7 +137,7 @@ func TestServiceBindingSyncRequiresMatchingScopeAndCommand(t *testing.T) {
 		"another server path":                       func(b *ServiceBinding) { b.Server += "/other" },
 		"different configuration in same directory": func(b *ServiceBinding) { b.SettingsPath += ".old" },
 		"missing device ID":                         func(b *ServiceBinding) { b.DeviceID = "" },
-		"enable insecure TLS":                       func(b *ServiceBinding) { b.InsecureTLS = true },
+		"change server pin":                         func(b *ServiceBinding) { b.ServerPin = "changed" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := current
@@ -156,7 +157,7 @@ func TestServiceBindingSyncRequiresMatchingScopeAndCommand(t *testing.T) {
 		"duplicate boolean":       slices.Concat(installed, []string{"-disable-files", "-disable-files"}),
 		"missing flag value":      slices.Concat(installed, []string{"-name"}),
 		"unrecognized option":     slices.Concat(installed, []string{"-unknown"}),
-		"disable insecure TLS":    slices.Concat(installed, []string{"-insecure-tls"}),
+		"legacy unverified TLS":   slices.Concat(installed, []string{"-insecure-tls"}),
 	} {
 		t.Run(name, func(t *testing.T) { reject(t, current, args) })
 	}

@@ -42,8 +42,11 @@ pub struct HostConfig {
     pub encoder: String,
     pub input_injection: String,
     pub custom_server_url: Option<String>,
-    #[serde(default)]
+    // Read pre-pinning config files without carrying their bypass forward.
+    #[serde(default, skip_serializing)]
     pub insecure_tls_url: Option<String>,
+    #[serde(default)]
+    pub server_tls_pins: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for HostConfig {
@@ -67,19 +70,34 @@ impl Default for HostConfig {
             input_injection: product::INPUT_INJECTION.to_string(),
             custom_server_url: None,
             insecure_tls_url: None,
+            server_tls_pins: Default::default(),
         }
     }
 }
 
-pub fn effective_insecure_tls(cfg: &HostConfig, server_url: &str) -> bool {
-    let clean_server = normalize_server_url(server_url);
-    if !clean_server.starts_with("https://") {
-        return false;
+pub fn server_pin(cfg: &HostConfig, server_url: &str) -> Option<String> {
+    let origin = crate::server_tls::parse_https_origin(server_url).ok()?;
+    cfg.server_tls_pins.get(&origin.host_header).cloned()
+}
+
+pub fn save_server(
+    cfg: &mut HostConfig,
+    custom: Option<String>,
+    pin: Option<String>,
+) -> Result<(), String> {
+    let server = custom.clone().unwrap_or_else(baked_server_url);
+    if let Some(expected) = server_pin(cfg, &server) {
+        if pin.as_ref() != Some(&expected) {
+            return Err("certificate_changed".into());
+        }
+    } else if let Some(pin) = pin {
+        let origin = crate::server_tls::parse_https_origin(&server)?;
+        crate::server_tls::validate_pin(&pin)?;
+        cfg.server_tls_pins.insert(origin.host_header, pin);
     }
-    cfg.insecure_tls_url
-        .as_deref()
-        .map(normalize_server_url)
-        .is_some_and(|allowed| allowed == clean_server)
+    cfg.insecure_tls_url = None;
+    cfg.custom_server_url = custom;
+    Ok(())
 }
 
 pub fn effective_server_url(cfg: &HostConfig) -> String {
@@ -127,10 +145,19 @@ fn load_host_config_at(path: &std::path::Path) -> HostConfig {
 }
 
 pub fn edit_host_config(edit: impl FnOnce(&mut HostConfig)) -> Result<HostConfig, String> {
+    try_edit_host_config(|cfg| {
+        edit(cfg);
+        Ok(())
+    })
+}
+
+pub fn try_edit_host_config(
+    edit: impl FnOnce(&mut HostConfig) -> Result<(), String>,
+) -> Result<HostConfig, String> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = WRITE.lock().map_err(|e| e.to_string())?;
     let mut config = load_host_config();
-    edit(&mut config);
+    edit(&mut config)?;
     save_host_config(&config)?;
     Ok(config)
 }
@@ -153,7 +180,10 @@ fn write_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
 }
 
 pub(crate) fn is_silent_argument(arg: &str) -> bool {
-    matches!(arg, "--autostart" | "--login-autostart" | "--silent" | "--minimized")
+    matches!(
+        arg,
+        "--autostart" | "--login-autostart" | "--silent" | "--minimized"
+    )
 }
 
 pub fn is_silent_launch() -> bool {
@@ -285,7 +315,12 @@ fn apply_auto_start(enabled: bool) -> Result<(), String> {
     let result = std::process::Command::new(
         PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
     )
-    .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("windows_autostart.ps1")])
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        include_str!("windows_autostart.ps1"),
+    ])
     .env("XDESK_STARTUP_EXE", exe)
     .env("XDESK_STARTUP_ENABLED", if enabled { "1" } else { "0" })
     .creation_flags(0x08000000)
@@ -445,26 +480,39 @@ mod host_config_tests {
     }
 
     #[test]
-    fn server_url_normalization_matches_origin_and_preserves_path_case() {
-        let cfg = HostConfig {
-            insecure_tls_url: Some("HTTPS://DESK.HOME:443/App/".into()),
+    fn pins_are_scoped_to_https_host_and_port_and_never_replaced_implicitly() {
+        let mut cfg = HostConfig {
+            insecure_tls_url: Some("https://desk.home/App".into()),
             ..HostConfig::default()
         };
+        let address = "https://desk.home/App";
         assert_eq!(
             super::normalize_server_url("  HTTPS://DESK.HOME:443/App/  "),
-            "https://desk.home/App"
+            address
         );
-        assert!(super::effective_insecure_tls(&cfg, "https://desk.home/App"));
-        assert!(!super::effective_insecure_tls(&cfg, "https://desk.home/app"));
-        assert!(!super::effective_insecure_tls(&cfg, "http://desk.home/App"));
-
-        let ipv6_cfg = HostConfig {
-            insecure_tls_url: Some("https://[FD00:0000::1]:8443/".into()),
-            ..HostConfig::default()
+        assert_eq!(super::server_pin(&cfg, address), None);
+        let pin = "3A".repeat(32);
+        let set = |cfg: &mut HostConfig, val: Option<String>| {
+            super::save_server(cfg, Some(address.into()), val)
         };
-        assert!(super::effective_insecure_tls(
-            &ipv6_cfg,
-            "https://[fd00::1]:8443"
-        ));
+        assert!(set(&mut cfg, Some("bad".into())).is_err());
+        set(&mut cfg, Some(pin.clone())).unwrap();
+        let ipv6 = "https://[FD00:0000::1]:8443/";
+        super::save_server(&mut cfg, Some(ipv6.into()), Some("5B".repeat(32))).unwrap();
+        let mut cfg: HostConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            super::server_pin(&cfg, "HTTPS://DESK.HOME:443/app"),
+            Some(pin.clone())
+        );
+        assert_eq!(super::server_pin(&cfg, "http://desk.home/App"), None);
+        assert_eq!(super::server_pin(&cfg, "https://desk.home:8443/App"), None);
+        assert_eq!(
+            super::server_pin(&cfg, "https://[fd00::1]:8443"),
+            Some("5B".repeat(32))
+        );
+        assert!(set(&mut cfg, Some("41".repeat(32))).is_err());
+        assert!(set(&mut cfg, None).is_err());
+        assert_eq!(super::server_pin(&cfg, address), Some(pin));
     }
 }

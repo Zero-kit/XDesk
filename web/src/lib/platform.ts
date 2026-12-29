@@ -68,7 +68,7 @@ const CUSTOM_SERVER_KEY = "xdesk_custom_server_url";
 
 export interface DesktopServerTlsState {
   server_url: string;
-  insecure_tls: boolean;
+  certificate_sha256?: string | null;
   proxy_base_url?: string | null;
 }
 
@@ -89,11 +89,12 @@ function canonicalServerUrl(server: string): string {
   return normalizeServerUrl(server) ?? server.trim().replace(/\/+$/, "");
 }
 
-export function isDesktopInsecureTls(server = getServerBaseUrl()): boolean {
-  if (!isTauriRuntime() || !desktopTlsState?.insecure_tls) return false;
-  const cleanTarget = canonicalServerUrl(server);
-  const cleanState = canonicalServerUrl(desktopTlsState.server_url);
-  return cleanTarget === cleanState && cleanTarget.startsWith("https://");
+export function desktopServerPin(server = getServerBaseUrl()): string | null {
+  if (!isTauriRuntime() || !desktopTlsState?.certificate_sha256) return null;
+  const target = normalizeServerUrl(server);
+  const saved = normalizeServerUrl(desktopTlsState.server_url);
+  return target?.startsWith("https://") && saved && new URL(target).origin === new URL(saved).origin
+    ? desktopTlsState.certificate_sha256 : null;
 }
 
 // Match the Android login field: a host or host:port implies HTTPS.
@@ -152,12 +153,15 @@ export function getServerBaseUrl(): string {
 }
 
 export function getServerTransportBaseUrl(server = getServerBaseUrl()): string {
-  if (isTauriRuntime() && desktopTlsState?.insecure_tls && desktopTlsState?.proxy_base_url) {
-    const cleanTarget = canonicalServerUrl(server);
-    const cleanState = canonicalServerUrl(desktopTlsState.server_url);
-    if (cleanTarget === cleanState) {
-      return desktopTlsState.proxy_base_url.replace(/\/+$/, "");
-    }
+  if (desktopServerPin(server)) {
+    // Never retry a pinned origin over the WebView's system trust store.
+    if (!desktopTlsState?.proxy_base_url) throw new Error(tr("serverUnreachable"));
+    const stored = canonicalServerUrl(desktopTlsState.server_url);
+    const base = desktopTlsState.proxy_base_url.replace(/\/+$/, "");
+    const suffix = stored.slice(new URL(stored).origin.length);
+    if (!base.endsWith(suffix)) throw new Error(tr("serverUnreachable"));
+    const target = canonicalServerUrl(server);
+    return base.slice(0, base.length - suffix.length) + target.slice(new URL(target).origin.length);
   }
   return server;
 }

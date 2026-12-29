@@ -194,29 +194,22 @@ fn build_agent(connect_secs: u64, read_secs: u64) -> Result<(ureq::Agent, &'stat
     build_http_agent(connect_secs, read_secs, false, false)
 }
 
-pub(super) fn receipt_agent(insecure_tls: bool) -> Result<ureq::Agent, String> {
-    build_http_agent(5, 8, true, insecure_tls).map(|(agent, _)| agent)
+pub(super) fn receipt_agent(local_bridge: bool) -> Result<ureq::Agent, String> {
+    build_http_agent(5, 8, true, local_bridge).map(|(agent, _)| agent)
 }
 
 fn build_http_agent(
     connect_secs: u64,
     read_secs: u64,
     receipt: bool,
-    insecure_tls: bool,
+    local_bridge: bool,
 ) -> Result<(ureq::Agent, &'static str), String> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-    let tls_config = if receipt && insecure_tls {
-        TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .disable_verification(true)
-            .build()
-    } else {
-        TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build()
-    };
+    let tls_config = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
 
     let mut builder = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(connect_secs)))
@@ -226,7 +219,10 @@ fn build_http_agent(
     if receipt {
         builder = builder.max_redirects(0).timeout_global(Some(Duration::from_secs(read_secs)));
     }
-    let proxy_label = if has_proxy_env() {
+    let proxy_label = if local_bridge {
+        builder = builder.proxy(None);
+        "pinned"
+    } else if has_proxy_env() {
         "env"
     } else if let Some(proxy_url) = detect_system_proxy() {
         let proxy = ureq::Proxy::new(&proxy_url).map_err(|_| {
@@ -392,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn receipt_agent_builds_with_and_without_insecure_tls() {
+    fn receipt_agent_builds_with_and_without_local_bridge() {
         assert!(receipt_agent(false).is_ok());
         assert!(receipt_agent(true).is_ok());
         assert!(build_agent(5, 8).is_ok());

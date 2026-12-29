@@ -89,7 +89,8 @@ func serviceWorkerDeviceArgs(workerArgs []string, deviceID string) []string {
 // device. A cached desktop login cannot replace another login's credentials.
 type ServiceBinding struct {
 	Server, Token, DeviceID, SettingsPath string
-	InsecureTLS, FreshLogin               bool
+	ServerPin                             string
+	FreshLogin                            bool
 }
 
 var errServiceBinding = errors.New("service binding requires confirmation")
@@ -107,12 +108,12 @@ func serviceCommandFields(args []string) (map[string]int, error) {
 			return nil, errServiceBinding
 		}
 		switch key {
-		case "-server", "-token", "-service-credential", "-id", "-name", "-fps", "-bitrate", "-launchers", "-port-forward-settings", "-virtual-res", "-virtual-hz":
+		case "-server", "-server-cert-sha256", "-token", "-service-credential", "-id", "-name", "-fps", "-bitrate", "-launchers", "-port-forward-settings", "-virtual-res", "-virtual-hz":
 			i++
 			if i >= len(args) {
 				return nil, errServiceBinding
 			}
-		case "-insecure-tls", "-allow-terminal", "-disable-files", "-lock-on-disconnect", "-auto-virtual-display", "-virtual-display", "-privacy-screen":
+		case "-allow-terminal", "-disable-files", "-lock-on-disconnect", "-auto-virtual-display", "-virtual-display", "-privacy-screen":
 		default:
 			return nil, errServiceBinding
 		}
@@ -127,9 +128,13 @@ func (b ServiceBinding) syncArgs(args []string, readCredential func(string) (str
 	if err != nil {
 		return nil, err
 	}
+	installedPin := ""
+	if pos := fields["-server-cert-sha256"]; pos != 0 {
+		installedPin = args[pos]
+	}
 	tok, ref, id := fields["-token"], fields["-service-credential"], fields["-id"]
 	if (tok == 0) == (ref == 0) || id == 0 || fields["-server"] == 0 || fields["-port-forward-settings"] == 0 ||
-		args[fields["-port-forward-settings"]] != b.SettingsPath || (fields["-insecure-tls"] != 0) != b.InsecureTLS ||
+		args[fields["-port-forward-settings"]] != b.SettingsPath || installedPin != b.ServerPin ||
 		b.DeviceID == "" {
 		return nil, errServiceBinding
 	}

@@ -18,10 +18,10 @@ import (
 // SetLanguage applies the Android application language to stream callbacks.
 func SetLanguage(tag string) { viewer.SetLanguage(tag) }
 
-// SetInsecureServerTLS controls whether TLS certificate verification is skipped
-// for the configured HTTPS server origin.
-func SetInsecureServerTLS(serverURL string, insecure bool) {
-	_ = stream.SetInsecureServerTLS(serverURL, insecure)
+// SetPinnedServerTLS binds HTTPS and WSS to the confirmed SHA-256 leaf
+// certificate digest. Pass an empty fingerprint for standard system trust.
+func SetPinnedServerTLS(serverURL, fingerprint string) error {
+	return stream.SetPinnedServerTLS(serverURL, fingerprint)
 }
 
 // ControlMessage resolves structured host replies for the Android launcher.

@@ -138,7 +138,7 @@ try {
     assert.equal(await page.evaluate(() => window.calls.includes("set_custom_server_url")), false);
   }
   await draft.fill("slow.test");
-  await draft.press("Enter");
+  await Promise.all([page.waitForRequest("https://slow.test/api/health"), draft.press("Enter")]);
   await page.getByRole("button", { name: "Testing…" }).waitFor();
   await draft.press("Escape");
   await draft.waitFor({ state: "detached" });
@@ -163,6 +163,14 @@ try {
       async invoke(command, args) {
         if (command === "get_host_config") return defaults;
         if (command === "diagnose_https_certificate" && args.url === "https://self-signed.test") return fingerprint;
+        if (command === "test_pinned_server_health") {
+          window.pinnedProbe = args;
+          return { status: "ok", initialized: true, registration_open: true, version: "1.0" };
+        }
+        if (command === "set_custom_server_url") {
+          window.savedAddress = args;
+          return {server_url: args.url, certificate_sha256: args.certificateSha256, proxy_base_url: "http://127.0.0.1:1/_xdesk_tls/test"};
+        }
         return null;
       },
     };
@@ -182,6 +190,16 @@ try {
   await firstAddress.press("Enter");
   await firstRun.getByRole("alert").filter({ hasText: fingerprint }).waitFor();
   assert.equal(await firstRun.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), null);
+  const trust = firstRun.getByRole("switch", { name: "I verified the fingerprint and trust this certificate" });
+  assert.equal(await trust.getAttribute("aria-checked"), "false");
+  assert.equal(await firstRun.evaluate(() => window.pinnedProbe), undefined);
+  await trust.click();
+  await firstRun.getByRole("button", { name: "Test and save" }).click();
+  await firstAddress.waitFor({ state: "detached" });
+  for (const args of await firstRun.evaluate(() => [window.pinnedProbe, window.savedAddress])) {
+    assert.deepEqual(args, {url:"https://self-signed.test", certificateSha256:fingerprint});
+  }
+  await firstRun.getByRole("button", { name: "Custom server address" }).click();
   await firstAddress.fill("ready.test");
   await firstAddress.press("Enter");
   await firstAddress.waitFor({ state: "detached" });
@@ -393,7 +411,7 @@ try {
   assert.equal(await fresh.locator(".lucide-lock-open").count(), 1);
   assert.ok(await fresh.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await fresh.close();
-  // A saved transport cannot influence a probe that requires certificate validation.
+  // Never downgrade a previously pinned origin, even if system trust would succeed.
   const strict = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
   const strictOrigin = "https://strict.test";
   const proxyPath = "/_xdesk_tls/fixture";
@@ -404,10 +422,12 @@ try {
     window.__TAURI_INTERNALS__ = {
       async invoke(command) {
         if (command === "get_server_tls_state") return {
-          server_url: origin, insecure_tls: true, proxy_base_url: transport,
+          server_url: origin, certificate_sha256: "AB".repeat(32), proxy_base_url: transport,
         };
         if (command === "set_custom_server_url") window.serverWrites++;
-        if (command === "test_insecure_server_health") {
+        if (command === "diagnose_https_certificate") return "CC".repeat(32);
+        if (command === "test_pinned_server_health") {
+          if (!window.allowTest) throw "connection_failed";
           if (window.invalidResponse) throw "invalid_health_response";
           return new Promise(resolve => { window.resolveNativeProbe = resolve; });
         }
@@ -425,7 +445,6 @@ try {
     }
     if (pathname === "/api/health") {
       attempted.push(origin);
-      if (origin === strictOrigin) return route.abort("failed");
       return route.fulfill({ json: api[pathname] });
     }
     return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
@@ -434,15 +453,17 @@ try {
   await strict.getByText(/^Online ·/).waitFor();
   assert.equal(reachedBridge, true);
   await strict.getByRole("button", { name: "Custom server address" }).click();
-  const certificateOption = strict.getByRole("switch", { name: "Skip HTTPS certificate verification" });
-  assert.equal(await certificateOption.getAttribute("aria-checked"), "true");
-  await certificateOption.click();
+  const certificateOption = strict.getByRole("switch", { name: "I verified the fingerprint and trust this certificate" });
+  assert.equal(await certificateOption.count(), 0);
   attempted.length = 0;
   await strict.getByRole("button", { name: "Test and save" }).click();
-  await strict.getByRole("alert").filter({ hasText: /Check the address and network/ }).waitFor();
-  assert.deepEqual(attempted, [strictOrigin]);
+  const changedAlert = strict.getByRole("alert").filter({ hasText: /certificate has changed/ });
+  await changedAlert.waitFor();
+  assert.ok((await changedAlert.textContent()).includes("CC".repeat(32)));
+  assert.equal(await certificateOption.count(), 0);
+  assert.deepEqual(attempted, []);
   assert.equal(await strict.evaluate(() => window.serverWrites), 0);
-  await certificateOption.click();
+  await strict.evaluate(() => window.allowTest = true);
   await strict.clock.install();
   await strict.getByRole("button", { name: "Test and save" }).click();
   await strict.waitForFunction(() => typeof window.resolveNativeProbe === "function");
@@ -453,9 +474,9 @@ try {
   await serverInput.fill("next.test");
   await strict.evaluate(info => window.resolveNativeProbe(info), api["/api/health"]);
   assert.equal(await serverInput.inputValue(), "next.test");
-  assert.equal(await certificateOption.getAttribute("aria-checked"), "false");
+  assert.equal(await certificateOption.count(), 0);
   await strict.evaluate(() => window.invalidResponse = true);
-  await certificateOption.click();
+  await serverInput.fill(strictOrigin);
   await strict.getByRole("button", { name: "Test and save" }).click();
   await strict.getByRole("alert").filter({ hasText: /valid XDesk response/ }).waitFor();
   assert.equal(await strict.evaluate(() => window.serverWrites), 0);

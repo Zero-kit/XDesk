@@ -41,14 +41,19 @@ fn get_host_config() -> HostConfig {
 
 #[tauri::command]
 fn get_server_tls_state(
-    bridge: State<'_, server_tls::InsecureServerBridge>,
+    bridge: State<'_, server_tls::PinnedServerBridge>,
 ) -> server_tls::ServerTlsState {
     bridge.state_for(&load_host_config())
 }
 
 #[tauri::command]
-async fn test_insecure_server_health(url: String) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || server_tls::check_insecure_server_health(&url))
+fn saved_server_pin(url: String) -> Option<String> {
+    config::server_pin(&load_host_config(), &url)
+}
+
+#[tauri::command]
+async fn test_pinned_server_health(url: String, certificate_sha256: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || server_tls::check_pinned_server_health(&url, &certificate_sha256))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -62,19 +67,16 @@ async fn diagnose_https_certificate(url: String) -> Result<Option<String>, Strin
 
 #[tauri::command]
 fn set_custom_server_url(
-    bridge: State<'_, server_tls::InsecureServerBridge>,
+    bridge: State<'_, server_tls::PinnedServerBridge>,
     url: Option<String>,
-    insecure_tls: Option<bool>,
+    certificate_sha256: Option<String>,
 ) -> Result<server_tls::ServerTlsState, String> {
     let clean_custom = url
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(|s| config::normalize_server_url(&s));
-    let cfg = edit_host_config(|current| {
-        current.custom_server_url = clean_custom;
-        let effective = effective_server_url(current);
-        let allow = insecure_tls.unwrap_or(false) && effective.starts_with("https://");
-        current.insecure_tls_url = allow.then_some(effective);
+    let cfg = config::try_edit_host_config(|current| {
+        config::save_server(current, clean_custom, certificate_sha256)
     })?;
     Ok(bridge.state_for(&cfg))
 }
@@ -84,7 +86,8 @@ fn merge_host_settings(current: &mut HostConfig, mut incoming: HostConfig) {
     std::mem::swap(&mut current.port_forward, &mut incoming.port_forward);
     incoming.port_forward_revision = current.port_forward_revision;
     incoming.custom_server_url = current.custom_server_url.take();
-    incoming.insecure_tls_url = current.insecure_tls_url.take();
+    incoming.insecure_tls_url = None;
+    incoming.server_tls_pins = std::mem::take(&mut current.server_tls_pins);
     *current = incoming;
 }
 
@@ -107,7 +110,7 @@ async fn sync_auto_start(retry: bool) -> Result<(), String> {
 fn host_settings_preserve_server_and_forwarding() {
     let mut current = HostConfig {
         custom_server_url: Some("https://example.test".into()),
-        insecure_tls_url: Some("https://example.test".into()),
+        server_tls_pins: [("example.test".into(), "A1".repeat(32))].into(),
         port_forward_revision: 42,
         ..HostConfig::default()
     };
@@ -152,13 +155,13 @@ async fn start_host_agent(
         {
             cfg = edit_host_config(|current| current.custom_server_url = Some(server.clone()))?;
         }
-        let insecure_tls = config::effective_insecure_tls(&cfg, &server);
+        let server_pin = config::server_pin(&cfg, &server);
         let resource_dir = app.path().resource_dir().ok();
         manager.start(HostLaunchParams {
             language: crate::i18n::locale(),
             launchers: cfg.launcher_args(),
             server_url: server,
-            insecure_tls,
+            server_pin,
             token,
             device_id,
             device_name,
@@ -352,7 +355,7 @@ pub fn run() {
         .manage(ViewerProcessMap::default())
         .manage(tool_window::ToolOpeners::default())
         .manage(port_forward::ForwardProcess::default())
-        .manage(server_tls::InsecureServerBridge::default())
+        .manage(server_tls::PinnedServerBridge::default())
         .setup(|app| {
             #[cfg(windows)]
             app.handle().plugin(tauri_plugin_dialog::init())?;
@@ -414,7 +417,7 @@ pub fn run() {
             sync_auto_start,
             set_custom_server_url,
             get_server_tls_state,
-            test_insecure_server_health,
+            test_pinned_server_health, saved_server_pin,
             diagnose_https_certificate,
             start_host_agent,
             host_agent_running,

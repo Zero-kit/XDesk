@@ -1,6 +1,6 @@
 pub(crate) mod commands;
 mod http;
-pub(crate) fn receipt_agent(insecure_tls: bool) -> Result<ureq::Agent, String> { http::receipt_agent(insecure_tls) }
+pub(crate) fn receipt_agent(local_bridge: bool) -> Result<ureq::Agent, String> { http::receipt_agent(local_bridge) }
 mod install;
 mod verify;
 

@@ -80,7 +80,7 @@ jobs:
         id: media-deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config cmake libopenh264-dev xvfb xauth
+          sudo apt-get install -y libsdl2-dev libegl-dev libgles-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config cmake libopenh264-dev xvfb xauth
           digest=$(printf '%s\n' "$FFMPEG_SHA256" "$FFMPEG_CONFIGURE" "$ImageOS" \
             "$(cc -dumpfullversion)" "$(pkg-config --modversion openh264)" | sha256sum)
           echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"

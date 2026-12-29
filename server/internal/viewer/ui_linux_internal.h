@@ -59,6 +59,8 @@ typedef struct {
     uint8_t stream_hint_rgba[XD_HINT_W * XD_HINT_H * 4];
 
     // Decoded YUV/NV12 frame handoff to SDL main thread
+    atomic_int dma_enabled;
+    struct AVFrame *mapped_nv12; // owns its VAAPI surface until SDL consumes or supersedes it
     int frame_ready;
     uint64_t frame_owner;
     int frame_is_nv12;

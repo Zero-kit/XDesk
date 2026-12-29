@@ -179,7 +179,7 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libegl-dev libgles-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config
 
       - name: Read desktop server fallback
         shell: bash

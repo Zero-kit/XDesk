@@ -6,6 +6,8 @@
 #include "motion_linux.h"
 
 #include <SDL2/SDL.h>
+#include <libavutil/frame.h>
+#include "dmabuf_linux.h"
 #include <pthread.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -355,6 +357,8 @@ typedef struct {
 
 typedef struct {
     SDL_Texture *texture;
+    DmaAPI dma;
+    AVFrame *surface;
     int width;
     int height;
     int format;
@@ -673,6 +677,16 @@ static int process_window_events(SDL_Window *win, LinuxGamepadSlot *gamepads, in
     return handled;
 }
 
+static void release_video_texture(SDL_Renderer *ren, LinuxVideoTexture *video) {
+    if (video->surface) {
+        SDL_RenderFlush(ren);
+        video->dma.finish(); // release the decoder surface only after the last GPU read
+    }
+    if (video->texture) SDL_DestroyTexture(video->texture);
+    video->texture = NULL;
+    av_frame_free(&video->surface);
+}
+
 // The caller holds g_state.mu while reading the decoder's video planes.
 static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) {
     uint64_t frame_owner = 0;
@@ -680,8 +694,36 @@ static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) 
         g_state.frame_ready = 0;
     }
     if (g_state.frame_ready && g_state.frame_w > 0 && g_state.frame_h > 0) {
+        if (g_state.mapped_nv12 && g_state.mapped_nv12->format == AV_PIX_FMT_VAAPI) {
+            AVFrame *src = g_state.mapped_nv12;
+            SDL_Texture *next = atomic_load(&g_state.dma_enabled) ? dma_import(&video->dma, ren, src) : NULL;
+            if (next) {
+                if (!video->surface) fprintf(stderr, "[viewer/linux] VAAPI DMA-BUF import active\n");
+                release_video_texture(ren, video);
+                video->texture = next;
+                video->surface = src;
+                video->width = src->width;
+                video->height = src->height;
+                video->format = 3;
+                g_state.mapped_nv12 = NULL;
+                g_state.frame_ready = 0;
+                return g_state.frame_owner;
+            }
+            atomic_store(&g_state.dma_enabled, 0);
+            fprintf(stderr, "[viewer/linux] DMA-BUF import failed, using NV12 upload\n");
+            AVFrame *cpu = av_frame_alloc();
+            int valid = cpu && av_hwframe_transfer_data(cpu, src, 0) >= 0 &&
+                cpu->format == AV_PIX_FMT_NV12 && cpu->width == src->width && cpu->height == src->height;
+            av_frame_free(&g_state.mapped_nv12);
+            if (!valid) {
+                av_frame_free(&cpu);
+                g_state.frame_ready = 0;
+                return 0;
+            }
+            g_state.mapped_nv12 = cpu;
+        }
         if (!video->texture || video->width != g_state.frame_w || video->height != g_state.frame_h || video->format != g_state.frame_is_nv12) {
-            if (video->texture) SDL_DestroyTexture(video->texture);
+            release_video_texture(ren, video);
             Uint32 fmt = g_state.frame_is_nv12 == 2 ? SDL_PIXELFORMAT_RGBA32 : (g_state.frame_is_nv12 == 1 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV);
             video->texture = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STREAMING, g_state.frame_w, g_state.frame_h);
             video->width = g_state.frame_w;
@@ -690,7 +732,11 @@ static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) 
         }
         if (video->texture) {
             int uploaded;
-            if (g_state.frame_is_nv12 == 2) {
+            if (g_state.mapped_nv12) {
+                const AVFrame *mapped = g_state.mapped_nv12;
+                uploaded = SDL_UpdateNVTexture(video->texture, NULL, mapped->data[0], mapped->linesize[0],
+                                                mapped->data[1], mapped->linesize[1]);
+            } else if (g_state.frame_is_nv12 == 2) {
                 uploaded = SDL_UpdateTexture(video->texture, NULL, g_state.plane_y, g_state.stride_y);
             } else if (g_state.frame_is_nv12 == 1) {
                 uploaded = SDL_UpdateNVTexture(video->texture, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u);
@@ -701,6 +747,7 @@ static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) 
         }
         g_state.frame_ready = 0;
     }
+    av_frame_free(&g_state.mapped_nv12);
     return frame_owner;
 }
 
@@ -782,7 +829,19 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         return;
     }
 
-    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
+    const char *dma_env = getenv("XDESK_LINUX_DMABUF");
+    int want_dma = dma_env && !strcmp(dma_env, "1");
+    SDL_Renderer *ren = NULL;
+    if (want_dma) {
+        for (int i = 0; i < SDL_GetNumRenderDrivers(); ++i) {
+            SDL_RendererInfo info;
+            if (!SDL_GetRenderDriverInfo(i, &info) && !strcmp(info.name, "opengles2")) {
+                ren = SDL_CreateRenderer(win, i, SDL_RENDERER_ACCELERATED);
+                break;
+            }
+        }
+    }
+    if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
     if (!ren) {
         ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     }
@@ -796,11 +855,15 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     pthread_mutex_lock(&wake_mu);
     wake_event = event_type == (Uint32)-1 ? 0 : event_type;
     pthread_mutex_unlock(&wake_mu);
+    LinuxVideoTexture video = {.format = -1};
+    atomic_store(&g_state.dma_enabled, want_dma && dma_init(&video.dma, ren));
+    if (want_dma && !atomic_load(&g_state.dma_enabled))
+        fprintf(stderr, "[viewer/linux] DMA-BUF unavailable in this renderer, using texture upload\n");
     start_viewer_audio();
 
     g_decode_started = (pthread_create(&g_decode_thread, NULL, xdesk_linux_decode_worker, NULL) == 0);
 
-    LinuxVideoTexture video = {.format = -1};
+
     SDL_Texture *tabs_tex = NULL;
     SDL_Texture *view_textures[4] = {0};
     int has_view_button = !fixed_share;
@@ -1235,6 +1298,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     }
     pthread_mutex_lock(&g_state.mu);
     g_state.closed = 1;
+    av_frame_free(&g_state.mapped_nv12);
     free(g_state.plane_y);
     free(g_state.plane_u);
     free(g_state.plane_v);
@@ -1254,7 +1318,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     if (metrics_tex) SDL_DestroyTexture(metrics_tex);
     if (stream_hint) SDL_DestroyTexture(stream_hint);
     for (int i = 0; i < 4; i++) if (view_textures[i]) SDL_DestroyTexture(view_textures[i]);
-    if (video.texture) SDL_DestroyTexture(video.texture);
+    release_video_texture(ren, &video);
+    if (video.dma.lib) SDL_UnloadObject(video.dma.lib);
     for (int i = 0; i < 4; i++) {
         if (gp_slots[i].ctrl) {
             SDL_GameControllerRumble(gp_slots[i].ctrl, 0, 0, 0);

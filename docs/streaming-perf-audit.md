@@ -24,7 +24,7 @@
 |---|---|---|---|---|---|
 | **Windows 原生 Viewer** | `server/internal/viewer/decode_windows.go`, `render_windows.go` | D3D11 + MFT 硬解（含 HDR10） | D3D11 NV12/AYUV SRV 直出，无 CPU 回读 | `DXGI_SWAP_EFFECT_FLIP_DISCARD`, `BufferCount=2`, `Present(0, 0)`（无强制 vsync 阻塞）；`decoderQueue` 满时丢旧保新 IDR | 良好；阶段 5 可核查 4:4:4 硬件覆盖及 `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` 延迟收益 |
 | **macOS 原生 Viewer** | `server/internal/viewer/ui_decode_darwin.m` | VideoToolbox 硬解（`EnableHardwareAcceleratedVideoDecoder=YES`） | `CVPixelBufferGetIOSurface` 直接绑定 `CALayer.contents`，零拷贝无 CPU 回读 | 原子替换 `pendingImage`（永远只显示最新帧，无队列堆积） | 良好；阶段 5 核查 HDR 路径与 120Hz ProMotion 帧步调 |
-| **Linux 原生 Viewer** | `server/internal/viewer/ui_linux_decode.c` | `libavcodec` + hwcontext | **仍存在 GPU→CPU 回读**（`av_hwframe_transfer_data`）；YUV444P→RGBA32 已优化为查表 + 4 像素循环展开 | 单缓冲覆盖显示最新帧 | **阶段 5 重点**：VAAPI/DMA-BUF 纹理直出到 EGL/OpenGL 或 `libplacebo`（LGPL），彻底消除 GPU→CPU 回读；CPU 兜底可进一步评估 Google `libyuv`（BSD-3） |
+| **Linux 原生 Viewer** | `server/internal/viewer/ui_linux_decode.c` | `libavcodec` + hwcontext | 默认使用 `av_hwframe_transfer_data`。设置 `XDESK_LINUX_DIRECT_MAP=1` 后优先尝试 VAAPI 只读直接映射 NV12，保留帧引用至 SDL 上传或被新帧覆盖。失败时自动回退，仍有 CPU 访问和纹理上传；YUV444P→RGBA32 已优化为查表 + 4 像素循环展开 | 单缓冲覆盖显示最新帧 | **阶段 5 重点**：VAAPI/DMA-BUF 纹理直出到 EGL/OpenGL 或 `libplacebo`（LGPL），彻底消除 GPU→CPU 回读；CPU 兜底可进一步评估 Google `libyuv`（BSD-3） |
 | **Web (WS Relay)** | `web/src/lib/wsRelayPlayer.ts`, `wsRelayVideo.ts`, `wsRelayWebGL.ts` | WebCodecs `VideoDecoder` (`optimizeForLatency: true`, `prefer-hardware`) | OffscreenCanvas + Worker + WebGL2 (`desynchronized: true`)，无 CPU 回读 | 保留最新 `pending` 帧，`requestAnimationFrame` 绘制；**已新增 decode→paint P50/P95 统计** | 良好；阶段 5 评估 WebRTC `<video>` 路径的 `jitterBufferTarget` / `playoutDelayHint` |
 | **Web (WebRTC)** | `web/src/hooks/useStreamConnection.ts`, `useStreamStatsAndAbr.ts` | 浏览器内置 WebRTC 硬解 | `<video>` 元素渲染 | 依赖浏览器默认 jitter buffer | **阶段 5 重点**：审计并调低 `RTCRtpReceiver.playoutDelayHint` / `jitterBufferTarget` |
 | **Android** | `mobile/android/.../HardwareVideoDecoder.kt`, `DecoderFrameQueue.kt` | MediaCodec 硬解直出 Surface | Surface 零拷贝 | `DecoderFrameQueue` 控制缓冲 | 阶段 2/5 补充能力协商与 `KEY_LOW_LATENCY` 配置核查 |
@@ -69,3 +69,9 @@ libplacebo 7.360.1 在 Mesa llvmpipe 软件 Vulkan 上通过了黑、白、红�
 | 600 | 602.5 | 295 | 5 |
 
 OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包均为关键帧，SPS 的 `profile_idc` 都是 66。另用 Xvfb 320×240、15 fps 验证 Host 收到调码请求后重新输出 SPS、PPS 和 IDR。以上只覆盖软件编码和虚拟显示，未测网络接收码率、重开耗时、实际呈现帧率或双设备延迟。
+
+## Linux Viewer 的 DMA-BUF 验收
+
+设置 `XDESK_LINUX_DMABUF=1` 启动编译时具备 EGL、GLES2、SDL2 和 FFmpeg 开发头文件的 Linux Viewer。要求 VAAPI 解码输出 NV12，SDL 的 GLES2 渲染器支持外部 OES 纹理，EGL 支持相应缓冲区布局和修饰符。成功导入时日志出现 `VAAPI DMA-BUF import active`。此路径持有解码表面直至 GPU 完成读取，切换帧时使用 glFinish 同步，需实测同步开销。导入失败时本次会话回退到原有上传路径。
+
+同一台设备、视频与码率分别关闭和开启开关。保留驱动、SDL、FFmpeg 版本、导入日志及 GPU 跟踪。检查稳定播放阶段没有视频帧回读或 CPU 纹理上传，验证旋转、截图、分辨率切换、重连、色彩和长稳显存。无 GPU 的回归只检查描述符、修饰符、帧交接和回退，尚无硬件验收结果。

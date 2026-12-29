@@ -104,6 +104,10 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
         (!is_nv12 && !plane_has_rows(f, 2, uv_stride, uv_rows))) return AVERROR_INVALIDDATA;
 
     pthread_mutex_lock(&g_state.mu);
+    if (g_state.mapped_nv12) {
+        av_frame_free(&g_state.mapped_nv12);
+        g_state.frame_ready = 0;
+    }
     if (is_yuv444) {
         // Convert full-chroma YUV444P directly to RGBA32 (mode=2) so SDL2 renders crisp 4:4:4 text.
         int allocated = ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h * 4);
@@ -234,13 +238,60 @@ int xdesk_linux_supports_av1(void) {
     return 1;
 }
 
+// The render thread consumes either a VAAPI surface for import or a directly
+// readable mapping for SDL upload. Both must have valid NV12 dimensions.
+static int publish_mapped_nv12(AVFrame *mapped, uint64_t owner) {
+    int w = mapped->width, h = mapped->height;
+    if (!mapped->buf[0] || w <= 0 || h <= 0 || (w & 1) || (h & 1) ||
+        av_image_check_size(w, h, 0, NULL) < 0) return 0;
+    if (mapped->format != AV_PIX_FMT_VAAPI && (mapped->format != AV_PIX_FMT_NV12 ||
+        mapped->linesize[0] < w || mapped->linesize[1] < w ||
+        !plane_has_rows(mapped, 0, w, h) || !plane_has_rows(mapped, 1, w, h / 2)))
+        return 0;
+    AVFrame *held = av_frame_alloc();
+    if (!held) return 0;
+    av_frame_move_ref(held, mapped);
+    pthread_mutex_lock(&g_state.mu);
+    if (owner != atomic_load(&g_state.q_owner)) {
+        pthread_mutex_unlock(&g_state.mu);
+        av_frame_free(&held);
+        return 1;
+    }
+    av_frame_free(&g_state.mapped_nv12);
+    g_state.mapped_nv12 = held;
+    g_state.frame_owner = owner;
+    g_state.video_w = g_state.frame_w = w;
+    g_state.video_h = g_state.frame_h = h;
+    g_state.frame_is_nv12 = 1;
+    g_state.frame_ready = 1;
+    pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
+    return 1;
+}
+
 static int drain_decoded_frames(AVCodecContext *ctx, AVFrame *frame, AVFrame *sw_frame, int *failures, uint64_t owner) {
     int rc;
     while ((rc = avcodec_receive_frame(ctx, frame)) == 0) {
         if (frame->hw_frames_ctx != NULL) {
             av_frame_unref(sw_frame);
-            rc = av_hwframe_transfer_data(sw_frame, frame, 0);
-            if (rc == 0) rc = publish_avframe(sw_frame, owner);
+            const char *direct = getenv("XDESK_LINUX_DIRECT_MAP");
+            int published = 0;
+            if (atomic_load(&g_state.dma_enabled) && frame->format == AV_PIX_FMT_VAAPI &&
+                ((AVHWFramesContext *)frame->hw_frames_ctx->data)->sw_format == AV_PIX_FMT_NV12 &&
+                av_frame_ref(sw_frame, frame) == 0) {
+                published = publish_mapped_nv12(sw_frame, owner);
+                av_frame_unref(sw_frame);
+            }
+            if (!published && direct && !strcmp(direct, "1") && frame->format == AV_PIX_FMT_VAAPI) {
+                sw_frame->format = AV_PIX_FMT_NV12;
+                if (av_hwframe_map(sw_frame, frame, AV_HWFRAME_MAP_READ | AV_HWFRAME_MAP_DIRECT) == 0)
+                    published = publish_mapped_nv12(sw_frame, owner);
+            }
+            if (!published) {
+                av_frame_unref(sw_frame);
+                rc = av_hwframe_transfer_data(sw_frame, frame, 0);
+                if (rc == 0) rc = publish_avframe(sw_frame, owner);
+            }
         } else {
             rc = publish_avframe(frame, owner);
         }

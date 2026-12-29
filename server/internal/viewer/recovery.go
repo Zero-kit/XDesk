@@ -8,6 +8,7 @@ import (
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
+	"xdesk/server/internal/viewer/reassembly"
 )
 
 // Diagnostic counters live for one connection attempt. Keep a bounded history
@@ -93,7 +94,7 @@ func (r *recoveryStats) packet(ssrc uint32, seq uint16, now time.Time, discarded
 		h.high = seq
 		return
 	}
-	if d := seqDiff(seq, h.high); d > 0 {
+	if d := reassembly.SequenceDelta(seq, h.high); d > 0 {
 		r.gaps += uint64(d - 1)
 		for i := min(d-1, len(h.slots)-1); i > 0; i-- {
 			missing := seq - uint16(i)

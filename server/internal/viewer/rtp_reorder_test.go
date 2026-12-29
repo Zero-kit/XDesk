@@ -9,7 +9,15 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"xdesk/server/internal/viewer/reassembly"
 )
+
+func newRTPFrameAssembler(hevc bool, wait time.Duration) *reassembly.Assembler {
+	if hevc {
+		return reassembly.New("H.265", wait)
+	}
+	return reassembly.New("H.264", wait)
+}
 
 func makeFUA(seq uint16, ts uint32, marker bool, indicator, fuHdr byte, body ...byte) *rtp.Packet {
 	payload := append([]byte{indicator, fuHdr}, body...)
@@ -56,8 +64,8 @@ func TestRTPReorderInOrderMultiPacket(t *testing.T) {
 	if !bytes.Equal(frames[0], want) {
 		t.Fatalf("unexpected frame bytes: got %x want %x", frames[0], want)
 	}
-	if asm.droppedFrames != 0 {
-		t.Fatalf("expected 0 dropped frames, got %d", asm.droppedFrames)
+	if asm.Dropped() != 0 {
+		t.Fatalf("expected 0 dropped frames, got %d", asm.Dropped())
 	}
 }
 
@@ -81,8 +89,8 @@ func TestRTPReorderOutOfOrderNACKRecovery(t *testing.T) {
 	if !bytes.Equal(frames[0], want) {
 		t.Fatalf("unexpected reordered frame: got %x want %x", frames[0], want)
 	}
-	if asm.droppedFrames != 0 {
-		t.Fatalf("expected 0 dropped frames, got %d", asm.droppedFrames)
+	if asm.Dropped() != 0 {
+		t.Fatalf("expected 0 dropped frames, got %d", asm.Dropped())
 	}
 }
 
@@ -133,8 +141,8 @@ func TestRTPReorderPermanentLossSkipsAndRequestsPLI(t *testing.T) {
 	if !bytes.Equal(frames[0], want) {
 		t.Fatalf("unexpected TS=2 frame: got %x want %x", frames[0], want)
 	}
-	if asm.droppedFrames != 1 {
-		t.Fatalf("expected 1 dropped frame, got %d", asm.droppedFrames)
+	if asm.Dropped() != 1 {
+		t.Fatalf("expected 1 dropped frame, got %d", asm.Dropped())
 	}
 }
 
@@ -181,8 +189,8 @@ func TestRTPReorderLarge250PacketIDRNoPrematureDrop(t *testing.T) {
 	if pli || len(frames) != 1 {
 		t.Fatalf("expected 250-packet IDR assembled intact on packet 10 arrival, got frames=%d pli=%v", len(frames), pli)
 	}
-	if asm.droppedFrames != 0 {
-		t.Fatalf("expected 0 dropped frames, got %d", asm.droppedFrames)
+	if asm.Dropped() != 0 {
+		t.Fatalf("expected 0 dropped frames, got %d", asm.Dropped())
 	}
 	if len(frames[0]) != 4+1+total {
 		t.Fatalf("unexpected assembled IDR length: got %d want %d", len(frames[0]), 4+1+total)
@@ -269,8 +277,8 @@ func TestLargeRTPKeyframeLateRepairWithinBudget(t *testing.T) {
 	}
 	repair := makeFUA(65000+missing, 42, false, 0x7c, 5, payload...)
 	frames, pli := a.Push(repair, start.Add(20*time.Millisecond))
-	if pli || len(frames) != 1 || len(frames[0]) != 5+len(payload)*count || a.droppedFrames != 0 {
-		t.Fatalf("frames=%d drops=%d pli=%t", len(frames), a.droppedFrames, pli)
+	if pli || len(frames) != 1 || len(frames[0]) != 5+len(payload)*count || a.Dropped() != 0 {
+		t.Fatalf("frames=%d drops=%d pli=%t", len(frames), a.Dropped(), pli)
 	}
 }
 
@@ -348,7 +356,7 @@ func TestRTPMalformedFrameRecovery(t *testing.T) {
 		for i, p := range tt.packets {
 			end := i == len(tt.packets)-1
 			frames, pli := a.Push(makeSingleNAL(uint16(i), 1, end, p...), time.Time{})
-			if len(frames) > 0 || pli != end || end && len(a.pkts) != 0 {
+			if len(frames) > 0 || pli != end || end && a.Buffered() != 0 {
 				t.Fatalf("invalid packets=%x pli=%t frames=%d", tt.packets, pli, len(frames))
 			}
 		}
@@ -393,7 +401,7 @@ func TestRTPImpairedReplay(t *testing.T) {
 					if pli {
 						requests++
 					}
-					peak = max(peak, len(asm.pkts))
+					peak = max(peak, asm.Buffered())
 					for _, frame := range output {
 						if len(frame) != 14 || !bytes.Equal(frame[5:8], frame[8:11]) || !bytes.Equal(frame[5:8], frame[11:]) {
 							t.Fatalf("mixed fragments at %d", n)
@@ -410,9 +418,9 @@ func TestRTPImpairedReplay(t *testing.T) {
 				seq += 3
 			}
 			t.Logf("virtual seconds=%d input=%d lost packets=%d assembled=%d refresh signals=%d max buffered packets=%d max missing frames=%d", seconds, count, lost, received, requests, peak, maxGap)
-			if last != count-1 || len(asm.pkts) != 0 || len(asm.arrived) != 0 || peak > 32 || maxGap > 20 ||
+			if last != count-1 || asm.Buffered() != 0 || peak > 32 || maxGap > 20 ||
 				(pct == 0 && (received != count || requests != 0)) || (pct > 0 && (requests == 0 || received < count*75/100)) {
-				t.Fatalf("replay failed to recover: last=%d pending=%d", last, len(asm.pkts))
+				t.Fatalf("replay failed to recover: last=%d pending=%d", last, asm.Buffered())
 			}
 		})
 	}

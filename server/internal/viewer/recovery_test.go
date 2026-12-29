@@ -40,11 +40,12 @@ func TestGapRepairAndExpiry(t *testing.T) {
 		var b gapBudget
 		b.observe(now, 60*time.Millisecond)
 		a := newRTPFrameAssembler(false, b.wait(now))
-		a.stats = &recoveryStats{}
+		stats := &recoveryStats{}
+		a.OnTimeout = stats.timeout
 		push := func(seq uint16, ms int) (int, bool) {
 			pkt := makeSingleNAL(seq, uint32(seq)*90, true, 0x61, 1)
 			at := now.Add(time.Duration(ms) * time.Millisecond)
-			a.stats.packet(1, seq, at, seqBefore(seq, a.expectedSeq), true, a.maxWait)
+			stats.packet(1, seq, at, a.Discards(pkt), true, a.MaxWait)
 			frames, pli := a.Push(pkt, at)
 			return len(frames), pli
 		}
@@ -61,11 +62,11 @@ func TestGapRepairAndExpiry(t *testing.T) {
 			if _, p := push(5, 110); !p {
 				t.Fatal("missing PLI after deadline")
 			}
-			if n, _ := push(2, 120); n != 0 || a.stats.expired != 1 || a.stats.late != 1 {
+			if n, _ := push(2, 120); n != 0 || stats.expired != 1 || stats.late != 1 {
 				t.Fatal("late frame accepted or wrong counters")
 			}
 		} else {
-			if n, p := push(2, 80); n != 3 || p || a.stats.rtx != 1 || a.stats.filled != 1 {
+			if n, p := push(2, 80); n != 3 || p || stats.rtx != 1 || stats.filled != 1 {
 				t.Fatal("timely recovery failed")
 			}
 		}

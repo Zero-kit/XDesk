@@ -15,6 +15,7 @@ import (
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/rtcmedia"
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/reassembly"
 )
 
 func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) error {
@@ -334,10 +335,9 @@ func (f *videoFeedback) request(now time.Time, needPLI bool, frames [][]byte, co
 // TrackRemote reuses its read timer, and blocks indefinitely on an idle desktop
 // with no incomplete frame or outstanding repair.
 func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *attempt, ssrc uint32, codecLabel string, requestPLI func()) {
-	asm := newRTPFrameAssembler(codecLabel == "H.265", 30*time.Millisecond)
-	asm.isAV1 = codecLabel == "AV1"
+	asm := reassembly.New(codecLabel, 30*time.Millisecond)
 	if traceRecovery {
-		asm.stats = &a.recovery
+		asm.OnTimeout = a.recovery.timeout
 	}
 	if !s.hidden.Load() {
 		requestPLI()
@@ -347,7 +347,7 @@ func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *
 	var armed, nextBudget time.Time
 
 	for {
-		deadline := feedback.deadline(asm.deadline())
+		deadline := feedback.deadline(asm.Deadline())
 		// While a long frame is arriving, keep the existing earlier wakeup
 		// and recheck progress there rather than resetting on each fragment.
 		if deadline != armed && (deadline.IsZero() || !now.Before(armed) || deadline.Before(armed)) {
@@ -361,26 +361,26 @@ func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *
 			return
 		}
 		now = time.Now()
-		before := asm.droppedFrames
+		before := asm.Dropped()
 		var frames [][]byte
 		var needPLI bool
 		if pkt == nil {
-			frames, needPLI = asm.drainReady(now)
+			frames, needPLI = asm.DrainReady(now)
 		} else {
 			s.mediaBytes.Add(uint64(len(pkt.Payload)))
 			if !baselineRecovery && !now.Before(nextBudget) {
 				s.modeMu.RLock()
-				asm.maxWait = s.gapBudget.wait(now)
+				asm.MaxWait = s.gapBudget.wait(now)
 				s.modeMu.RUnlock()
 				nextBudget = now.Add(100 * time.Millisecond)
 			}
-			if asm.stats != nil {
-				discarded := asm.hasExpected && seqBefore(pkt.SequenceNumber, asm.expectedSeq) || asm.hasDroppedTS && pkt.Timestamp == asm.droppedTS
-				asm.stats.packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.maxWait)
+			if traceRecovery {
+				discarded := asm.Discards(pkt)
+				a.recovery.packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.MaxWait)
 			}
 			frames, needPLI = asm.Push(pkt, now)
 		}
-		if dropped := asm.droppedFrames - before; dropped > 0 {
+		if dropped := asm.Dropped() - before; dropped > 0 {
 			s.droppedFrames.Add(dropped)
 		}
 		if feedback.request(now, needPLI, frames, codecLabel) && !s.hidden.Load() {

@@ -114,17 +114,17 @@ func TestRTPDeadlineFollowsGapAndProgress(t *testing.T) {
 	a := newRTPFrameAssembler(false, wait)
 	a.Push(makeFUA(65534, 1, false, 0x7c, 0x81, 1), now)
 	a.Push(makeFUA(65535, 1, false, 0x7c, 0x01, 2), now.Add(wait/2))
-	if _, pli := a.drainReady(now.Add(wait)); pli {
+	if _, pli := a.DrainReady(now.Add(wait)); pli {
 		t.Fatal("dropped a frame that was still arriving")
 	}
 	gap := now.Add(wait)
 	tail := makeFUA(1, 1, true, 0x7c, 0x41, 4)
 	a.Push(tail, gap)
 	a.Push(tail, gap.Add(wait/2))
-	if got := a.deadline(); got != gap.Add(wait) {
+	if got := a.Deadline(); got != gap.Add(wait) {
 		t.Fatalf("duplicate shifted deadline to %v", got)
 	}
-	if _, pli := a.drainReady(gap.Add(wait)); !pli || !a.deadline().IsZero() {
+	if _, pli := a.DrainReady(gap.Add(wait)); !pli || !a.Deadline().IsZero() {
 		t.Fatal("missing middle fragment never expired")
 	}
 }
@@ -139,10 +139,10 @@ func TestRTPDeadlineCountsRepairAsTailProgress(t *testing.T) {
 	repair := start.Add(28 * time.Millisecond)
 	a.Push(makeFUA(2, 1, false, 0x7c, 0x01, 2), repair)
 	a.Push(tail, start.Add(29*time.Millisecond)) // duplicate is not progress
-	if got := a.deadline(); got != repair.Add(wait) {
+	if got := a.Deadline(); got != repair.Add(wait) {
 		t.Fatalf("tail deadline measured from %v instead of the repair", got.Add(-wait).Sub(start))
 	}
-	if _, pli := a.drainReady(start.Add(31 * time.Millisecond)); pli {
+	if _, pli := a.DrainReady(start.Add(31 * time.Millisecond)); pli {
 		t.Fatal("abandoned a newly repaired frame at its old gap deadline")
 	}
 	frames, pli := a.Push(makeFUA(4, 1, true, 0x7c, 0x41, 4), start.Add(33*time.Millisecond))

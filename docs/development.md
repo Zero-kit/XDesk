@@ -25,7 +25,16 @@ Windows MSI 的 `ProductVersion` 为 `主版本.次版本.Android 构建号`，�
 
 ### 桌面安装包
 
-分别在 `web` 和 `client` 目录运行 `npm ci`，再从 `client` 运行 `npx --no-install tauri build`。Tauri 调用 [build-desktop.mjs](../scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。CI 从 [config/windows-ffmpeg.json](../config/windows-ffmpeg.json) 读取月度归档和 SHA-256，校验后解压。上游月度归档保留两年。桌面构建复用同一提交的 Web 产物。
+分别在 `web` 和 `client` 目录运行 `npm ci`，再从 `client` 运行 `npx --no-install tauri build`。Tauri 调用 [build-desktop.mjs](../scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。桌面构建复用同一提交的 Web 产物。
+
+Windows CI 在 [config/windows-ffmpeg.json](../config/windows-ffmpeg.json) 固定 LGPL 归档的标签、文件名和 SHA-256。默认从 `https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download` 下载。在 GitHub Actions 仓库变量中设置 `XDESK_WINDOWS_FFMPEG_MIRROR` 可优先访问自托管镜像。填写不含凭据、查询或片段的 HTTPS 目录前缀，例如 `https://mirror.example.org/ffmpeg`，按 `<前缀>/<tag>/<asset>` 存放与上游完全相同的 ZIP 文件。发布前可使用相同的环境变量运行 [下载脚本](../scripts/fetch-windows-ffmpeg.py)。
+
+```powershell
+$env:XDESK_WINDOWS_FFMPEG_MIRROR = "https://mirror.example.org/ffmpeg"
+python scripts/fetch-windows-ffmpeg.py "$env:TEMP\ffmpeg-win64.zip"
+```
+
+镜像地址无效、下载失败或摘要不符时，构建会发出警告并回退到上游。每个来源都必须通过仓库固定摘要校验，且重定向仅允许 HTTPS。上游也失败则终止构建。Windows runner 解压前再核对 ZIP 摘要，并在打包前检查 `gfxcapture` 的显示器、光标和帧率选项。更新归档时同步审查标签、文件名和通过可信渠道确认的摘要，镜像本身不提供校验依据。
 
 ### macOS 客户端构建
 
@@ -76,6 +85,8 @@ Linux 下的 Portal 与 GStreamer 控制握手测试使用本地 Unix 套接字�
 python3 scripts/sync-config.py --check
 bash scripts/sync-icons.sh --check
 python3 scripts/test-sync-config.py
+python3 scripts/test-windows-ffmpeg.py
+python3 scripts/test-release-policy.py
 python3 scripts/test-upload-release-assets.py
 python3 scripts/sync-motion.py --check
 python3 scripts/check-i18n.py
@@ -99,6 +110,8 @@ python3 scripts/check-i18n.py
 ### GitHub Actions 自动打包
 
 日常开发在 `feature` 按功能提交并运行 CI。预览验收时，在 `dev` 用 `git merge --no-ff --no-commit feature` 归集已验证的改动，提交后立即在 `feature` 执行 `git merge --ff-only dev`。详见[三分支流转](engineering-standards.md)。推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](../.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。准备正式版时必须查到标签提交在 `main` 上的 CI 运行记录。CI 运行期间可以构建草稿，只有 CI 成功后才能公开。若推送标签时 CI 记录尚未出现，可在记录出现后重跑发布工作流。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](engineering-standards.md#4-运维升级与构建产物红线)。
+
+准备正式版时，将预览标签、提交 SHA、实际测试包摘要、CI 链接与验收结果放在同一份可追溯记录中。记录变更涉及的平台、版本迁移、硬件与网络环境、复现命令和未通过或尚未执行的项目。将预览验收后补充的证据保存在对应的验收工单或构建产物中，正式晋升期间改动仓库文档也会触发文件树差异检查。若预览之后改了构建脚本、FFmpeg 固定配置或功能实现，重新发布并验收同版本线的下一个预览。
 
 发布资产逐件上传，单件失败后按 5、10、20 秒退避，最多尝试四次。每次上传前再次确认 Release 仍为草稿，避免对公开版本执行覆盖上传。上传重试可用 `python3 scripts/test-upload-release-assets.py` 本地验证。
 

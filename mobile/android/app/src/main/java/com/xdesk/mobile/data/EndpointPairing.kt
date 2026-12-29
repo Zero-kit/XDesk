@@ -2,11 +2,15 @@ package com.xdesk.mobile.data
 
 import android.annotation.SuppressLint
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 
-internal const val ENDPOINT_KEY_PREFIX = "xdp1_"
+private const val ENDPOINT_KEY_PREFIX = "xdp1_"
 
 internal fun validEndpointKey(value: String): Boolean {
     if (value.length != ENDPOINT_KEY_PREFIX.length + 43 || !value.startsWith(ENDPOINT_KEY_PREFIX)) return false
@@ -20,55 +24,52 @@ internal fun generateEndpointKey(): String {
     return ENDPOINT_KEY_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
 
-// Length prefixes keep opaque account and device IDs unambiguous. A login
-// refresh must preserve the binding. A role change must never reuse a key.
-internal fun pairingSlot(session: AuthSession, device: String, host: Boolean): String {
+// Keep the authenticated storage context of automatic controller keys.
+// No manual or host record is read, even if it exists from an older build.
+internal fun accountControllerSlot(session: AuthSession, device: String): String {
     val server = requireNotNull(normalizeServerUrl(session.serverUrl))
     require(session.userId.isNotBlank() && device.isNotBlank())
-    val binding = listOf(server, session.userId, device, if (host) "host" else "controller")
+    val binding = listOf(server, session.userId, device, "controller")
         .joinToString("") { "${it.length}:$it" }
     val digest = MessageDigest.getInstance("SHA-256").digest(binding.encodeToByteArray())
-    return "xdesk.pairing.v1." + Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    return "xdesk.pairing.v1." + Base64.getUrlEncoder().withoutPadding().encodeToString(digest) + ".account"
 }
 
-// Android Keystore AES-GCM binds ciphertext to the complete slot as AAD.
-// The private store never participates in account or stream preference sync.
+internal class EndpointStorageError(cause: Exception) : Exception(cause)
+
+// StreamActivity can resume an authenticated connection without placing its
+// secret in an Intent. Android Keystore binds the ciphertext to this slot.
 @SuppressLint("UseKtx") // KTX edit returns Unit. Do not report success if commit() failed.
 internal object EndpointPairing {
     private fun prefs(context: Context) =
         context.getSharedPreferences("endpoint_pairing", Context.MODE_PRIVATE)
 
-    private fun read(context: Context, slot: String): String? {
+    @Synchronized
+    fun remote(context: Context, session: AuthSession, device: String): String? {
+        val slot = accountControllerSlot(session, device)
         val sealed = prefs(context).getString(slot, null) ?: return null
         return SessionTokenStore.decrypt(slot, sealed).also { check(validEndpointKey(it)) }
     }
 
-    private fun save(context: Context, slot: String, key: String) {
+    suspend fun authorize(context: Context, api: XDeskApi, session: AuthSession, device: String): String {
+        val fresh = api.accountPairing(session, device)
+        withContext(Dispatchers.IO) {
+            if (PrefsStore(context).loadSession() != session) throw CancellationException("Login changed")
+            ensureActive()
+            try {
+                saveRemote(context, session, device, fresh)
+            } catch (error: Exception) {
+                throw EndpointStorageError(error)
+            }
+        }
+        return fresh
+    }
+
+    @Synchronized
+    private fun saveRemote(context: Context, session: AuthSession, device: String, key: String) {
         require(validEndpointKey(key))
+        val slot = accountControllerSlot(session, device)
         val sealed = SessionTokenStore.encrypt(slot, key)
         check(prefs(context).edit().putString(slot, sealed).commit())
-    }
-
-    // Serialize the first reveal with the foreground service starting capture.
-    @Synchronized
-    fun local(context: Context, session: AuthSession, device: String, rotate: Boolean = false): String {
-        val slot = pairingSlot(session, device, host = true)
-        if (!rotate) read(context, slot)?.let { return it }
-        return generateEndpointKey().also { save(context, slot, it) }
-    }
-
-    @Synchronized
-    fun remote(context: Context, session: AuthSession, device: String): String? =
-        read(context, pairingSlot(session, device, host = false))
-
-    @Synchronized
-    fun importRemote(context: Context, session: AuthSession, device: String, key: String) {
-        save(context, pairingSlot(session, device, host = false), key)
-    }
-
-    @Synchronized
-    fun forgetRemote(context: Context, session: AuthSession, device: String) {
-        val slot = pairingSlot(session, device, host = false)
-        check(prefs(context).edit().remove(slot).commit())
     }
 }

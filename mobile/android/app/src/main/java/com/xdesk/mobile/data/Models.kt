@@ -70,6 +70,8 @@ data class HealthInfo(
     val version: String,
     val rttMs: Long,
     val registrationOpen: Boolean = true,
+    val buildSha256: String? = null,
+    val schemaVersion: Int? = null,
 )
 
 data class StreamPrefs(

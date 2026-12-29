@@ -52,8 +52,10 @@ private val sha256DigestPattern = Regex("""^sha256:([a-fA-F0-9]{64})$""")
 
 private fun MessageDigest.hexDigest(): String = digest().joinToString("") { "%02x".format(it) }
 
-internal fun File.matchesApkSha256(expectedHex: String): Boolean {
-    if (!isFile) return false
+internal fun File.matchesApkSha256(expectedHex: String): Boolean = apkSha256() == expectedHex
+
+internal fun File.apkSha256(): String? {
+    if (!isFile) return null
     return try {
         val sha256 = MessageDigest.getInstance("SHA-256")
         inputStream().use { input ->
@@ -64,9 +66,9 @@ internal fun File.matchesApkSha256(expectedHex: String): Boolean {
                 size = input.read(buffer)
             }
         }
-        sha256.hexDigest() == expectedHex
+        sha256.hexDigest()
     } catch (_: IOException) {
-        false
+        null
     }
 }
 

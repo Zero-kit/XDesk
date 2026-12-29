@@ -30,20 +30,21 @@ const shareAudioQueueFrames = 4
 
 // ScreenHostConfig configures a view-only mobile screen sharing host session.
 type ScreenHostConfig struct {
-	endpointKey  string
-	ServerURL    string
-	Token        string
-	DeviceID     string
-	DeviceName   string
-	OS           string
-	Version      string
-	Width        int
-	Height       int
-	FPS          int
-	Quality      string
-	BitrateKbps  int
-	Codec        string // "h264" | "h265" | "av1"
-	AudioEnabled bool
+	AccountAccess bool // Enable only during an explicitly authorized screen share.
+	endpointKey   string
+	ServerURL     string
+	Token         string
+	DeviceID      string
+	DeviceName    string
+	OS            string
+	Version       string
+	Width         int
+	Height        int
+	FPS           int
+	Quality       string
+	BitrateKbps   int
+	Codec         string // "h264" | "h265" | "av1"
+	AudioEnabled  bool
 }
 
 // SetEndpointKey deliberately has no exported field or getter. Generated
@@ -217,9 +218,9 @@ func (h *ScreenHost) Start() {
 		h.mu.Unlock()
 		return
 	}
-	if !endpointkey.Valid(h.cfg.endpointKey) {
+	if !h.cfg.AccountAccess || !endpointkey.Valid(h.cfg.endpointKey) {
 		h.mu.Unlock()
-		h.notifyError(viewer.Localized("需要本机配对密钥", "This device needs a pairing key"))
+		h.notifyError(viewer.Localized("请重新授权屏幕共享", "Authorize screen sharing again"))
 		h.notifyStatus("stopped")
 		return
 	}
@@ -513,6 +514,12 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 			continue
 		}
 		switch env.Type {
+		case "account.pair.request":
+			if h.cfg.AccountAccess && env.From == "" && env.To == "" && endpointkey.AccountRequestID(env.SessionID) {
+				if sealed, err := endpointkey.SealAccountPairing(h.cfg.endpointKey, h.cfg.DeviceID, env.Payload); err == nil {
+					h.sendWSContext(ctx, hostEnvelope{Type: "account.pair.response", SessionID: env.SessionID, Payload: sealed})
+				}
+			}
 		case "rtc.offer", "quic.offer", "relay.request":
 			if env.From != "" && env.SessionID != "" {
 				h.startViewerOffer(ctx, env)

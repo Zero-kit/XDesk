@@ -1,6 +1,8 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.data.AccountPairingHttpError
 import com.xdesk.mobile.data.EndpointPairing
+import com.xdesk.mobile.data.accountPairingErrorMessage
 import com.xdesk.mobile.data.parseApiObject
 import com.xdesk.mobile.data.int
 import com.xdesk.mobile.data.long
@@ -42,7 +44,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import com.xdesk.core.mobilecore.Config
 import com.xdesk.core.mobilecore.Listener
 import com.xdesk.mobile.data.PrefsStore
@@ -112,6 +116,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var showMetrics by mutableStateOf(false)
     private var hudPrefs by mutableStateOf(StreamPrefs())
     private var canReconnect by mutableStateOf(false)
+    private var refreshingAccess = false
     private var displayBusy by mutableStateOf(false)
     private var streamQuality by mutableStateOf("balanced")
     private var sourceVideoSpec by mutableStateOf("")
@@ -525,6 +530,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun reconnect() {
+        if (refreshingAccess) return
+        val login = activeLogin() ?: return finish()
+        val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
         externalInput.enabled = false
         externalInput.locked = false
         externalInput.cursorShape(null)
@@ -534,6 +542,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         gamepadController.reset()
         releaseLatchedModifiers()
         streamSession.closeSession()
+        streamSession.releaseDecoder()
         displayBusy = false
         displayTabs = emptyList()
         displayViewports.clear()
@@ -552,9 +561,30 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         hudStatsText = ""
         shortcutsJSON = "[]"
         streamSession.writeAudio(null)
-        if (surfaceView.holder.surface.isValid) {
-            videoDecoder?.release()
-            surfaceCreated(surfaceView.holder)
+        // A restarted screen share uses a new key. Surface recreation must
+        // not reopen the previous session while we're waiting for approval.
+        refreshingAccess = true
+        lifecycleScope.launch {
+            try {
+                EndpointPairing.authorize(this@StreamActivity, (application as XDeskApplication).api, login, deviceId)
+            } catch (cancelled: CancellationException) {
+                if (activeLogin() == null) finish()
+                throw cancelled
+            } catch (error: Exception) {
+                ensureActive()
+                if (activeLogin() != login) return@launch finish()
+                statusText = msgText(accountPairingErrorMessage(error))
+                canReconnect = true
+                if (error is AccountPairingHttpError && error.status == 401) {
+                    Toast.makeText(this@StreamActivity, statusText, Toast.LENGTH_LONG).show()
+                    finish()
+                }
+                return@launch
+            } finally {
+                refreshingAccess = false
+            }
+            if (isFinishing || !surfaceView.holder.surface.isValid) return@launch
+            if (videoDecoder == null) surfaceCreated(surfaceView.holder) else startSessionIfNeeded()
         }
     }
 
@@ -653,7 +683,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun startSessionIfNeeded() {
-        if (session != null) return
+        if (session != null || refreshingAccess || canReconnect) return
         val login = activeLogin() ?: return finish()
         val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
         val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty()

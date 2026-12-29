@@ -215,6 +215,9 @@ class XDeskApi(
                                         obj.text("status"), obj.text("version"),
                                         obj.flag("initialized"), obj.flag("registration_open"),
                                         android.os.SystemClock.elapsedRealtime() - start,
+                                    ).copy(
+                                        buildSha256 = obj.text("build_sha256")?.takeIf { hash -> hash.matches(Regex("[a-f0-9]{64}")) },
+                                        schemaVersion = obj.int("schema_version").takeIf { version -> version > 0 },
                                     )
                                 }
                             })
@@ -662,6 +665,9 @@ class XDeskApi(
             if (!resp.isSuccessful) throw IllegalStateException("ws-ticket http ${resp.code}")
             parseApiObject(text).string("ticket")
         }
+
+    internal suspend fun accountPairing(session: AuthSession, device: String): String =
+        clientFor(session.serverUrl).accountPairingRequest(session, device)
 
     internal suspend fun workspace(session: AuthSession, device: String, endpointKey: String, appId: String? = null) =
         clientFor(session.serverUrl).workspaceRequest(session, device, endpointKey, appId)

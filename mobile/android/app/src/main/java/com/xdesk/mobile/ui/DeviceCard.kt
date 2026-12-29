@@ -11,6 +11,7 @@ import com.xdesk.mobile.data.compareSemver
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -34,7 +35,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Laptop
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -67,15 +67,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xdesk.mobile.data.AccountPairingHttpError
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.previewSampleSize
 import com.xdesk.mobile.data.DeviceItem
 import com.xdesk.mobile.data.EndpointPairing
+import com.xdesk.mobile.data.accountPairingErrorMessage
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.theme.PulseOnlineDot
 import com.xdesk.mobile.ui.theme.HudPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -83,7 +87,7 @@ import kotlinx.coroutines.withContext
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 
-private enum class PairingAction { Manage, Control, View, Launcher }
+private enum class ConnectionAction { Control, View, Launcher }
 
 internal const val previewAspectRatio = 16f / 9f
 internal val cardActionSize = 48.dp
@@ -144,6 +148,7 @@ internal fun ZincDeviceCard(
     shareState: ScreenShareState,
     onConnect: () -> Unit,
     onViewOnly: () -> Unit,
+    onLogout: () -> Unit,
     onStartScreenShare: () -> Unit,
     onStopScreenShare: () -> Unit,
     onRename: () -> Unit,
@@ -165,37 +170,36 @@ internal fun ZincDeviceCard(
         serverVersion.isNotBlank() && device.version.isNotBlank() && (compareSemver(serverVersion, device.version) ?: -1) > 0
     }
 
-    val pairingContext = LocalView.current.context
-    var pairing by remember(session, device.id, isSelf) { mutableStateOf<PairingAction?>(null) }
+    val context = LocalView.current.context
     var launcherKey by remember(session, device.id, canRemoteManage) { mutableStateOf<String?>(null) }
-    val pairingScope = rememberCoroutineScope()
-    fun proceed(action: PairingAction, key: String) {
-        when (action) {
-            PairingAction.Manage -> Unit
-            PairingAction.Control -> if (canConnect) onConnect()
-            PairingAction.View -> if (canConnect) onViewOnly()
-            PairingAction.Launcher -> if (canRemoteManage) launcherKey = key
-        }
-    }
-    fun paired(action: PairingAction) {
-        pairingScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching { EndpointPairing.remote(pairingContext, session, device.id) }.getOrNull()
+    // Leaving this card, signing out, or losing access cancels the HTTP call
+    // and prevents an old response from launching a stream for a new login.
+    val connectionScope = key(session, device.id, canConnect, canRemoteManage) { rememberCoroutineScope() }
+    var connecting by remember(connectionScope) { mutableStateOf(false) }
+    fun connectTo(action: ConnectionAction) {
+        if (!canConnect || connecting) return
+        connecting = true
+        connectionScope.launch {
+            val saved = try {
+                EndpointPairing.authorize(context, api, session, device.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ensureActive()
+                Toast.makeText(context, msgText(accountPairingErrorMessage(error)), Toast.LENGTH_LONG).show()
+                if (error is AccountPairingHttpError && error.status == 401) onLogout()
+                return@launch
+            } finally {
+                connecting = false
             }
-            if (saved == null) pairing = action else proceed(action, saved)
-        }
-    }
-    val connect: () -> Unit = { paired(if (isMobileSharing) PairingAction.View else PairingAction.Control) }
-    pairing?.let { action ->
-        if (isSelf) {
-            LocalPairingDialog(session, device.id, shareState.sharing) { pairing = null }
-        } else {
-            ImportPairingDialog(session, device.id, dismiss = { pairing = null }) { saved ->
-                pairing = null
-                proceed(action, saved)
+            when (action) {
+                ConnectionAction.Control -> onConnect()
+                ConnectionAction.View -> onViewOnly()
+                ConnectionAction.Launcher -> launcherKey = saved
             }
         }
     }
+    val connect: () -> Unit = { connectTo(if (isMobileSharing) ConnectionAction.View else ConnectionAction.Control) }
     launcherKey?.let { key ->
         LauncherDialog(session, api, device, key, { launcherKey = null }, onConnect)
     }
@@ -278,7 +282,7 @@ internal fun ZincDeviceCard(
                     .clip(RoundedCornerShape(8.dp))
                     .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
                     .background(colors.surfaceSubtle)
-                    .clickable(enabled = canConnect, onClick = connect),
+                    .clickable(enabled = canConnect && !connecting, onClick = connect),
                 contentAlignment = Alignment.Center,
             ) {
                 val bitmap = preview
@@ -464,11 +468,6 @@ internal fun ZincDeviceCard(
                                 leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
                                 onClick = { menuExpanded = false; detailsOpen = true },
                             )
-                            DropdownMenuItem(
-                                text = { Text(msgText(if (isSelf) R.string.pairing_local else R.string.pairing_remote), color = colors.text, fontSize = 13.sp) },
-                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
-                                onClick = { menuExpanded = false; pairing = PairingAction.Manage },
-                            )
                             if (!isSelf) DropdownMenuItem(
                                 text = { Text(msgText(if (favorite) R.string.unstar_device else R.string.star_device), color = colors.text, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = if (favorite) colors.text else colors.muted, modifier = Modifier.size(16.dp)) },
@@ -487,8 +486,9 @@ internal fun ZincDeviceCard(
                             if (canRemoteManage) {
                                 DropdownMenuItem(
                                     text = { Text(msgText(R.string.apps_games), color = colors.text, fontSize = 13.sp) },
+                                    enabled = !connecting,
                                     leadingIcon = { Icon(Icons.Default.Apps, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
-                                    onClick = { menuExpanded = false; paired(PairingAction.Launcher) },
+                                    onClick = { menuExpanded = false; connectTo(ConnectionAction.Launcher) },
                                 )
                             }
                             HorizontalDivider(color = colors.border)
@@ -616,15 +616,22 @@ internal fun ZincDeviceCard(
                     Row(Modifier.fillMaxWidth().heightIn(min = cardActionSize).height(IntrinsicSize.Min)) {
                         ZincButton(
                             onClick = connect,
+                            enabled = !connecting,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
                         ) {
-                            Text(if (isMobileSharing) msgText(R.string.watch_screen) else msgText(R.string.connect_label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            val label = when {
+                                connecting -> R.string.connecting_label
+                                isMobileSharing -> R.string.watch_screen
+                                else -> R.string.connect_label
+                            }
+                            Text(msgText(label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         if (!isMobileDevice) Box(Modifier.width(cardActionSize).fillMaxHeight()) {
                             var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
                             ZincButton(
                                 onClick = { connectMenuExpanded = true },
+                                enabled = !connecting,
                                 modifier = Modifier.fillMaxSize(),
                                 shape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp),
                                 contentPadding = PaddingValues(0.dp),
@@ -649,13 +656,13 @@ internal fun ZincDeviceCard(
                                     R.string.connect_control_description,
                                     Icons.Default.Computer,
                                     colors.muted,
-                                ) { connectMenuExpanded = false; paired(PairingAction.Control) }
+                                ) { connectMenuExpanded = false; connectTo(ConnectionAction.Control) }
                                 ConnectionMenuItem(
                                     R.string.stream_view_only,
                                     R.string.connect_view_description,
                                     Icons.Default.Visibility,
                                     colors.online,
-                                ) { connectMenuExpanded = false; paired(PairingAction.View) }
+                                ) { connectMenuExpanded = false; connectTo(ConnectionAction.View) }
                             }
                         }
                     }
@@ -675,6 +682,7 @@ internal fun ZincDeviceCard(
                             Text(msgText(R.string.stop_sharing_this_screen), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     } else {
+                        Text(msgText(R.string.screen_sharing_help), color = colors.muted, fontSize = 12.sp)
                         ZincButton(
                             variant = ZincButtonVariant.Outline,
                             onClick = onStartScreenShare,

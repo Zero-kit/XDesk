@@ -2,7 +2,10 @@
     <string name="app_name">"XDesk"</string>
     <string name="computer_devices">Computers</string>
     <string name="mobile_devices">Mobile devices</string>
-    <string name="about_product_description">Self-hosted remote desktop and game streaming</string>
+    <string name="about_product_description">Self-hosted remote desktop for individuals and small teams</string>
+    <string name="copy_diagnostics">Copy redacted diagnostics</string>
+    <string name="diagnostics_copied">Diagnostics copied</string>
+    <string name="diagnostics_failed">Could not copy diagnostics</string>
     <string name="about_xdesk">About XDesk</string>
     <string name="project_source">Project source</string>
     <string name="release_history">Release history</string>
@@ -122,8 +125,8 @@
     <string name="download_progress">"Downloading… %1$.1f / %2$.1f MB (%3$d%%)"</string>
     <string name="screen_sharing_view_only">"Screen sharing (view only)"</string>
     <string name="viewer_count">"Sharing · Viewers: %1$s"</string>
-    <string name="sharing_hint">"Sharing · Select Watch screen on another device"</string>
-    <string name="screen_sharing_help">"Watch this screen from a computer or browser without Accessibility access."</string>
+    <string name="sharing_hint">Sharing · Choose Watch screen on another device signed in to this account.</string>
+    <string name="screen_sharing_help">After you approve Android screen capture, all devices signed in to this account can watch until you stop sharing.</string>
     <string name="stop">"Stop"</string>
     <string name="start_sharing">"Start sharing"</string>
     <string name="remote_audio">Remote audio</string>
@@ -308,7 +311,7 @@
     <string name="update_all">"Update all (%1$s)"</string>
     <string name="search_devices">Name, ID, group, note, OS or GPU…</string>
     <string name="no_matching_devices">"No matching devices"</string>
-    <string name="no_devices_hint">"Install XDesk on your computer and sign in with the same account to control it here."</string>
+    <string name="no_devices_hint">"Install XDesk on your computer, sign in to the same account and allow remote control."</string>
     <string name="remote_update_not_queued">Could not confirm the update task. Check the update channel for its status.</string>
     <string name="wake_on_lan_packet_sent">"Wake-on-LAN packet sent"</string>
     <string name="wake_failed">"Wake failed"</string>
@@ -458,7 +461,7 @@
     <string name="guide_zoom">Pinch · zoom the remote display</string>
     <string name="guide_toolbar">Three fingers · show or hide the controls</string>
     <string name="guide_got_it">Got it</string>
-    <string name="guide_screen_sharing">Accept the Android screen sharing request and keep the sharing service notification active while sharing.</string>
+    <string name="guide_screen_sharing">Android asks for approval each time you share. Devices signed in to your account can only watch. Stop sharing at any time from the notification.</string>
     <string name="guide_battery_unrestricted">Battery optimization is off for XDesk.</string>
     <string name="guide_battery_help">If Android stops screen sharing in the background, review battery settings for XDesk.</string>
     <string name="guide_battery_settings">Battery settings</string>
@@ -556,17 +559,12 @@
     <string name="setup_token">Setup token</string>
     <string name="setup_token_hint">From the server administrator or startup logs</string>
     <string name="setup_unavailable">Setup token is invalid or setup is complete</string>
-    <string name="pairing_local">Show this device’s pairing key</string>
-    <string name="pairing_remote">Device pairing</string>
-    <string name="pairing_local_hint">Enter these three lines in order on a trusted controller. Anyone with this key and account access can view a shared screen. Keep it private.</string>
-    <string name="pairing_rotate">Generate a new key</string>
-    <string name="pairing_rotate_warning">The old key will stop working. Pair all controllers again with the new key.</string>
-    <string name="pairing_stop_first">Stop sharing before changing this key.</string>
-    <string name="pairing_import_hint">Get the key directly from the device you want to control. Verify the device ID and use a trusted channel. The key stays on this phone.</string>
-    <string name="pairing_invalid">Enter the 48-character key starting with %1$s.</string>
-    <string name="pairing_forget">Forget pairing</string>
-    <string name="pairing_forget_warning">Remove the key from this phone? You will need to import it again to reconnect.</string>
-    <string name="pairing_replace">Replace key</string>
-    <string name="pairing_required">Pair this device from its menu before connecting.</string>
-    <string name="pairing_store_failed">Cannot access the local pairing key. Check your device lock and try again.</string>
+    <string name="guide_account_access">On the computer, choose “Allow this account to control this computer” or “Both”. Sign in to the same account on your phone and tap Connect in the device list.</string>
+    <string name="audit_device_account_pair">Same-account device verification</string>
+    <string name="account_pairing_failed">Could not verify this device. Check your connection and make sure both devices use the same account, then try again.</string>
+    <string name="account_pairing_busy">The device is handling other connections. Try again shortly.</string>
+    <string name="account_pairing_timeout">The device took too long to respond. Check that it is online and try again.</string>
+    <string name="account_pairing_update">Update the server and both XDesk clients, then confirm access on the host.</string>
+    <string name="pairing_required">Connection details are out of date. Reconnect from the device list.</string>
+    <string name="pairing_store_failed">Cannot save connection details. Check your device lock and try again.</string>
 </resources>

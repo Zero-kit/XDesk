@@ -1,7 +1,7 @@
 package com.xdesk.mobile.share
 
 import com.xdesk.mobile.data.AuthSession
-import com.xdesk.mobile.data.EndpointPairing
+import com.xdesk.mobile.data.generateEndpointKey
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.Manifest
@@ -392,8 +392,6 @@ class ScreenShareService : Service() {
         stopSharing()
         val currentGeneration = generation
         try {
-            val pairing = runCatching { EndpointPairing.local(this, session, deviceId) }.getOrNull()
-                ?: error(msgText(R.string.pairing_store_failed))
             val metrics = resources.displayMetrics
             activeProfile = profile
             activeDpi = metrics.densityDpi.coerceAtLeast(160)
@@ -469,7 +467,9 @@ class ScreenShareService : Service() {
             val cfg = ScreenHostConfig().apply {
                 setServerURL(session.serverUrl)
                 setToken(session.token)
-                setEndpointKey(pairing)
+                // A fresh key is valid only for this authorized view-only capture.
+                setEndpointKey(generateEndpointKey())
+                setAccountAccess(true)
                 setDeviceID(deviceId)
                 setDeviceName(deviceName)
                 setOS("Android ${Build.VERSION.RELEASE}")

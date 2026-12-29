@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,8 +74,17 @@ func newRelayPeer(conn *websocket.Conn, userID, authSessionID string) *relayPeer
 	return p
 }
 
+var traceRelayStats = os.Getenv("XDESK_RECOVERY_STATS") == "1"
+
 func (p *relayPeer) close() {
 	p.once.Do(func() {
+		if traceRelayStats {
+			st := p.video.Stats()
+			if st.Dwell.Count > 0 || st.Dropped > 0 {
+				log.Printf("[recovery] relay_video frames=%d dwell_p50_ms=%.1f dwell_p95_ms=%.1f dwell_p99_ms=%.1f dropped=%d key_reqs=%d",
+					st.Dwell.Count, st.Dwell.P50Ms, st.Dwell.P95Ms, st.Dwell.P99Ms, st.Dropped, st.KeyRequests)
+			}
+		}
 		close(p.doneCh)
 		_ = p.conn.Close()
 	})

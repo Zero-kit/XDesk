@@ -109,3 +109,171 @@ func TestAnnexBFirstSlice(t *testing.T) {
 		}
 	}
 }
+
+func TestAnnexBDroppableNonRef(t *testing.T) {
+	tests := []struct {
+		name string
+		hevc bool
+		data []byte
+		want bool
+	}{
+		{
+			name: "h264 non-ref slice",
+			hevc: false,
+			data: []byte{0, 0, 0, 1, 0x01, 0x9a, 0x01},
+			want: true,
+		},
+		{
+			name: "h264 aud + sei + multiple non-ref slices",
+			hevc: false,
+			data: []byte{
+				0, 0, 1, 0x09, 0x10,
+				0, 0, 1, 0x06, 0x05, 0x01,
+				0, 0, 0, 1, 0x01, 0xaa,
+				0, 0, 1, 0x01, 0xbb,
+			},
+			want: true,
+		},
+		{
+			name: "h264 ref slice nal_ref_idc=2",
+			hevc: false,
+			data: []byte{0, 0, 0, 1, 0x41, 0x9a},
+			want: false,
+		},
+		{
+			name: "h264 ref slice nal_ref_idc=1",
+			hevc: false,
+			data: []byte{0, 0, 0, 1, 0x21, 0x9a},
+			want: false,
+		},
+		{
+			name: "h264 mixed non-ref and ref slices",
+			hevc: false,
+			data: []byte{0, 0, 1, 0x01, 0xaa, 0, 0, 1, 0x41, 0xbb},
+			want: false,
+		},
+		{
+			name: "h264 idr",
+			hevc: false,
+			data: []byte{0, 0, 0, 1, 0x65, 0x88},
+			want: false,
+		},
+		{
+			name: "h264 sps + non-ref slice",
+			hevc: false,
+			data: []byte{0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x01, 0xaa},
+			want: false,
+		},
+		{
+			name: "h264 pps + non-ref slice",
+			hevc: false,
+			data: []byte{0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x01, 0xaa},
+			want: false,
+		},
+		{
+			name: "h264 sei only",
+			hevc: false,
+			data: []byte{0, 0, 1, 0x06, 0x05, 0x01},
+			want: false,
+		},
+		{
+			name: "empty",
+			hevc: false,
+			data: nil,
+			want: false,
+		},
+		{
+			name: "hevc TRAIL_N",
+			hevc: true,
+			data: []byte{0, 0, 0, 1, 0x00, 0x01, 0xaa},
+			want: true,
+		},
+		{
+			name: "hevc TSA_N",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x04, 0x01, 0xaa},
+			want: true,
+		},
+		{
+			name: "hevc STSA_N",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x08, 0x01, 0xaa},
+			want: true,
+		},
+		{
+			name: "hevc RADL_N",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x0c, 0x01, 0xaa},
+			want: true,
+		},
+		{
+			name: "hevc RASL_N",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x10, 0x01, 0xaa},
+			want: true,
+		},
+		{
+			name: "hevc aud + sei + TRAIL_N",
+			hevc: true,
+			data: []byte{
+				0, 0, 1, 70, 1, 0x50,
+				0, 0, 1, 78, 1, 0x05,
+				0, 0, 0, 1, 0x00, 0x01, 0xaa,
+			},
+			want: true,
+		},
+		{
+			name: "hevc TRAIL_R",
+			hevc: true,
+			data: []byte{0, 0, 0, 1, 0x02, 0x01, 0xaa},
+			want: false,
+		},
+		{
+			name: "hevc TSA_R",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x06, 0x01, 0xaa},
+			want: false,
+		},
+		{
+			name: "hevc IDR_W_RADL",
+			hevc: true,
+			data: []byte{0, 0, 1, 38, 0x01, 0xaa},
+			want: false,
+		},
+		{
+			name: "hevc vps + TRAIL_N",
+			hevc: true,
+			data: []byte{0, 0, 1, 64, 0x01, 0x11, 0, 0, 1, 0x00, 0x01, 0xaa},
+			want: false,
+		},
+		{
+			name: "hevc mixed TRAIL_N and TRAIL_R",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x00, 0x01, 0xaa, 0, 0, 1, 0x02, 0x01, 0xbb},
+			want: false,
+		},
+		{
+			name: "hevc truncated header",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x00},
+			want: false,
+		},
+		{
+			name: "hevc zero header",
+			hevc: true,
+			data: []byte{0, 0, 1, 0x00, 0x00},
+			want: false,
+		},
+		{
+			name: "hevc sei only",
+			hevc: true,
+			data: []byte{0, 0, 1, 78, 0x01, 0x05},
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		if got := AnnexBDroppableNonRef(tc.data, tc.hevc); got != tc.want {
+			t.Errorf("%s: AnnexBDroppableNonRef = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

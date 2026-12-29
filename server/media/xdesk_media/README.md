@@ -34,7 +34,26 @@ export LD_LIBRARY_PATH="$PWD/build/xdesk_media:$LD_LIBRARY_PATH"
 (cd server && go build -o ../build/xdesk-host ./cmd/xdesk-host)
 ```
 
-Set `XDESK_MEDIA_X11=1` when launching this binary. The default path is libxdesk_media.so beside the executable. An explicit override must be absolute. This path captures the X11 root with GetImage, converts BGRX to NV12 on CPU and requests the negotiated AV1, HEVC or AVC codec in catalog order (NVENC, QSV, VAAPI, then OpenH264 on Linux). VAAPI uses a hardware frame pool with one upload per captured frame. This X11 path still has CPU capture and conversion. The reported backend comes from the first encoded packet. The minimal CI build only includes OpenH264. Use an LGPL FFmpeg build with the target encoder and the corresponding device driver for hardware tests. It declines remote cursor, Wayland, HDR and 4:4:4. OpenH264 may skip frames for rate control. Live targets are coalesced to at most one reopen per second. Reopening can interrupt output. Verify actual received bitrate and stalls on a moving scene before rollout.
+Set `XDESK_MEDIA_X11=1` when launching this binary. The default path is libxdesk_media.so beside the executable. An explicit override must be absolute. This path captures the X11 root with GetImage, converts BGRX to NV12 on CPU and requests the negotiated AV1, HEVC or AVC codec in catalog order (NVENC, QSV, VAAPI, then OpenH264 on Linux). VAAPI uses a hardware frame pool with one upload per captured frame. This X11 path still has CPU capture and conversion. The reported backend comes from the first encoded packet. The CI build includes OpenH264 and h264_vaapi. Use an LGPL FFmpeg build with the target encoder and the corresponding device driver for hardware tests. It declines remote cursor, Wayland, HDR and 4:4:4. OpenH264 may skip frames for rate control. Live targets are coalesced to at most one reopen per second. Reopening can interrupt output. Verify actual received bitrate and stalls on a moving scene before rollout.
+
+### Wayland DMA-BUF capture
+
+Build the optional Linux module with the PipeWire, SPA, libdrm and libva development headers. The LGPL FFmpeg build needs VAAPI, DRM and `h264_vaapi`. For the CI test suite also enable OpenH264 and pass `-DXDESK_TEST_OPENH264=ON`.
+
+```bash
+export LD_LIBRARY_PATH="/opt/ffmpeg-lgpl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cmake -S server/media/xdesk_media -B build/xdesk_media \
+  -DCMAKE_BUILD_TYPE=Release -DFFMPEG_ROOT=/opt/ffmpeg-lgpl -DXDESK_WAYLAND=ON
+cmake --build build/xdesk_media -j
+export XDESK_MEDIA_LIBRARY="$PWD/build/xdesk_media/libxdesk_media.so"
+export XDESK_MEDIA_WAYLAND=1
+```
+
+Start the Linux CGO Host with that environment. On the receiving Linux machine, start the native Viewer with `XDESK_LINUX_DMABUF=1`. Each switch is independent. Unset either switch to restore the default on that machine.
+
+The portal supplies a restricted PipeWire remote and the selected node. The Host imports single-plane BGRx, BGRA, RGBx or RGBA DMA-BUFs with explicit linear or implicit layout, even dimensions up to 8192 per axis, and no crop or rotation. VAAPI video processing writes a GPU NV12 surface and synchronizes before returning the input buffer. The H.264 SDR encoder reads from the same NV12 pool. Idle refresh and keyframe requests reuse the latest converted surface. Encoded packets still pass through CPU memory for transport.
+
+Confirm the Host reports `Wayland + PipeWire DMA-BUF + xdesk_media (h264_vaapi)` and the Viewer logs `VAAPI DMA-BUF import active`. Check for subsequent fallback and verify actual GPU behavior separately. Unsupported layouts, encoder failure or a missing module can fall back to GStreamer through a fresh remote on the same portal session. Revocation ends capture. This path does not open a global PipeWire socket or capture a KMS display.
 
 ### Windows (MSVC + LGPL FFmpeg)
 

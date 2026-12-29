@@ -61,6 +61,21 @@ func supportsBGRX(setup *xproto.SetupInfo, screen *xproto.ScreenInfo) bool {
 	return false
 }
 
+func mediaLibraryPath() string {
+	path := os.Getenv("XDESK_MEDIA_LIBRARY")
+	if path == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return ""
+		}
+		path = filepath.Join(filepath.Dir(exe), "libxdesk_media.so")
+	}
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	return path
+}
+
 // Optional in-process X11 path. Decline modes that cannot be reproduced here.
 // A consumed stream returns true on cancellation or transport write failure.
 func tryMediaX11(ctx context.Context, track SampleWriter, fps, rate int) bool {
@@ -88,15 +103,8 @@ func tryMediaX11(ctx context.Context, track SampleWriter, fps, rate int) bool {
 	} else if cw, ok := track.(CodecAwareSampleWriter); ok && cw.PreferHEVC() {
 		cfg.codec, codec = C.XDESK_CODEC_HEVC, codecHEVC
 	}
-	path := os.Getenv("XDESK_MEDIA_LIBRARY")
+	path := mediaLibraryPath()
 	if path == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return false
-		}
-		path = filepath.Join(filepath.Dir(exe), "libxdesk_media.so")
-	}
-	if !filepath.IsAbs(path) {
 		return false
 	}
 	lib := C.CString(path)

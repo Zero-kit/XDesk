@@ -27,7 +27,7 @@ func TestWaylandVisibilityLegacy(t *testing.T) {
 	started := make(chan int, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- p.visibility.runLegacy(ctx, 90, func(ctx context.Context, fps int) error {
+		done <- p.visibility.runAtVisibleFPS(ctx, 90, func(ctx context.Context, fps int) error {
 			started <- fps
 			<-ctx.Done()
 			return ctx.Err()

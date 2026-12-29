@@ -16,6 +16,7 @@ func supportsHotBitrate(pipeline string) bool {
 
 func supportsAdaptiveBitrate(pipeline string) bool {
 	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline) ||
+		strings.HasPrefix(pipeline, "Wayland + PipeWire DMA-BUF + xdesk_media (") ||
 		strings.HasPrefix(pipeline, "X11 + xdesk_media (") || strings.HasPrefix(pipeline, "DXGI + D3D11 + xdesk_media (")
 }
 
@@ -49,7 +50,8 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 		return
 	}
 	// Let the active encoder consume the target. Native pipelines adjust
-	// in place. X11 media replaces its encoder. CLI pipelines debounce and reuse the same source and codec.
+	// in place. The C11 media library replaces the encoder on its existing
+	// frame pool. CLI pipelines debounce and reuse the same source and codec.
 	ps.applied.Bitrate = kbps
 	sendLatestBitrate(ps.bitrateCh, kbps)
 	ps.capLock.Unlock()

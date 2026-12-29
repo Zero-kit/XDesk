@@ -14,7 +14,7 @@
 | Linux X11 `h264_nvenc` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture_linux.go` | `-bf 0` | 原有 `-preset p1 -tune ull -zerolatency 1`，**缺少 `-delay 0`** → **已补齐** | `-rc vbr`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-delay 0`，与 `av1_nvenc` 对齐，消除驱动端额外帧缓冲 |
 | Linux X11/KMS `h264_vaapi` | `server/internal/hostagent/capture_linux.go` | `-bf 0` | 原**缺少 `-async_depth 1`** → **已补齐** | `-rc_mode VBR`, `-b:v = -maxrate`, `-bufsize = 2x` | `max(15, fps)` (~1s) | 补齐 `-async_depth 1`，与 `av1_vaapi` 对齐 |
 | Linux `libx264` (4:2:0 / 4:4:4) | `server/internal/hostagent/capture_linux.go` | `-bf 0` | `-preset ultrafast -tune zerolatency` | `-bufsize = x264Buffer(kbps)` (0.5s) | `max(15, fps)` (~1s) | 参数已最优（零 lookahead + 半秒 VBV）；二期替换为进程内 OpenH264 |
-| Linux Wayland GStreamer | `server/internal/hostagent/capture_linux_wayland.go` | 无 B 帧 (`tune=zerolatency`) | `x264enc tune=zerolatency speed-preset=ultrafast` | 固定码率 | 默认 | 作为过渡现状保留，阶段 3.2 直接替换为 PipeWire + DMA-BUF + VAAPI/NVENC |
+| Linux Wayland GStreamer | `server/internal/hostagent/capture_linux_wayland.go` | 无 B 帧 (`tune=zerolatency`) | `x264enc tune=zerolatency speed-preset=ultrafast` | 固定码率 | 默认 | 保留为默认路径和同一授权内的回退路径 |
 
 ---
 
@@ -69,6 +69,12 @@ libplacebo 7.360.1 在 Mesa llvmpipe 软件 Vulkan 上通过了黑、白、红�
 | 600 | 602.5 | 295 | 5 |
 
 OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包均为关键帧，SPS 的 `profile_idc` 都是 66。另用 Xvfb 320×240、15 fps 验证 Host 收到调码请求后重新输出 SPS、PPS 和 IDR。以上只覆盖软件编码和虚拟显示，未测网络接收码率、重开耗时、实际呈现帧率或双设备延迟。
+
+## Wayland 采集端的 DMA-BUF 回归
+
+在 Alpine ARM64 虚拟机使用 FFmpeg 8.0、PipeWire 1.6.8 和 libva 1.23.0 构建[可选模块](../server/media/xdesk_media/README.md#wayland-dma-buf-capture)。`test_wayland.c` 使用真实 SPA 格式协商和模拟 GPU 调用，检查四种 RGB 布局、描述符边界、裁剪拒绝、先同步再归还、同步失败丢帧、静止刷新和暂停后不重播旧画面。`TestMediaWaylandPortal` 使用测试媒体库与独立套接字验证授权描述符传递、2400 → 1800 kbps 调码请求和同一门户内的回退。两项均未在真实桌面或 GPU 上测量。
+
+双端实测时，在 Host 确认 `Wayland + PipeWire DMA-BUF + xdesk_media (h264_vaapi)`，接收端按下一节确认导入。核对两端 GPU 跟踪，检查稳定期是否发生原始视频帧的 CPU 映射、回读或上传。记录 VPP 和显示同步耗时、帧率及显存。压缩包仍经 CPU 传输。出现任一端回退时单独分段，不能记为全链路零拷贝样本。
 
 ## Linux Viewer 的 DMA-BUF 验收
 

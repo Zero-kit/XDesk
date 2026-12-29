@@ -63,7 +63,7 @@
 
 ## 阶段 3：进程内零拷贝采集与编码管线（目标架构，第 4–14 周，分平台串行推进）
 
-> **当前状态**：[C11 媒体原型](../server/media/xdesk_media/README.md)提供可选的 Windows D3D11 和 Linux X11 进程内编码，按平台和设备选择 NVENC、AMF、QSV、VAAPI 或 OpenH264，Linux CI 通过 Xvfb 验证切换码率后的关键帧。生产路径继续使用 Windows MFT / FFmpeg CLI 和 Linux FFmpeg CLI / Wayland GStreamer。
+> **当前状态**：[C11 媒体原型](../server/media/xdesk_media/README.md)提供可选的 Windows D3D11、Linux X11 和 Wayland PipeWire 进程内编码，按平台和设备选择 NVENC、AMF、QSV、VAAPI 或 OpenH264，Linux CI 通过 Xvfb 验证切换码率后的关键帧，并用模拟表面验证 Wayland 的格式协商和帧交接。生产路径继续使用 Windows MFT / FFmpeg CLI 和 Linux FFmpeg CLI / Wayland GStreamer。
 
 能力验证分三步。先枚举当前库注册的编码器，再按设备、帧池和目标参数初始化会话，收到非空视频包后才记录该会话的实际输入配置。目标帧率、码率和缓冲参数需要在目标设备上验证持续吞吐、画质和延迟。在线码率变更需后端确认生效，原型目前要求重新打开会话。
 
@@ -75,7 +75,7 @@
 
 ### 3.2 Linux（独立排期，第 8–14 周）
 - 优先替换最脆弱的采集编码链路，不与 Windows 绑定同一里程碑。
-- 目标形态：PipeWire/KMS 采集（DMA-BUF）+ 进程内 LGPL `libavcodec` 零拷贝调用 VAAPI / NVENC（`AV_PIX_FMT_VAAPI` / `CUDA`），能力与 Windows 对齐；软件兜底使用 `openh264`。
+- 已接入可选的 Wayland Portal → PipeWire DMA-BUF → VAAPI VPP → H.264 硬编。Linux 原生 Viewer 可将 VAAPI 解码表面导入 EGL。两端的原始视频帧路径仍待硬件验证。KMS 直接采集、CUDA/NVENC 互操作与其他编码格式未覆盖。
 - 达标后删除编码端 `ffmpeg` 子进程候选链、AVI 解析及 Wayland Python 脚本。`xdesk-viewer` 的 `libavcodec` 硬件解码继续保留。
 
 ### 3.3 macOS（第 6–12 周）
@@ -127,7 +127,7 @@
 | QUIC 每帧独立 Stream + 超时 `CancelWrite` | **实验可用** | 已接通双端能力协商（`PerFrameQUIC`）；需在 host 侧设置 `XDESK_QUIC_PER_FRAME=1` 开启，旧接收端自动回退 GOP 流 |
 | 双轨建连选轨与防抖降级 | **规划中** | 先用弱网实测数据确定选轨与重连阈值，现有三级传输与中继升级逻辑保持生效 |
 | Reed-Solomon 视频 FEC | **规划中** | 待不可靠视频通道确定后验证恢复收益和额外带宽 |
-| 进程内 LGPL `libavcodec`（`xdesk_media`） | **实验可用 / 待实机验证** | 常规 Windows 64 位和 Linux CGO Host 在安装对应媒体库后可通过 `XDESK_MEDIA_D3D11=1` 或 `XDESK_MEDIA_X11=1` 开启，硬件编码待逐设备验收 |
+| 进程内 LGPL `libavcodec`（`xdesk_media`） | **实验可用 / 待实机验证** | 常规 Windows 64 位和 Linux CGO Host 在安装对应媒体库后可通过 `XDESK_MEDIA_D3D11=1`、`XDESK_MEDIA_X11=1` 或 `XDESK_MEDIA_WAYLAND=1` 开启，硬件编码待逐设备验收 |
 | Cisco OpenH264 按需下载与离线镜像 | **规划中** | 生产接入需完成各平台发行物来源和完整性验证 |
 | 跨平台弱网矩阵实测 & VMAF 画质实机回归 | **待实机验证** | `scripts/stream-baseline.sh` 与 `scripts/vmaf-baseline.sh` 已备好，按[双设备验收矩阵](stream-performance.md#双设备验收矩阵)在目标设备上执行 |
 

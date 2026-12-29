@@ -28,7 +28,7 @@ const (
 )
 
 // tryWaylandNativeCapture attempts native Wayland capture without X11:
-// 1. xdg-desktop-portal ScreenCast + PipeWire via GStreamer (GNOME / KDE / wlroots)
+// 1. xdg-desktop-portal ScreenCast + PipeWire via DMA-BUF or GStreamer (GNOME / KDE / wlroots)
 // 2. wf-recorder H.264 video pipe (wlroots: Sway / Hyprland)
 // A handled portal session must never fall back to an unselected source.
 func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitrateKbps int) bool {
@@ -42,7 +42,8 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 			ps.sendControl(ctx, msg, false, false)
 		}
 	}
-	if gstPath, err := exec.LookPath("gst-launch-1.0"); err == nil {
+	gstPath, gstErr := exec.LookPath("gst-launch-1.0")
+	if gstErr == nil || waylandMediaEnabled() {
 		portal, err := openWaylandPortal(ctx, ctrl.remoteCursor)
 		if err == nil {
 			defer portal.close()
@@ -68,7 +69,7 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 					limited()
 				}
 			}
-			err = runWaylandGStreamerPipeWire(portal.ctx, gstPath, portal, track, fps, bitrateKbps)
+			err = runAuthorizedWayland(portal, gstPath, track, fps, bitrateKbps)
 			if ctx.Err() == nil {
 				log.Printf("[capture] linux portal stream ended: %v", err)
 			}
@@ -76,7 +77,7 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 			return true
 		}
 		log.Printf("[capture] linux wayland portal unavailable: %v", err)
-		if ctx.Err() != nil || err == errPortalDenied {
+		if ctx.Err() != nil || err == errPortalDenied || waylandMediaEnabled() {
 			return true
 		}
 	}
@@ -91,6 +92,22 @@ func tryWaylandNativeCapture(ctx context.Context, track SampleWriter, fps, bitra
 		log.Printf("[capture] linux wf-recorder exited: %v", err)
 	}
 	return false
+}
+
+// Never change sources after the user selected a portal stream. Each new
+// consumer gets a fresh restricted remote from the same portal session.
+func runAuthorizedWayland(p *waylandPortal, gstPath string, track SampleWriter, fps, rate int) error {
+	if waylandMediaEnabled() {
+		err := p.visibility.runAtVisibleFPS(p.ctx, fps, func(ctx context.Context, currentFPS int) error {
+			return runWaylandMedia(ctx, p, track, currentFPS, rate)
+		})
+		if err == nil || p.ctx.Err() != nil || gstPath == "" {
+			return err
+		}
+		log.Printf("[capture] DMA-BUF unavailable, using GStreamer on the same portal: %v", err)
+		fps = p.visibility.current(fps)
+	}
+	return runWaylandGStreamerPipeWire(p.ctx, gstPath, p, track, fps, rate)
 }
 
 //go:embed wayland_portal.py
@@ -131,7 +148,7 @@ type waylandCursorWatch interface {
 	close()
 }
 
-// Start only after GStreamer has negotiated the authorized source. The
+// Start only after video capture has negotiated the authorized source. The
 // observer never blocks the video startup, input reader or sampling tick.
 func (p *waylandPortal) readCursor() cursorObservation {
 	p.cursorMu.Lock()
@@ -399,7 +416,7 @@ func runWaylandGStreamerPipeWire(ctx context.Context, gstPath string, portal *wa
 		}
 	}()
 	systemClock := waylandCLIClock(ctx)
-	return portal.visibility.runLegacy(ctx, fps, func(ctx context.Context, fps int) error {
+	return portal.visibility.runAtVisibleFPS(ctx, fps, func(ctx context.Context, fps int) error {
 		return refreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, kbps int) error {
 			if err := child.Err(); err != nil {
 				return err

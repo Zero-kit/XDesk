@@ -320,8 +320,8 @@ func TestDisplayTabsFollowHostConfirmation(t *testing.T) {
 func TestDisplayOperationCompletionMatchesRequest(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{})
 	refreshes := 0
-	op := &displayOperation{id: "2", kind: "display.mode", refresh: func() { refreshes++ }}
-	s.displayOperation.Store(op)
+	s.displayOps.Begin("display.mode", nil).Finish()
+	s.displayOps.Begin("display.mode", func() { refreshes++ })
 	s.handleControlText([]byte(`{"type":"display.operation_done","id":"1"}`))
 	if s.displayBusy() == "" || refreshes != 0 {
 		t.Fatal("an earlier completion cleared the current operation")
@@ -340,14 +340,5 @@ func TestDisplayRemovalDoesNotStartInViewOnly(t *testing.T) {
 		t.Fatal("view-only removal changed the display UI")
 	}) || s.DisplayOperationPending() {
 		t.Fatal("view-only removal started an operation")
-	}
-}
-
-func TestHiddenDisplayStateIsPrunedAfterRemoval(t *testing.T) {
-	stopped := map[uint32]bool{2: true, 3: true}
-	detached := map[uint32]bool{3: true, 4: true}
-	pruneHiddenDisplays([]DisplayTab{{ID: 1}, {ID: 2}, {ID: 4}}, stopped, detached)
-	if !reflect.DeepEqual(stopped, map[uint32]bool{2: true}) || !reflect.DeepEqual(detached, map[uint32]bool{4: true}) {
-		t.Fatalf("stopped=%v detached=%v", stopped, detached)
 	}
 }

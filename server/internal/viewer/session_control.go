@@ -11,6 +11,7 @@ import (
 
 	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/messages"
+	"xdesk/server/internal/viewer/display"
 )
 
 func (s *Session) handleControlText(raw []byte) {
@@ -102,9 +103,7 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "display.operation_done" {
-		if op := s.displayOperation.Load(); op != nil && op.id == pkt.ID {
-			s.finishDisplayOperation(op)
-		}
+		s.displayOps.Acknowledge(pkt.ID)
 		return
 	}
 	if pkt.Type == "gp.rumble" {
@@ -277,39 +276,16 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "displays.list" {
-		name := ""
-		maxHz := 0
-		main, known := false, false
-		s.nextDisplay.Store(0)
-		tabs := make([]DisplayTab, 0, len(pkt.Displays))
-		for i, d := range pkt.Displays {
-			label := d.Name
-			if d.NameEN != "" {
-				label = Localized(d.Name, d.NameEN)
-			}
-			tabs = append(tabs, DisplayTab{
-				ID: d.ID, Name: label, NameEN: d.NameEN, Width: d.Width, Height: d.Height,
-				RefreshRate: d.RefreshRate, Main: d.IsMain, Virtual: d.IsVirtual, Managed: d.Managed,
-				Removable: d.Removable, Modes: d.Modes, Active: d.ID == pkt.ActiveID,
-			})
-			if d.ID == pkt.ActiveID {
-				known = true
-				main = d.IsMain && !d.Managed
-				name = label
-				maxHz = d.RefreshRate
-				if len(pkt.Displays) > 1 {
-					s.nextDisplay.Store(pkt.Displays[(i+1)%len(pkt.Displays)].ID)
-				}
-			}
-		}
-		s.mainDisplay.Store(main)
-		s.activeDisplayKnown.Store(known)
-		SetNativeMaxFPS(maxHz)
+		inventory := display.FromHost(pkt.Displays, pkt.ActiveID, English())
+		s.nextDisplay.Store(inventory.NextID)
+		s.mainDisplay.Store(inventory.Primary)
+		s.activeDisplayKnown.Store(inventory.Known)
+		SetNativeMaxFPS(inventory.RefreshRate)
 		if s.cb.OnDisplays != nil {
-			s.cb.OnDisplays(tabs)
+			s.cb.OnDisplays(inventory.Tabs)
 		}
 		if s.cb.OnDisplay != nil {
-			s.cb.OnDisplay(name)
+			s.cb.OnDisplay(inventory.Name)
 		}
 		return
 	}

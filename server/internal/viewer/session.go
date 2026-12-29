@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/audio"
 	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/display"
 	"xdesk/server/internal/viewer/inputqueue"
 	"xdesk/server/internal/viewer/recovery"
 	"xdesk/server/internal/viewer/relayqueue"
@@ -62,22 +62,8 @@ type Config struct {
 	FPSCap              int
 }
 
-type DisplayMode = displayprotocol.Mode
-
-type DisplayTab struct {
-	Modes       []DisplayMode `json:"modes"`
-	Width       int           `json:"width"`
-	Height      int           `json:"height"`
-	RefreshRate int           `json:"refresh_rate"`
-	Main        bool          `json:"is_main"`
-	Virtual     bool          `json:"is_virtual"`
-	Managed     bool          `json:"managed"`
-	Removable   bool          `json:"removable"`
-	NameEN      string        `json:"name_en,omitempty"`
-	ID          uint32        `json:"id"`
-	Name        string        `json:"name"`
-	Active      bool          `json:"active"`
-}
+type DisplayMode = display.Mode
+type DisplayTab = display.Tab
 
 type Callbacks struct {
 	OnDisplays                func([]DisplayTab)
@@ -115,29 +101,28 @@ type signalingMsg struct {
 }
 
 type Session struct {
-	cfg                  Config
-	cb                   Callbacks
-	attempt              atomic.Pointer[attempt]
-	displayOperation     atomic.Pointer[displayOperation]
-	nextDisplayOperation atomic.Uint64
-	handover             *nativeHandover
-	candidateFor         string
-	probeReady           func() // signals that control and input can accompany the first video frame
-	probeHDR10           bool   // Do not replace an active HDR stream with an SDR-only RTC candidate.
-	probeCodec           string // initial codec for seamless handover, guarded by prefsMu
-	upload               atomic.Pointer[fileUpload]
-	mainDisplay          atomic.Bool
-	activeDisplayKnown   atomic.Bool
-	canSendCAD           atomic.Bool
-	fixedShare           atomic.Bool
-	clipboardMode        atomic.Uint32
-	privacyMode          atomic.Bool
-	privacyPending       atomic.Pointer[privacyRequest]
-	status               statusPublisher
-	decoderRefresh       decoderRefresh
-	preferenceWrites     desktop.Preferences
-	initialRelayTried    atomic.Bool
-	promotedDirect       atomic.Bool
+	cfg                Config
+	cb                 Callbacks
+	attempt            atomic.Pointer[attempt]
+	displayOps         display.Operations
+	handover           *nativeHandover
+	candidateFor       string
+	probeReady         func() // signals that control and input can accompany the first video frame
+	probeHDR10         bool   // Do not replace an active HDR stream with an SDR-only RTC candidate.
+	probeCodec         string // initial codec for seamless handover, guarded by prefsMu
+	upload             atomic.Pointer[fileUpload]
+	mainDisplay        atomic.Bool
+	activeDisplayKnown atomic.Bool
+	canSendCAD         atomic.Bool
+	fixedShare         atomic.Bool
+	clipboardMode      atomic.Uint32
+	privacyMode        atomic.Bool
+	privacyPending     atomic.Pointer[privacyRequest]
+	status             statusPublisher
+	decoderRefresh     decoderRefresh
+	preferenceWrites   desktop.Preferences
+	initialRelayTried  atomic.Bool
+	promotedDirect     atomic.Bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -425,7 +410,7 @@ func (s *Session) resetAttempt() {
 
 	s.closeTransports()
 
-	s.finishDisplayOperation(s.displayOperation.Load())
+	s.displayOps.Cancel()
 	s.resetAttemptInput()
 	s.gotFirstFrame.Store(false)
 	s.frameCounter.Store(0)
@@ -613,14 +598,14 @@ func (s *Session) Close() {
 	s.clearP2PTimer()
 	s.stopFileClipboard()
 	upload := s.stopUpload()
-	s.finishDisplayOperation(s.displayOperation.Load())
+	s.displayOps.Cancel()
 	var activeUpload *fileUpload
 	if active != s {
 		active.clearPrivacyRequest()
 		active.status.stop()
 		active.stopFileClipboard()
 		activeUpload = active.stopUpload()
-		active.finishDisplayOperation(active.displayOperation.Load())
+		active.displayOps.Cancel()
 	}
 	waitForShutdown(100*time.Millisecond, func() {
 		s.closeInput()

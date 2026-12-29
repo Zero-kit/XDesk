@@ -5,6 +5,8 @@ package viewer
 import (
 	"strings"
 	"testing"
+
+	"xdesk/server/internal/viewer/display"
 )
 
 func TestLinuxSessionControls(t *testing.T) {
@@ -86,24 +88,16 @@ func TestLinuxClipboardMenuBoundsSavedMode(t *testing.T) {
 }
 
 func TestLinuxDisplayManagementReportsUnavailableActions(t *testing.T) {
-	nativeSelection.mu.Lock()
-	previous := nativeSelection.confirmed
-	nativeSelection.confirmed = nil
-	nativeSelection.mu.Unlock()
-	t.Cleanup(func() {
-		nativeSelection.mu.Lock()
-		nativeSelection.confirmed = previous
-		nativeSelection.mu.Unlock()
-	})
+	previous := nativeSelection
+	nativeSelection = display.NewSelection(nil)
+	t.Cleanup(func() { nativeSelection = previous })
 	var notice string
 	s := NewSession(Config{}, Callbacks{OnNotice: func(msg string) { notice = msg }})
 	manageLinuxDisplay(s, 0)
 	if notice != Localized("正在等待显示器列表，请稍后再试", "Waiting for the display list. Try again shortly.") {
 		t.Fatalf("missing empty inventory notice: %q", notice)
 	}
-	nativeSelection.mu.Lock()
-	nativeSelection.confirmed = []DisplayTab{{ID: 1, Managed: true, Virtual: true}}
-	nativeSelection.mu.Unlock()
+	nativeSelection.Confirm([]DisplayTab{{ID: 1, Managed: true, Virtual: true}})
 	manageLinuxDisplay(s, 1)
 	if notice != Localized("此虚拟显示器没有可用的管理操作", "No management actions are available for this virtual display.") {
 		t.Fatalf("missing notice for a display without management actions: %q", notice)

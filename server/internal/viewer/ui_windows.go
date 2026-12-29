@@ -14,6 +14,7 @@ import (
 
 	"xdesk/server/internal/viewer/audio"
 	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/display"
 	"xdesk/server/internal/viewer/inputqueue"
 	"xdesk/server/internal/viewer/viewport"
 )
@@ -265,9 +266,7 @@ type winUIState struct {
 	quality           string
 	fps               int
 	maxFPS            int
-	hiddenDisplays    map[uint32]bool
-	detachedDisplays  map[uint32]bool
-	displayTabs       []DisplayTab
+	displays          display.View
 	cursorShape       string
 	audioOn           bool
 	cursorLocked      bool
@@ -344,10 +343,9 @@ func SetNativeStreamState(quality string, fps, _ int, _ string) {
 	}
 }
 
-func renderNativeDisplays(tabs []DisplayTab) {
+func renderNativeDisplays(view display.View) {
 	winUI.mu.Lock()
-	winUI.displayTabs = tabs
-	pruneHiddenDisplays(tabs, winUI.hiddenDisplays, winUI.detachedDisplays)
+	winUI.displays = view
 	hwnd := winUI.hwnd
 	winUI.mu.Unlock()
 	if hwnd != 0 {

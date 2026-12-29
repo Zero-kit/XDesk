@@ -39,7 +39,7 @@ func linuxControlsHint(s *Session) string {
 		return hint
 	}
 	hint += Localized(" · Ctrl+Alt+V 仅观看 / 控制", " · Ctrl+Alt+V View / control")
-	if len(linuxDisplayInventory()) > 1 {
+	if len(nativeSelection.Confirmed()) > 1 {
 		hint += Localized(" · Ctrl+Alt+D 切屏", " · Ctrl+Alt+D Display")
 	}
 	if s.ViewOnly() {

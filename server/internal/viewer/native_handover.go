@@ -171,7 +171,7 @@ func (s *Session) nativeProbeBlock() string {
 		return "awaiting-relay"
 	case s.fixedShare.Load():
 		return "fixed-share"
-	case s.displayOperation.Load() != nil:
+	case s.displayOps.Pending() != "":
 		return "display-operation"
 	case s.privacyPending.Load() != nil:
 		return "privacy-pending"

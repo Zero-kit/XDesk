@@ -20,7 +20,6 @@ import (
 	"image/color"
 	"image/draw"
 	"os"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -31,6 +30,7 @@ import (
 	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/viewer/desktop"
+	"xdesk/server/internal/viewer/display"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -47,19 +47,6 @@ var (
 	linuxVideo  nativeFrameRouter
 )
 
-func cycleNativeDisplay(s *Session) bool {
-	d := &nativeSelection
-	d.mu.Lock()
-	tabs := d.visible()
-	d.mu.Unlock()
-	if s == nil || len(tabs) < 2 {
-		return false
-	}
-	i := slices.IndexFunc(tabs, func(t DisplayTab) bool { return t.Active })
-	selectNativeDisplay(s, tabs[(i+1)%len(tabs)].ID)
-	return true
-}
-
 func currentLinuxViewerSession() *Session {
 	linuxUIMu.RLock()
 	defer linuxUIMu.RUnlock()
@@ -71,7 +58,7 @@ func xdeskLinuxSetViewOnly(on C.int) {
 	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SetViewOnly(on != 0)
-		refreshLinuxDisplayMenu()
+		nativeSelection.Refresh()
 	}
 }
 
@@ -363,7 +350,8 @@ func xdeskLinuxSelectDisplay(id C.uint32_t) {
 	}
 }
 
-func renderNativeDisplays(tabs []DisplayTab) {
+func renderNativeDisplays(view display.View) {
+	tabs := view.Tabs
 	name := ""
 	for _, tab := range tabs {
 		if tab.Active {
@@ -397,7 +385,7 @@ func renderNativeDisplays(tabs []DisplayTab) {
 				bg, fg = fg, bg
 			}
 			cv.fillRect(i*w, 0, w-2, h, bg)
-			label := strconv.Itoa(i+1) + t.marker()
+			label := strconv.Itoa(i+1) + t.Marker()
 			cv.drawText(i*w+(w-len([]rune(label))*12)/2, (h-14)/2, label, 2, fg)
 		}
 		if manage {

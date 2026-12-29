@@ -65,7 +65,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	case cmdFPS144:
 		s.changeNativeStreamPrefs("", 144)
 	case cmdNextDisplay:
-		cycleWinDisplay(s)
+		cycleNativeDisplay(s)
 	case cmdToggleAudio:
 		winUI.mu.Lock()
 		next := !winUI.audioOn
@@ -435,13 +435,17 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	}
 	switch msg {
 	case wmAppHideDisplay:
-		hideWinDisplay(s, uint32(wParam), true)
+		if s != nil {
+			nativeSelection.Hide(uint32(wParam), true, s.SelectDisplay)
+		}
 		return 0
 	case wmAppDetachedClosed:
-		detachedWinDisplayClosed(uint32(wParam))
+		nativeSelection.Reattach(uint32(wParam))
 		return 0
 	case wmAppRestoreDisplay:
-		restoreWinDisplay(s, uint32(wParam))
+		if s != nil {
+			nativeSelection.Restore(uint32(wParam), s.SelectDisplay)
+		}
 		return 0
 	case wmAppThemeChanged, wmSettingChange, 0x031A: // WM_THEMECHANGED
 		enableWinDarkTitleBar(hwnd)
@@ -622,7 +626,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 				cmd := winViewerShortcut(vk, keyDown(0x11), keyDown(0x12), keyDown(0x10))
 				winLocalKeys[vk] = cmd != 0
 				if cmd == cmdNextDisplay {
-					winLocalKeys[vk] = cycleWinDisplay(s)
+					winLocalKeys[vk] = cycleNativeDisplay(s)
 				} else if cmd != 0 {
 					handleWinCommand(hwnd, cmd)
 				}

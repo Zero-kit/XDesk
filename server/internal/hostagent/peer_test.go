@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestPrivacyCleanupOnLastDesktopDisconnect(t *testing.T) {
@@ -316,7 +318,7 @@ func TestAttachProbeUsesLiveEncoderProfile(t *testing.T) {
 			a := NewAgent(Config{DeviceID: "host", BitrateKbps: 8000})
 			parent := a.reservePeer(t.Context(), signalingEnvelope{Type: "relay.request", From: "relay", SessionID: "first"})
 			defer parent.cancel()
-			relay := &peerSession{rootCtx: parent.ctx, targetBitrateKbps: tc.ceiling, requestedKbps: tc.ceiling, targetFPS: 120, activeDisplayID: 1, abr: newHostABR(tc.ceiling)}
+			relay := &peerSession{rootCtx: parent.ctx, targetBitrateKbps: tc.ceiling, requestedKbps: tc.ceiling, targetFPS: 120, activeDisplayID: 1, abr: adaptation.New(tc.ceiling)}
 			if tc.applied > 0 {
 				relay.applied = captureState{FPS: 120, Bitrate: tc.applied, EncoderKbps: tc.accepted, TargetKbps: tc.resizing}
 			}
@@ -325,7 +327,7 @@ func TestAttachProbeUsesLiveEncoderProfile(t *testing.T) {
 			}
 			slot := a.reservePeer(t.Context(), signalingEnvelope{Type: "quic.offer", From: "probe", SessionID: "next", Candidate: true, CandidatePeer: parent.id, CandidateFor: parent.session})
 			defer slot.cancel()
-			probe := &peerSession{rootCtx: slot.ctx, abr: newHostABR(8000), bitrateCh: make(chan int, 1)}
+			probe := &peerSession{rootCtx: slot.ctx, abr: adaptation.New(8000), bitrateCh: make(chan int, 1)}
 			probe.probing.Store(true)
 			if !a.attachPeer(slot, probe) {
 				t.Fatal("probe rejected")

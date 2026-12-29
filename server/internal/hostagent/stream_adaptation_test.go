@@ -7,6 +7,8 @@ import (
 
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/stream"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestGamepadSequenceWrapAndOrdering(t *testing.T) {
@@ -94,7 +96,7 @@ func TestHandoverBitrateStartsAtLiveEncoderRate(t *testing.T) {
 		return &peerSession{
 			rootCtx: context.Background(), handoverFrom: &peerSession{},
 			targetBitrateKbps: 12000, targetQuality: "original", targetFPS: 120,
-			abr: newHostABR(8000), bitrateCh: make(chan int, 1),
+			abr: adaptation.New(8000), bitrateCh: make(chan int, 1),
 			applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
 		}
 	}
@@ -135,7 +137,7 @@ func TestHandoverBitrateStartsAtLiveEncoderRate(t *testing.T) {
 func TestStreamVideoLimitAcrossRoutes(t *testing.T) {
 	a := new(Agent)
 	ps := &peerSession{
-		rootCtx: context.Background(), targetFPS: 30, abr: newHostABR(8000),
+		rootCtx: context.Background(), targetFPS: 30, abr: adaptation.New(8000),
 		bitrateCh: make(chan int, 1), applied: captureState{FPS: 30, Pipeline: "ScreenCaptureKit + VideoToolbox"},
 	}
 	pair := &webrtc.ICECandidatePair{Local: &webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeHost}, Remote: &webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeHost}}
@@ -189,14 +191,14 @@ func TestBackgroundKeepsRequested30FPSAndBandwidthLimit(t *testing.T) {
 	a := new(Agent)
 	ps := &peerSession{
 		rootCtx: context.Background(), background: true, targetFPS: 120,
-		abr: newHostABR(8000), bitrateCh: make(chan int, 1),
+		abr: adaptation.New(8000), bitrateCh: make(chan int, 1),
 		applied: captureState{FPS: backgroundFPS, Pipeline: "DXGI + D3D11 + Hardware MFT H.264"},
 	}
 	a.handleControlPacket(ps, []byte(`{"type":"stream.prefs","quality":"eco","fps_cap":30,"bitrate_kbps":5000,"video_limit_kbps":500}`))
 	if ps.targetFPS != 30 || ps.applied.FPS != 1 || captureFPS(ps.targetFPS, 120) != 30 {
 		t.Fatalf("expected 30 FPS after resume and 1 FPS in background, got %d and %d", ps.targetFPS, ps.applied.FPS)
 	}
-	if ps.targetBitrateKbps != abrFloorKbps || ps.applied.Bitrate != abrFloorKbps || ps.targetQuality != "eco" {
+	if ps.targetBitrateKbps != adaptation.FloorKbps || ps.applied.Bitrate != adaptation.FloorKbps || ps.targetQuality != "eco" {
 		t.Fatalf("out-of-range video limit invalidated preset: %+v", ps.applied)
 	}
 }

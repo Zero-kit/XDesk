@@ -12,6 +12,8 @@ import (
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
@@ -37,7 +39,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	var videoCh, audioCh chan relayFrame
 	var wsVideo *wsSampleWriter
 	var videoTrack, audioTrack SampleWriter
-	var abr *hostABR
+	var abr *adaptation.Controller
 	if !headless {
 		videoCh = make(chan relayFrame, stream.RelayVideoQueueFrames)
 		audioCh = make(chan relayFrame, 4)
@@ -45,7 +47,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		wsVideo = &wsSampleWriter{ctx: sessCtx, ch: videoCh, frameType: stream.RelayVideo, startTime: now}
 		videoTrack = wsVideo
 		audioTrack = &wsSampleWriter{ctx: sessCtx, ch: audioCh, frameType: stream.RelayAudio, startTime: now}
-		abr = newHostABR(a.cfg.BitrateKbps)
+		abr = adaptation.New(a.cfg.BitrateKbps)
 	}
 	ps := &peerSession{
 		recoveryID:         env.SessionID,

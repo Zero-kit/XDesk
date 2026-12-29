@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestAdaptiveScaleAfterRelayPromotion(t *testing.T) {
@@ -50,7 +52,7 @@ func TestABRReopensSameCLICandidate(t *testing.T) {
 	defer cancel()
 	a := new(Agent)
 	ps := &peerSession{
-		rootCtx: ctx, abr: newHostABR(6000), targetBitrateKbps: 6000, bitrateCh: make(chan int, 1),
+		rootCtx: ctx, abr: adaptation.New(6000), targetBitrateKbps: 6000, bitrateCh: make(chan int, 1),
 		relayCtrlCh: make(chan []byte, 4),
 		applied:     captureState{FPS: 60, Pipeline: "FFmpeg(ddagrab+av1_nvenc)", Bitrate: 6000, EncoderKbps: 6000},
 	}

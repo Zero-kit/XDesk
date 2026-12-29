@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func gpuTestReceive[T any](t *testing.T, ch <-chan T) T {
@@ -24,7 +26,7 @@ func gpuTestReceive[T any](t *testing.T, ch <-chan T) T {
 func TestPooledGPUReceivesABR(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ps := &peerSession{rootCtx: ctx, abr: newHostABR(15000), targetBitrateKbps: 15000, bitrateCh: make(chan int, 1),
+	ps := &peerSession{rootCtx: ctx, abr: adaptation.New(15000), targetBitrateKbps: 15000, bitrateCh: make(chan int, 1),
 		applied: captureState{FPS: 60, Bitrate: 15000, Pipeline: "DXGI + D3D11 + Hardware MFT H.264"}}
 	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{display: 1, bitrate: ps.bitrateCh})
 	started := make(chan context.Context, 2)
@@ -272,7 +274,7 @@ func TestGPUThrottledJoinCoalescesWaiters(t *testing.T) {
 }
 
 func TestEncoderReopenUsesLatestTarget(t *testing.T) {
-	ps := &peerSession{targetBitrateKbps: 3000, abr: newHostABR(3000)}
+	ps := &peerSession{targetBitrateKbps: 3000, abr: adaptation.New(3000)}
 	ctrl := captureControl{ceiling: ps.captureCeiling, abr: ps.abr}
 	initial := ctrl.openBitrate(15000)
 	if initial != 3000 {
@@ -295,7 +297,7 @@ func TestEncoderReopenUsesLatestTarget(t *testing.T) {
 
 func TestGPUBacklogIsLocalToSlowSubscriber(t *testing.T) {
 	makeSubscriber := func() *gpuSubscriber {
-		ps := &peerSession{videoTrack: &quicSampleWriter{}, abr: newHostABR(12000)}
+		ps := &peerSession{videoTrack: &quicSampleWriter{}, abr: adaptation.New(12000)}
 		return &gpuSubscriber{meter: newCaptureCounters(ps), frames: make(chan gpuSample, 1)}
 	}
 	slow, fast := makeSubscriber(), makeSubscriber()

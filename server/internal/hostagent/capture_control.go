@@ -5,6 +5,8 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 type captureControlKey struct{}
@@ -16,7 +18,7 @@ type captureControl struct {
 	refresh             <-chan struct{}
 	bitrate             <-chan int
 	ceiling             func() int
-	abr                 *hostABR
+	abr                 *adaptation.Controller
 	remoteCursor        bool
 	cursorOverlay       bool
 	chroma444           bool

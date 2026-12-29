@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestMediaClockResumesWithoutBacklog(t *testing.T) {
@@ -110,7 +112,7 @@ func TestH265PayloaderSingleAndFragmented(t *testing.T) {
 }
 
 func TestHostABRSingleLoopTelemetryAndToggle(t *testing.T) {
-	abr := newHostABR(12000)
+	abr := adaptation.New(12000)
 	now := time.Now()
 
 	abr.ObserveTelemetry(50, 0, 0, now.Add(-time.Second))

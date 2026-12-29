@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestVideoSendRates(t *testing.T) {
@@ -21,7 +23,7 @@ func TestVideoSendRates(t *testing.T) {
 func TestQUICEncoderBacklogUsesExistingABR(t *testing.T) {
 	a := new(Agent)
 	ps := &peerSession{
-		rootCtx: context.Background(), abr: newHostABR(12000),
+		rootCtx: context.Background(), abr: adaptation.New(12000),
 		videoTrack: &quicSampleWriter{}, bitrateCh: make(chan int, 1),
 		applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
 	}
@@ -57,7 +59,7 @@ func TestQUICEncoderBacklogUsesExistingABR(t *testing.T) {
 
 func TestEncoderBacklogDoesNotBlockProducer(t *testing.T) {
 	for _, track := range []SampleWriter{&quicSampleWriter{}, &rtcWriter{}, &wsSampleWriter{}} {
-		c := newCaptureCounters(&peerSession{videoTrack: track, abr: newHostABR(12000)})
+		c := newCaptureCounters(&peerSession{videoTrack: track, abr: adaptation.New(12000)})
 		q := newEncoderOutputQueue[int](c)
 		for range 5 {
 			q.push(1, true)
@@ -82,7 +84,7 @@ func TestEncoderBacklogRetunesDirectMFTBeforeStatsTick(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ps := &peerSession{
-		rootCtx: ctx, abr: newHostABR(12000),
+		rootCtx: ctx, abr: adaptation.New(12000),
 		videoTrack: &quicSampleWriter{}, bitrateCh: make(chan int, 1),
 		applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "DXGI + D3D11 + Hardware MFT H.264"},
 	}

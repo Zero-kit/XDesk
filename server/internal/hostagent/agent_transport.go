@@ -15,7 +15,7 @@ func supportsHotBitrate(pipeline string) bool {
 }
 
 func supportsAdaptiveBitrate(pipeline string) bool {
-	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline)
+	return supportsHotBitrate(pipeline) || supportsCLIBitrate(pipeline) || strings.HasPrefix(pipeline, "X11 + xdesk_media (")
 }
 
 func sendLatestBitrate(ch chan int, kbps int) {
@@ -48,7 +48,7 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 		return
 	}
 	// Let the active encoder consume the target. Native pipelines adjust
-	// in place. CLI pipelines debounce and reuse the same source and codec.
+	// in place. X11 media replaces its encoder. CLI pipelines debounce and reuse the same source and codec.
 	ps.applied.Bitrate = kbps
 	sendLatestBitrate(ps.bitrateCh, kbps)
 	ps.capLock.Unlock()
@@ -70,7 +70,7 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
 	ps.capLock.Lock()
 	if ps.abr != nil {
-		ps.abr.selectPath(fmt.Sprintf("%s:%d/%d/%d|%s:%d/%d/%d",
+		ps.abr.SelectPath(fmt.Sprintf("%s:%d/%d/%d|%s:%d/%d/%d",
 			pair.Local.Address, pair.Local.Port, pair.Local.Protocol, pair.Local.Typ,
 			pair.Remote.Address, pair.Remote.Port, pair.Remote.Protocol, pair.Remote.Typ))
 	}

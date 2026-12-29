@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 
 	"xdesk/server/internal/stream"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 type videoPreferences struct {
@@ -109,7 +111,7 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 		quality = ""
 		direct, relay := stream.PresetBitrate(preset), stream.RelayBitrateCap(preset)
 		if pkt.VideoLimitKbps > 0 {
-			limit := min(50000, max(abrFloorKbps, pkt.VideoLimitKbps))
+			limit := min(50000, max(adaptation.FloorKbps, pkt.VideoLimitKbps))
 			newBitrate = min(newBitrate, limit)
 			direct, relay = min(direct, limit), min(relay, limit)
 		}
@@ -171,7 +173,7 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 				newBitrate > ps.targetBitrateKbps {
 				startKbps = min(ps.targetBitrateKbps, ps.applied.Bitrate)
 			}
-			ps.abr.setCeiling(newBitrate, startKbps)
+			ps.abr.SetCeilingFrom(newBitrate, startKbps)
 		}
 		if pkt.ABREnabled != nil {
 			_, restoreBitrate = ps.abr.SetEnabled(*pkt.ABREnabled)
@@ -191,7 +193,7 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 		ps.targetBitrateKbps = newBitrate
 		ps.applied.Quality = quality
 		ps.applied.Bitrate = newBitrate
-		if ps.abr != nil && (restoreBitrate || newBitrate >= abrFloorKbps) {
+		if ps.abr != nil && (restoreBitrate || newBitrate >= adaptation.FloorKbps) {
 			ps.applied.Bitrate = ps.abr.Current()
 		}
 		sendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)

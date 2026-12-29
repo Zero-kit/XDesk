@@ -17,6 +17,8 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/transport/v3/stdnet"
 	"github.com/pion/webrtc/v4"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func rtcOfferCodec(sdp, requested string) string {
@@ -161,7 +163,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		chroma444:          codec == codecH264 && prefs.Chroma444,
 		audioTrack:         audioTrack,
 		rootCtx:            sessCtx,
-		abr:                newHostABR(a.cfg.BitrateKbps),
+		abr:                adaptation.New(a.cfg.BitrateKbps),
 	}
 	ps.probing.Store(env.Candidate)
 

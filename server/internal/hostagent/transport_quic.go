@@ -13,6 +13,8 @@ import (
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
@@ -104,7 +106,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		cancel:             cancel,
 		rootCtx:            sessCtx,
 		quicClose:          cleanup,
-		abr:                newHostABR(a.cfg.BitrateKbps),
+		abr:                adaptation.New(a.cfg.BitrateKbps),
 	}
 	ps.probing.Store(env.Candidate)
 

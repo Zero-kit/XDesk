@@ -1,57 +1,28 @@
-package hostagent
+package adaptation
 
 import (
-	"math"
 	"sync"
 	"time"
 )
 
 const (
-	abrFloorKbps        = 1200
+	FloorKbps           = 1200
 	abrDropCooldown     = 1500 * time.Millisecond
 	abrRecoverCooldown  = 3000 * time.Millisecond
 	abrHandoverInterval = 800 * time.Millisecond // allow jitter in the 1 Hz receiver clock
 	abrChangeRatioDelta = 0.15
 )
 
-// ScaledEncodeSize computes hardware-friendly even dimensions for Dynamic Resolution Scaling (DRS).
-// Under constrained bandwidth, downscaling in GPU before encoding avoids macroblock artifacts
-// while keeping normalized (0..1) mouse coordinates invariant.
-func ScaledEncodeSize(srcW, srcH, bitrateKbps int) (int, int) {
-	if srcW <= 0 || srcH <= 0 {
-		return srcW, srcH
-	}
-	even := func(v int) int {
-		v &^= 1
-		if v < 2 {
-			return 2
-		}
-		return v
-	}
-	maxLong := encodeLongLimit(bitrateKbps, false)
-	if maxLong == 0 {
-		return even(srcW), even(srcH)
-	}
-	longSide := max(srcW, srcH)
-	if longSide <= maxLong {
-		return even(srcW), even(srcH)
-	}
-	scale := float64(maxLong) / float64(longSide)
-	encW := even(int(math.Round(float64(srcW) * scale)))
-	encH := even(int(math.Round(float64(srcH) * scale)))
-	return encW, encH
-}
-
 type abrEstimate struct {
 	at   time.Time
 	kbps int
 }
 
-// hostABR is the single control-loop authority for adaptive bitrate on the host.
+// Controller is the single control-loop authority for adaptive bitrate on the host.
 // It consumes transport-layer feedback (WebRTC GCC/TWCC, RTCP loss, QUIC stall)
 // and lightweight client telemetry (RTT, packet loss, dropped frames), outputting
-// smoothed, hysteresis-filtered bitrate targets within [abrFloorKbps, ceiling].
-type hostABR struct {
+// smoothed, hysteresis-filtered bitrate targets within [FloorKbps, ceiling].
+type Controller struct {
 	mu               sync.Mutex
 	enabled          bool
 	ceilingKbps      int
@@ -69,18 +40,18 @@ type hostABR struct {
 	nextHandoverStep time.Time
 }
 
-func newHostABR(ceilingKbps int) *hostABR {
-	if ceilingKbps < abrFloorKbps {
-		ceilingKbps = abrFloorKbps
+func New(ceilingKbps int) *Controller {
+	if ceilingKbps < FloorKbps {
+		ceilingKbps = FloorKbps
 	}
-	return &hostABR{
+	return &Controller{
 		enabled:     true,
 		ceilingKbps: ceilingKbps,
 		currentKbps: ceilingKbps,
 	}
 }
 
-func (a *hostABR) SetEnabled(enabled bool) (int, bool) {
+func (a *Controller) SetEnabled(enabled bool) (int, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.enabled == enabled {
@@ -96,15 +67,15 @@ func (a *hostABR) SetEnabled(enabled bool) (int, bool) {
 	return 0, false
 }
 
-func (a *hostABR) SetCeiling(ceilingKbps int) {
-	a.setCeiling(ceilingKbps, 0)
+func (a *Controller) SetCeiling(ceilingKbps int) {
+	a.SetCeilingFrom(ceilingKbps, 0)
 }
 
 // Only a live encoder continuing from the relay has a known startup rate.
 // Ordinary preference changes still apply the requested ceiling immediately.
-func (a *hostABR) setCeiling(ceilingKbps, startKbps int) {
-	if ceilingKbps < abrFloorKbps {
-		ceilingKbps = abrFloorKbps
+func (a *Controller) SetCeilingFrom(ceilingKbps, startKbps int) {
+	if ceilingKbps < FloorKbps {
+		ceilingKbps = FloorKbps
 	}
 	a.mu.Lock()
 	if a.ceilingKbps == ceilingKbps && startKbps == 0 {
@@ -114,14 +85,14 @@ func (a *hostABR) setCeiling(ceilingKbps, startKbps int) {
 	a.resetFeedback()
 	a.ceilingKbps = ceilingKbps
 	a.currentKbps = ceilingKbps
-	if a.enabled && startKbps >= abrFloorKbps && startKbps < ceilingKbps {
+	if a.enabled && startKbps >= FloorKbps && startKbps < ceilingKbps {
 		a.currentKbps = startKbps
 		a.nextHandoverStep = time.Now().Add(abrHandoverInterval)
 	}
 	a.mu.Unlock()
 }
 
-func (a *hostABR) resetFeedback() {
+func (a *Controller) resetFeedback() {
 	a.resetDelay()
 	a.holdGrowthUntil = time.Time{}
 	a.previous, a.latest = abrEstimate{}, abrEstimate{}
@@ -131,7 +102,7 @@ func (a *hostABR) resetFeedback() {
 
 // ICE can switch paths without changing the user or TURN cap. Keep the
 // current encoder rate but never carry feedback across different pairs.
-func (a *hostABR) selectPath(path string) {
+func (a *Controller) SelectPath(path string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.path != "" && a.path != path {
@@ -142,7 +113,7 @@ func (a *hostABR) selectPath(path string) {
 
 // Give the receiver's 1 Hz feedback priority over fast local writes. If
 // telemetry stops, return to the ordinary transport feedback loop.
-func (a *hostABR) ramping(now time.Time) bool {
+func (a *Controller) ramping(now time.Time) bool {
 	if a.nextHandoverStep.IsZero() {
 		return false
 	}
@@ -153,7 +124,7 @@ func (a *hostABR) ramping(now time.Time) bool {
 	return true
 }
 
-func (a *hostABR) Current() int {
+func (a *Controller) Current() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.currentKbps
@@ -161,7 +132,7 @@ func (a *hostABR) Current() int {
 
 // ObserveBandwidth consumes a real-time bandwidth estimate (in kbps) from WebRTC GCC/TWCC.
 // It returns (nextKbps, true) only when the bitrate should be hot-updated on the encoder.
-func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
+func (a *Controller) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 	if estKbps <= 0 {
 		return 0, false
 	}
@@ -186,8 +157,8 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 	if target > a.ceilingKbps {
 		target = a.ceilingKbps
 	}
-	if target < abrFloorKbps {
-		target = abrFloorKbps
+	if target < FloorKbps {
+		target = FloorKbps
 	}
 
 	cur := a.currentKbps
@@ -245,7 +216,7 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 }
 
 // OnCongestionDrop reduces bitrate by 25% on transport backpressure (e.g., QUIC stream stall or RTCP loss).
-func (a *hostABR) OnCongestionDrop(now time.Time) (int, bool) {
+func (a *Controller) OnCongestionDrop(now time.Time) (int, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.nextHandoverStep = time.Time{}
@@ -257,8 +228,8 @@ func (a *hostABR) OnCongestionDrop(now time.Time) (int, bool) {
 		return 0, false
 	}
 	next := int(float64(a.currentKbps) * 0.75)
-	if next < abrFloorKbps {
-		next = abrFloorKbps
+	if next < FloorKbps {
+		next = FloorKbps
 	}
 	if next == a.currentKbps {
 		return 0, false
@@ -271,7 +242,7 @@ func (a *hostABR) OnCongestionDrop(now time.Time) (int, bool) {
 // Loss-free delivery alone cannot justify growing past sustained GCC/REMB
 // feedback. Two recent independent estimates are required. A sender-limited
 // estimate tracking our own throughput still allows a small capacity probe.
-func (a *hostABR) recoveryRate(now time.Time) int {
+func (a *Controller) recoveryRate(now time.Time) int {
 	cur := a.currentKbps
 	next := min(a.ceilingKbps, int(float64(cur)*1.15))
 	if a.previous.at.IsZero() || now.Sub(a.previous.at) > abrRecoverCooldown || now.Before(a.latest.at) {
@@ -287,7 +258,7 @@ func (a *hostABR) recoveryRate(now time.Time) int {
 
 // ObserveLoss processes RTCP ReceiverReport packet-loss percentage (0..100).
 // Loss >= 3% triggers an immediate step-down; sustained 0% loss gradually recovers toward ceiling.
-func (a *hostABR) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
+func (a *Controller) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
 	if lossPct >= 3.0 {
 		return a.OnCongestionDrop(now)
 	}
@@ -311,7 +282,7 @@ func (a *hostABR) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
 	return next, true
 }
 
-func (a *hostABR) resetDelay() {
+func (a *Controller) resetDelay() {
 	a.rttWindow = [30]int64{}
 	a.rttIndex = 0
 	a.lastRTT = time.Time{}
@@ -319,7 +290,7 @@ func (a *hostABR) resetDelay() {
 
 // Estimate excess delay relative to the recent path, ignoring missing RTT.
 // Expire old samples after a pause so a new route can learn its own baseline.
-func (a *hostABR) excessDelay(ms int64, now time.Time) int64 {
+func (a *Controller) excessDelay(ms int64, now time.Time) int64 {
 	if ms <= 0 {
 		return 0
 	}
@@ -340,7 +311,7 @@ func (a *hostABR) excessDelay(ms int64, now time.Time) int64 {
 
 // ObserveTelemetry consumes 1Hz client-reported RTT, packet loss, and dropped-frame deltas
 // so Web/Viewer clients act purely as telemetry reporters under Host single-loop ABR.
-func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta int64, now time.Time) (int, bool) {
+func (a *Controller) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta int64, now time.Time) (int, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.enabled {
@@ -387,8 +358,8 @@ func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta in
 			factor = 0.60
 		}
 		next := int(float64(a.currentKbps) * factor)
-		if next < abrFloorKbps {
-			next = abrFloorKbps
+		if next < FloorKbps {
+			next = FloorKbps
 		}
 		if next != a.currentKbps {
 			a.currentKbps = next

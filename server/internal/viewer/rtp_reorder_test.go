@@ -2,6 +2,9 @@ package viewer
 
 import (
 	"bytes"
+	"fmt"
+	"math/rand"
+	"os"
 	"testing"
 	"time"
 
@@ -353,5 +356,64 @@ func TestRTPMalformedFrameRecovery(t *testing.T) {
 		if pli || len(frames) != 1 {
 			t.Fatalf("did not recover from %x", tt.packets)
 		}
+	}
+}
+
+// This is accelerated packet replay. No decoder, live network, or wall-clock soak.
+func TestRTPImpairedReplay(t *testing.T) {
+	seconds := 120
+	if os.Getenv("XDESK_LONG_REPLAY") == "1" {
+		seconds = 7200
+	}
+	for _, pct := range []int{0, 1, 5} {
+		t.Run(fmt.Sprintf("loss%d", pct), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(604))
+			asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+			start := time.Unix(1000, 0)
+			const fps = 60
+			count := seconds * fps
+			last, received, lost, requests, peak, maxGap := -1, 0, 0, 0, 0, 0
+			var seq uint16 = 65510
+			for n := 0; n < count; n++ {
+				ts := uint32(0xffff0000 + uint64(n)*1500)
+				// A fixed 50 ms one-way offset plus jitter. Arrival times stay monotonic.
+				now := start.Add(time.Duration(n)*time.Second/fps + 50*time.Millisecond + time.Duration(rng.Intn(9)-4)*time.Millisecond)
+				order := [3]int{0, 1, 2}
+				if rng.Intn(4) == 0 {
+					order[1], order[2] = 2, 1
+				}
+				for i, frag := range order {
+					if rng.Intn(100) < pct && n > 0 && n < count-6 {
+						lost++
+						continue
+					}
+					header := [3]byte{0x81, 0x01, 0x41}
+					pkt := makeFUA(seq+uint16(frag), ts, frag == 2, 0x7c, header[frag], byte(n>>16), byte(n>>8), byte(n))
+					output, pli := asm.Push(pkt, now.Add(time.Duration(i)*time.Millisecond))
+					if pli {
+						requests++
+					}
+					peak = max(peak, len(asm.pkts))
+					for _, frame := range output {
+						if len(frame) != 14 || !bytes.Equal(frame[5:8], frame[8:11]) || !bytes.Equal(frame[5:8], frame[11:]) {
+							t.Fatalf("mixed fragments at %d", n)
+						}
+						id := int(frame[5])<<16 | int(frame[6])<<8 | int(frame[7])
+						if id <= last || id > n {
+							t.Fatalf("non-monotonic frame %d after %d at %d", id, last, n)
+						}
+						maxGap = max(maxGap, id-last-1)
+						last = id
+						received++
+					}
+				}
+				seq += 3
+			}
+			t.Logf("virtual seconds=%d input=%d lost packets=%d assembled=%d refresh signals=%d max buffered packets=%d max missing frames=%d", seconds, count, lost, received, requests, peak, maxGap)
+			if last != count-1 || len(asm.pkts) != 0 || len(asm.arrived) != 0 || peak > 32 || maxGap > 20 ||
+				(pct == 0 && (received != count || requests != 0)) || (pct > 0 && (requests == 0 || received < count*75/100)) {
+				t.Fatalf("replay failed to recover: last=%d pending=%d", last, len(asm.pkts))
+			}
+		})
 	}
 }

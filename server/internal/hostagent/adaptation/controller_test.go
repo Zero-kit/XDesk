@@ -1,4 +1,4 @@
-package hostagent
+package adaptation
 
 import (
 	"testing"
@@ -6,7 +6,7 @@ import (
 )
 
 func TestHostABRRTTGapPreservesGrowthCooldown(t *testing.T) {
-	abr := newHostABR(15000)
+	abr := New(15000)
 	now := time.Unix(1000, 0)
 	abr.excessDelay(25, now)
 	abr.holdGrowthUntil = now.Add(12 * time.Second)
@@ -22,34 +22,8 @@ func TestHostABRRTTGapPreservesGrowthCooldown(t *testing.T) {
 	}
 }
 
-func TestScaledEncodeSize(t *testing.T) {
-	tests := []struct {
-		name     string
-		w, h, br int
-		wantW    int
-		wantH    int
-	}{
-		{"4k_high_bitrate", 3840, 2160, 15000, 3840, 2160},
-		{"4k_mid_bitrate_scales_to_1080p", 3840, 2160, 5000, 1920, 1080},
-		{"4k_low_bitrate_scales_to_720p", 3840, 2160, 3000, 1280, 720},
-		{"1080p_mid_bitrate_unchanged", 1920, 1080, 5000, 1920, 1080},
-		{"1080p_low_bitrate_scales_to_720p", 1920, 1080, 3000, 1280, 720},
-		{"portrait_scales_long_side", 1440, 2560, 5000, 1080, 1920},
-		{"odd_dimensions_rounded_even", 1921, 1081, 15000, 1920, 1080},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			gotW, gotH := ScaledEncodeSize(tc.w, tc.h, tc.br)
-			if gotW != tc.wantW || gotH != tc.wantH {
-				t.Fatalf("ScaledEncodeSize(%d,%d,%d) = (%d,%d), want (%d,%d)",
-					tc.w, tc.h, tc.br, gotW, gotH, tc.wantW, tc.wantH)
-			}
-		})
-	}
-}
-
 func TestHostABRHysteresisAndClamping(t *testing.T) {
-	abr := newHostABR(15000)
+	abr := New(15000)
 	t0 := time.Unix(1000, 0)
 
 	// Small fluctuation (<15%) should not trigger a change.
@@ -82,14 +56,14 @@ func TestHostABRHysteresisAndClamping(t *testing.T) {
 		t.Fatalf("expected congestion drop to 1500, got (%d, %v)", next, ok)
 	}
 	next, ok = abr.OnCongestionDrop(t1.Add(2 * time.Second))
-	if !ok || next != abrFloorKbps {
-		t.Fatalf("expected congestion drop clamped to floor %d, got (%d, %v)", abrFloorKbps, next, ok)
+	if !ok || next != FloorKbps {
+		t.Fatalf("expected congestion drop clamped to floor %d, got (%d, %v)", FloorKbps, next, ok)
 	}
 }
 
 func TestHandoverIgnoresGCCNoiseUntilMeaningfulDrop(t *testing.T) {
-	abr := newHostABR(12000)
-	abr.setCeiling(35000, 12000)
+	abr := New(12000)
+	abr.SetCeilingFrom(35000, 12000)
 	now := time.Now().Add(time.Second)
 	// 12000 kbps estimates include 12% of headroom. That is still inside
 	// the ordinary 15% hysteresis for an encoder already running at 12000.
@@ -110,7 +84,7 @@ func TestHandoverIgnoresGCCNoiseUntilMeaningfulDrop(t *testing.T) {
 func TestHostABRStableEstimatorLimitsOrdinaryRecovery(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	for _, useLoss := range []bool{true, false} {
-		a := newHostABR(15000)
+		a := New(15000)
 		a.ObserveBandwidth(5000, t0)
 		for i := 1; i <= 12; i++ {
 			now := t0.Add(time.Duration(i) * time.Second)
@@ -128,7 +102,7 @@ func TestHostABRStableEstimatorLimitsOrdinaryRecovery(t *testing.T) {
 			t.Fatal("expired feedback blocked recovery")
 		}
 	}
-	a := newHostABR(15000)
+	a := New(15000)
 	a.ObserveBandwidth(5000, t0)
 	a.ObserveBandwidth(5000, t0.Add(40*time.Millisecond))
 	if _, ok := a.ObserveLoss(0, t0.Add(abrRecoverCooldown)); !ok {
@@ -137,7 +111,7 @@ func TestHostABRStableEstimatorLimitsOrdinaryRecovery(t *testing.T) {
 }
 
 func TestHostABRSenderLimitedCanProbe(t *testing.T) {
-	a := newHostABR(15000)
+	a := New(15000)
 	t0 := time.Unix(1000, 0)
 	a.OnCongestionDrop(t0)
 	for i := 1; i <= 4; i++ {
@@ -158,7 +132,7 @@ func TestHostABRSenderLimitedCanProbe(t *testing.T) {
 func TestHostABRCongestionImmediatelyAfterRecovery(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	for _, kind := range []string{"gcc", "queue", "telemetry"} {
-		a := newHostABR(15000)
+		a := New(15000)
 		a.OnCongestionDrop(t0)
 		now := t0.Add(abrRecoverCooldown)
 		before, ok := a.ObserveLoss(0, now)
@@ -180,6 +154,85 @@ func TestHostABRCongestionImmediatelyAfterRecovery(t *testing.T) {
 		}
 		if _, ok = a.OnCongestionDrop(now.Add(1200 * time.Millisecond)); ok {
 			t.Fatalf("%s repeated drop bypassed cooldown", kind)
+		}
+	}
+}
+
+func TestABRRelativeDelay(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, base := range []int64{20, 180} {
+		a := New(10000)
+		for i, rtt := range []int64{base, base, base + 80, base, base + 40} {
+			if _, changed := a.ObserveTelemetry(rtt, 0, 0, now.Add(time.Duration(i)*time.Second)); changed {
+				t.Fatal("steady RTT or isolated spike reduced bitrate")
+			}
+		}
+		a.SetCeiling(10000)
+		a.SetEnabled(true)
+		if got, changed := a.ObserveTelemetry(base+40, 0, 0, now.Add(5*time.Second)); !changed || got != 7800 {
+			t.Fatalf("expected sustained delay reduction, got %d", got)
+		}
+		a.SetCeiling(10000)
+		if a.Current() != 7800 {
+			t.Fatal("duplicate prefs reset current bitrate")
+		}
+		a.ObserveTelemetry(base+20, 0, 0, now.Add(8*time.Second))
+		if _, ok := a.ObserveLoss(0, now.Add(9*time.Second)); ok {
+			t.Fatal("loss feedback grew bitrate during queueing")
+		}
+		if _, ok := a.ObserveBandwidth(20000, now.Add(9*time.Second)); ok {
+			t.Fatal("bandwidth feedback grew bitrate during queueing")
+		}
+		for i := 10; i <= 14; i++ {
+			a.ObserveTelemetry(base, 0, 0, now.Add(time.Duration(i)*time.Second))
+		}
+		if a.Current() <= 7800 {
+			t.Fatal("bitrate failed to recover")
+		}
+	}
+}
+
+func TestToggleDiscardsFeedback(t *testing.T) {
+	c := New(5000)
+	t0 := time.Unix(1000, 0)
+	c.ObserveBandwidth(2500, t0)
+	c.ObserveBandwidth(2500, t0.Add(time.Second))
+	c.SetEnabled(false)
+	c.SetEnabled(true)
+	if !c.latest.at.IsZero() || !c.lastDrop.IsZero() {
+		t.Fatal("ABR toggle retained prior feedback")
+	}
+}
+
+// Replay receiver feedback independently from RTP reassembly. A stable long
+// path must not trigger a cut, but persistent queueing and loss must.
+func TestJitterLossAndRecovery(t *testing.T) {
+	const ceiling = 12000
+	c := New(ceiling)
+	start := time.Unix(1000, 0)
+	for second := 0; second < 7200; second++ {
+		phase := second % 120
+		loss := 0.0
+		rtt := int64(100 + second%9 - 4)
+		switch {
+		case phase < 10:
+		case phase < 20:
+			loss = 1
+		case phase < 24:
+			loss = 5
+		case phase < 28:
+			rtt += 50
+		}
+		c.ObserveTelemetry(rtt, loss, 0, start.Add(time.Duration(second)*time.Second))
+		rate := c.Current()
+		if rate < FloorKbps || rate > ceiling {
+			t.Fatalf("second %d out of range: %d", second, rate)
+		}
+		if (phase == 19 || phase == 119) && rate != ceiling {
+			t.Fatalf("second %d: expected recovery or stable rate, got %d", second, rate)
+		}
+		if phase == 27 && rate >= ceiling/2 {
+			t.Fatalf("second %d: insufficient congestion response: %d", second, rate)
 		}
 	}
 }

@@ -183,7 +183,7 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		if ps.abr != nil && ps.targetBitrateKbps > 0 {
 			// Leave requestedKbps unset. The first direct preferences
 			// own the actual direct ceiling and handover ramp.
-			ps.abr.setCeiling(ps.targetBitrateKbps, rate)
+			ps.abr.SetCeilingFrom(ps.targetBitrateKbps, rate)
 		}
 	}
 	a.peersMu.Lock()

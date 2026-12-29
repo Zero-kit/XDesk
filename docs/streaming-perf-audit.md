@@ -75,3 +75,32 @@ OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包�
 设置 `XDESK_LINUX_DMABUF=1` 启动编译时具备 EGL、GLES2、SDL2 和 FFmpeg 开发头文件的 Linux Viewer。要求 VAAPI 解码输出 NV12，SDL 的 GLES2 渲染器支持外部 OES 纹理，EGL 支持相应缓冲区布局和修饰符。成功导入时日志出现 `VAAPI DMA-BUF import active`。此路径持有解码表面直至 GPU 完成读取，切换帧时使用 glFinish 同步，需实测同步开销。导入失败时本次会话回退到原有上传路径。
 
 同一台设备、视频与码率分别关闭和开启开关。保留驱动、SDL、FFmpeg 版本、导入日志及 GPU 跟踪。检查稳定播放阶段没有视频帧回读或 CPU 纹理上传，验证旋转、截图、分辨率切换、重连、色彩和长稳显存。无 GPU 的回归只检查描述符、修饰符、帧交接和回退，尚无硬件验收结果。
+
+## v0.6.4 本机回归记录
+
+### RTP 重组与码率控制
+
+从 `server` 执行 `XDESK_LONG_REPLAY=1 go test -count=1 -v ./internal/viewer -run '^TestRTPImpairedReplay$'`。每组在虚拟时钟上回放 7200 秒，每秒 60 帧，每帧 3 个合成 AVC 分片。固定种子 604，单向时间偏移 50 ms，抖动 ±4 ms，四分之一概率交换同帧后两个包。首帧与末尾 6 帧保证完整，以检查丢包后的恢复。短回归默认回放 120 秒。
+
+| 设定丢包率 | 丢失包数 | 组装完整帧 / 432000 | 最多积压包数 | 最长连续缺帧 |
+| --- | ---: | ---: | ---: | ---: |
+| 0% | 0 | 432000 | 2 | 0 |
+| 1% | 12905 | 419238 | 11 | 3 |
+| 5% | 64660 | 370535 | 11 | 6 |
+
+三组均按序恢复到最后一帧，待处理队列清空。这里统计重组器输出，未涉及解码、呈现、真实网络往返或连续运行两小时的资源占用。
+
+另用 `go test ./internal/hostagent/adaptation -run TestJitterLossAndRecovery` 验证模拟 100 ms RTT、抖动、丢包和排队延迟下的降码率与恢复。Xvfb 回归 `TestMediaX11Retune` 对已确认的采集管线发送 0%、1%、5% 的丢包反馈，最后一次经 Host 码率通道将目标从 2400 调至 1800 kbps，并检查切换首包。连续三次通过。
+
+### 编解码与合成画质
+
+- Apple Silicon 上通过 VideoToolbox H.264、HEVC 突发帧、画面交接、HDR10 与 SDR 回退测试。测试用独立图层和合成画面。
+- Alpine ARM64 上使用 FFmpeg 8.1.4 验证 AV1 120 FPS 配置下 3000 → 1500 kbps 的冷切换与预热切换、可变帧率管道、H.264 切换、HDR10 与 AV1 参考码流。
+- `bash scripts/vmaf-baseline.sh --synthetic` 以 5 秒 1080p60 合成场景比较 FFmpeg CLI 的 libx264 低延迟输出。该工具链未包含 libvmaf，本次仅记录 SSIM 与 PSNR。这组结果不代表 X11 进程内编码器的画质。
+
+| 目标 kbps | SSIM | PSNR dB |
+| ---: | ---: | ---: |
+| 2500 | 0.969363 | 35.02 |
+| 5000 | 0.978513 | 37.38 |
+| 8000 | 0.984695 | 39.18 |
+| 15000 | 0.992694 | 43.31 |

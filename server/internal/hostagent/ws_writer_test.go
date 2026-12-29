@@ -9,6 +9,8 @@ import (
 
 	"github.com/pion/webrtc/v4/pkg/media"
 	"xdesk/server/internal/stream"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestWSVideoBackpressureAndRecovery(t *testing.T) {
@@ -84,7 +86,7 @@ func TestWSRelayBackpressureAdjustsEncoderInPlace(t *testing.T) {
 	ps := &peerSession{
 		rootCtx: context.Background(), relayCtrlCh: make(chan []byte, 4),
 		targetFPS: 120, targetBitrateKbps: 12000,
-		abr: newHostABR(12000), keyframes: make(chan struct{}, 1), bitrateCh: make(chan int, 1),
+		abr: adaptation.New(12000), keyframes: make(chan struct{}, 1), bitrateCh: make(chan int, 1),
 		applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
 	}
 	a.handleControlPacket(ps, []byte(`{"type":"keyframe.req"}`))

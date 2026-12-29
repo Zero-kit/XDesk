@@ -11,6 +11,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 type peerSession struct {
@@ -59,7 +61,7 @@ type peerSession struct {
 	activeDisplayID     uint32
 	keyframes           chan struct{}
 	bitrateCh           chan int
-	abr                 *hostABR
+	abr                 *adaptation.Controller
 	remoteCursor        bool
 	cursorOverlay       bool
 	cursorAckPending    atomic.Bool

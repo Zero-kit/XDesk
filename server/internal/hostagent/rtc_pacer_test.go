@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"xdesk/server/internal/hostagent/adaptation"
 )
 
 func TestRTCMediaQueueRecovery(t *testing.T) {
@@ -126,7 +128,7 @@ func TestRTCPacerRefreshAndStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps := &peerSession{abr: newHostABR(6000), keyframes: make(chan struct{}, 1)}
+	ps := &peerSession{abr: adaptation.New(6000), keyframes: make(chan struct{}, 1)}
 	w.sent = &ps.videoSent
 	var first atomic.Bool
 	for i := 0; i < rtcQueueLimit+1; i++ {

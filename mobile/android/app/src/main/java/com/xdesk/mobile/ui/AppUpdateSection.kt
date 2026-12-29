@@ -10,7 +10,9 @@ import com.xdesk.mobile.R
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.*
@@ -18,11 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.AppUpdateInfo
 import com.xdesk.mobile.data.AppUpdater
@@ -32,11 +37,11 @@ import com.xdesk.mobile.data.getUpdateChannel
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppUpdateSection() {
     val colors = XDeskColors
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val updater = remember(context) { AppUpdater(context) }
     val policySession = LocalUpdatePolicySession.current
@@ -55,10 +60,12 @@ internal fun AppUpdateSection() {
     var preparedApk by remember(channel, updateInfo?.downloadUrl, updateInfo?.latestBuildCode, updateInfo?.apkDigest) {
         mutableStateOf<java.io.File?>(null)
     }
+    var transferError by remember(channel, updateInfo?.apkDigest) { mutableStateOf<String?>(null) }
     val remoteConfirmation by RemoteApkInstall.confirmation.collectAsState()
     var preparingRemote by remember { mutableStateOf(false) }
 
     fun prepareUpdate(info: AppUpdateInfo, install: Boolean = false) {
+        transferError = null
         downloading = true
         verifying = false
         downloadPct = 0
@@ -73,11 +80,12 @@ internal fun AppUpdateSection() {
                 if (getUpdateChannel(context) == channel) {
                     preparedApk = file
                     if (install) runCatching { updater.launchInstaller(context, file) }.onFailure {
-                        Toast.makeText(context, msgText(R.string.install_update_failed), Toast.LENGTH_SHORT).show()
+                        transferError = msgText(R.string.install_update_failed)
                     }
                 }
             }.onFailure { err ->
-                Toast.makeText(context, err.message ?: msgText(R.string.download_failed), Toast.LENGTH_SHORT).show()
+                preparedApk = null
+                transferError = err.message ?: msgText(R.string.download_failed)
             }
             downloading = false
             verifying = false
@@ -110,12 +118,12 @@ internal fun AppUpdateSection() {
         }
     }
 
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.align(Alignment.CenterVertically).padding(end = 8.dp)) {
             Text(msgText(R.string.android_client), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(
                 msgText(R.string.current_version, BuildConfig.VERSION_NAME),
@@ -123,24 +131,29 @@ internal fun AppUpdateSection() {
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
             )
-            if (updateHint.isNotEmpty()) {
-                Text(updateHint, color = if (updateHintError) colors.danger else colors.muted, fontSize = 11.sp)
-            }
         }
         val upd = updateInfo
         if (upd != null && upd.hasUpdate) {
             ZincButton(
                 onClick = { updateDialog = true },
+                modifier = Modifier.align(Alignment.CenterVertically),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(if (downloading) msgText(R.string.downloading) else msgText(R.string.update_version, upd.updateVersionLabel), fontSize = 12.sp)
+                val action = when {
+                    downloading -> msgText(R.string.update_view_progress)
+                    preparedApk != null -> msgText(R.string.guide_install_update)
+                    upd.currentVersion == upd.latestVersion -> msgText(R.string.update_new_build, upd.latestBuildCode)
+                    else -> msgText(R.string.update_version, upd.latestVersion)
+                }
+                Text(action, fontSize = 12.sp)
             }
         } else {
             ZincButton(
                 variant = ZincButtonVariant.Outline,
+                modifier = Modifier.align(Alignment.CenterVertically),
                 enabled = !checkingUpdate,
                 onClick = { checkForUpdates(channel) },
                 shape = RoundedCornerShape(8.dp),
@@ -150,6 +163,15 @@ internal fun AppUpdateSection() {
                 Text(if (checkingUpdate) msgText(R.string.checking) else msgText(R.string.check_for_updates), color = colors.text, fontSize = 12.sp)
             }
         }
+    }
+    if (updateHint.isNotEmpty()) {
+        Text(updateHint, color = if (updateHintError) colors.danger else colors.muted, fontSize = 12.sp)
+    }
+    if (downloading && !updateDialog) {
+        UpdateTransfer(verifying, downloadPct, downloadedBytes, totalBytes)
+    }
+    if (!updateDialog) transferError?.let {
+        Text(it, color = colors.danger, fontSize = 12.sp, lineHeight = 18.sp)
     }
     policySession?.remoteTask?.let { task ->
         if (task.status in setOf("pending", "downloading", "verifying", "awaiting_confirmation", "installing")) {
@@ -171,42 +193,33 @@ internal fun AppUpdateSection() {
         }
     }
     if (updateDialog) updateInfo?.let { candidate ->
-        val needsPermission = !context.packageManager.canRequestPackageInstalls()
+        val error = transferError
+        val footer: (@Composable () -> Unit)? = when {
+            downloading -> ({ UpdateTransfer(verifying, downloadPct, downloadedBytes, totalBytes) })
+            error != null -> ({
+                Text(error, modifier = Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState()),
+                    color = colors.danger, fontSize = 12.sp, lineHeight = 18.sp)
+            })
+            preparedApk != null -> ({ PreparedUpdateHint() })
+            else -> null
+        }
         ZincDialog(
             title = msgText(R.string.guide_update_title),
+            titleIcon = Icons.Default.Download,
             onDismiss = { updateDialog = false },
-            dismissText = msgText(R.string.close),
-            confirmText = if (preparedApk != null) msgText(R.string.guide_install_update) else msgText(R.string.guide_download_update),
-            confirmEnabled = !downloading,
+            dismissText = msgText(if (downloading) R.string.update_hide_progress else R.string.close),
+            confirmText = when {
+                downloading -> null
+                preparedApk != null -> msgText(R.string.guide_install_update)
+                else -> msgText(R.string.guide_download_update)
+            },
+            confirmEnabled = candidate.hasUpdate && !downloading,
+            footer = footer,
             onConfirm = {
                 prepareUpdate(candidate, install = preparedApk != null)
             },
         ) {
-            Text("v${candidate.currentVersion} → v${candidate.updateVersionLabel}", fontSize = 13.sp)
-            if (candidate.important) {
-                Text(candidate.importantReason.ifBlank { msgText(R.string.important_update) },
-                    color = XDeskColors.danger, fontSize = 13.sp)
-            }
-            if (candidate.notes.isNotBlank()) {
-                Text(candidate.notes, maxLines = 5, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            }
-            ZincButton(variant = ZincButtonVariant.Outline, onClick = {
-                runCatching { uriHandler.openUri("https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/v${candidate.latestVersion}") }
-            }) { Text(msgText(R.string.guide_release_notes)) }
-            when {
-                verifying -> Text(msgText(R.string.guide_verify_update))
-                downloading -> {
-                    Text(msgText(R.string.downloading))
-                    ZincProgressBar(progress = downloadPct.takeIf { it >= 0 }?.div(100f))
-                    if (downloadedBytes > 0) {
-                        val downloaded = downloadedBytes / 1048576
-                        Text(if (totalBytes > 0) "$downloaded / ${totalBytes / 1048576} MB" else "$downloaded MB")
-                    }
-                }
-                preparedApk != null && needsPermission -> Text(msgText(R.string.guide_install_permission))
-                preparedApk != null -> Text(msgText(R.string.guide_install_update))
-                else -> Unit
-            }
+            UpdateSummary(candidate, channel)
         }
     }
     LaunchedEffect(channel) {
@@ -268,18 +281,37 @@ internal fun AppUpdateSection() {
             }
         }
     }
-    if (downloading) {
-        if (totalBytes > 0 && downloadPct >= 0) {
-            ZincProgressBar(progress = downloadPct / 100f)
-            Text(
-                msgText(R.string.download_progress, downloadedBytes / 1048576f, totalBytes / 1048576f, downloadPct),
-                color = colors.muted,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-        } else {
-            ZincProgressBar()
+}
+
+@Composable
+private fun PreparedUpdateHint() {
+    val context = LocalContext.current
+    var allowed by remember(context) { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    // Android may return from the install permission screen without recreating this dialog.
+    LaunchedEffect(lifecycle, context) {
+        lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            allowed = context.packageManager.canRequestPackageInstalls()
         }
+    }
+    Text(
+        msgText(if (allowed) R.string.update_apk_ready else R.string.guide_install_permission),
+        color = XDeskColors.text, fontSize = 12.sp, lineHeight = 18.sp,
+    )
+}
+
+@Composable
+private fun UpdateTransfer(verifying: Boolean, percent: Int, downloaded: Long, total: Long) {
+    val knownSize = !verifying && total > 0 && percent >= 0
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val status = when {
+            verifying -> msgText(R.string.guide_verify_update)
+            knownSize -> msgText(R.string.download_progress, downloaded / 1048576f, total / 1048576f, percent)
+            downloaded > 0 -> msgText(R.string.update_downloaded, downloaded / 1048576f)
+            else -> msgText(R.string.downloading)
+        }
+        Text(status, color = XDeskColors.text, fontSize = 12.sp, lineHeight = 18.sp)
+        ZincProgressBar(progress = if (knownSize) percent / 100f else null, trackColor = XDeskColors.borderStrong)
     }
 }
 

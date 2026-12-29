@@ -241,7 +241,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Check both Mac targets here. The release job also runs the audio test on Apple Silicon.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash
@@ -257,8 +258,10 @@ jobs:
       - name: Check macOS stereo resampling
         if: runner.os == 'macOS'
         run: |
-          clang -fobjc-arc -framework Foundation -framework AudioToolbox \
+          clang -arch x86_64 -arch arm64 -fobjc-arc -framework Foundation -framework AudioToolbox \
             server/internal/hostagent/testdata/audio_resample.m -o "$RUNNER_TEMP/check-audio"
+          xcrun lipo "$RUNNER_TEMP/check-audio" -verify_arch x86_64
+          xcrun lipo "$RUNNER_TEMP/check-audio" -verify_arch arm64
           "$RUNNER_TEMP/check-audio"
 
       - uses: dtolnay/rust-toolchain@stable
@@ -282,3 +285,10 @@ jobs:
         if: runner.os == 'Windows' || runner.os == 'macOS'
         working-directory: client/src-tauri
         run: cargo check --locked
+
+      - name: Check Apple Silicon Rust build
+        if: runner.os == 'macOS'
+        working-directory: client/src-tauri
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo check --locked --target aarch64-apple-darwin

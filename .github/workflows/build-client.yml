@@ -103,7 +103,6 @@ jobs:
       - name: Build Web frontend
         working-directory: web
         env:
-          XDESK_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           VITE_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
         run: |
           npm ci
@@ -121,7 +120,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    # A retry can use the other Apple Silicon image if the first runner queue stalls.
+    runs-on: ${{ matrix.target == 'macos' && github.run_attempt > 1 && 'macos-15' || matrix.os }}
     env:
       XDESK_UPDATE_PUBLIC_KEY: ${{ vars.XDESK_UPDATE_PUBLIC_KEY }}
       XDESK_UPDATE_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -259,6 +259,15 @@ jobs:
         run: |
           target=$(node -p 'require("./client/src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion')
           echo "MACOSX_DEPLOYMENT_TARGET=$target" >> "$GITHUB_ENV"
+
+      - name: Check stereo resampling on Apple Silicon
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          clang -fobjc-arc -framework Foundation -framework AudioToolbox \
+            server/internal/hostagent/testdata/audio_resample.m -o "$RUNNER_TEMP/check-audio"
+          "$RUNNER_TEMP/check-audio"
 
       - name: Download FFmpeg binary for Windows hardware pipeline
         if: matrix.target == 'windows'

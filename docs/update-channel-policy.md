@@ -12,7 +12,8 @@
 
 - 在可信环境中独立保管 Ed25519 私钥。将 PKCS#8 DER 的单行标准 Base64 通过受保护的 GitHub Actions Secret `XDESK_UPDATE_SIGNING_KEY` 仅传给标签签名步骤。切勿将私钥提交到仓库、构建参数或制品。限制发布工作流和版本标签的修改权限。
 - 在受控环境通过同名环境变量提供私钥，从 `server` 运行 `go run ./cmd/xdesk-sign-update --public-key` 输出 32 字节公钥的标准 Base64。将该值写入 Actions 仓库变量 `XDESK_UPDATE_PUBLIC_KEY`。标签签名时检查公私钥匹配。未配置密钥的本地构建仍可运行，不能自动安装更新。
-- 桌面打包时传入 `XDESK_UPDATE_BUILD_ID`，格式为 `run_id-run_attempt`。同版本只接受签名构建号大于已安装构建号的包。Android 使用 `versionCode`。签名草稿先上传安装包和签名，再上传重建标记。
+- Windows、macOS 和 Linux 以原生程序编译时的 `XDESK_UPDATE_BUILD_ID` 为本机构建号。检查同版本更新时，按数值先比较 `run_id`，再比较 `run_attempt`。只有本平台的 `SHA256SUMS` 清单已就绪且构建号更高才提示。任一构建号缺失或无效时跳过同版本提示，仍可检查更高版本。安装前须验签，并用相同规则再次比较签名中的构建号。
+- Android 使用 `versionCode`。签名草稿先上传安装包和签名，再上传重建标记。
 - 首次切换和密钥轮换时，通过独立可信的分发渠道安装含新公钥的客户端。旧公钥不接受仅由新私钥签署的更新。旧版 macOS 的本机证书和私钥不会被自动修改，管理员可以通过钥匙串访问单独审查旧的 XDesk Local Sign 身份。新版本不创建本地信任根或重签安装包。
 
 签名文件包含构建号、一个 LF 和标准 Base64 签名，无结尾换行。签名输入为以下 UTF-8 文本，最后一行也以 LF 结束。

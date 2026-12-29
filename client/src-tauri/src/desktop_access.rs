@@ -1,6 +1,13 @@
 // Native approval protects permission increases and changes to server trust.
-use crate::{config::HostConfig, i18n};
+use crate::{
+    config::HostConfig,
+    i18n,
+    server_approval::{self, ServerChange},
+};
+use std::sync::Mutex;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+static PROMPT: Mutex<()> = Mutex::new(());
 
 fn changes(old: &HostConfig, new: &HostConfig) -> Vec<&'static str> {
     let mut labels = Vec::new();
@@ -44,8 +51,6 @@ fn changes(old: &HostConfig, new: &HostConfig) -> Vec<&'static str> {
 }
 
 pub(crate) fn confirm(app: &tauri::AppHandle, message: String) -> Result<(), String> {
-    use std::sync::Mutex;
-    static PROMPT: Mutex<()> = Mutex::new(());
     let _guard = PROMPT.try_lock().map_err(|_| "approval_pending")?;
     if app
         .dialog()
@@ -95,7 +100,7 @@ pub fn approve_changes(
     confirm(app, format!("{title}\n\n{target}{}", labels.join("\n")))
 }
 
-fn trust_change(old: &HostConfig, new: &HostConfig) -> Result<Option<String>, String> {
+fn trust_change(old: &HostConfig, new: &HostConfig) -> Result<Option<ServerChange>, String> {
     let server = crate::config::effective_server_url(new);
     let target = crate::desktop_network::endpoint(&server)?;
     let pin = crate::config::server_pin(new, &server);
@@ -105,19 +110,10 @@ fn trust_change(old: &HostConfig, new: &HostConfig) -> Result<Option<String>, St
     if !new_pin && !switching_host {
         return Ok(None);
     }
-    let title = if new_pin {
-        i18n::text(
-            "核对服务器指纹后允许信任此证书吗？",
-            "Trust this certificate after verifying the server fingerprint?",
-        )
-    } else {
-        i18n::text(
-            "已开启远程控制。允许更改此电脑连接的服务器吗？",
-            "Remote control is enabled. Change the server for this computer?",
-        )
-    };
-    let fingerprint = pin.map(|p| format!("\nSHA-256  {p}")).unwrap_or_default();
-    Ok(Some(format!("{title}\n\n{target}{fingerprint}")))
+    Ok(Some(ServerChange {
+        server: target.to_string(),
+        fingerprint: if new_pin { pin } else { None },
+    }))
 }
 
 pub fn approve_server(
@@ -126,7 +122,8 @@ pub fn approve_server(
     new: &HostConfig,
 ) -> Result<(), String> {
     if let Some(prompt) = trust_change(old, new)? {
-        confirm(app, prompt)?;
+        let _guard = PROMPT.try_lock().map_err(|_| "approval_pending")?;
+        server_approval::confirm(app, prompt)?;
     }
     Ok(())
 }
@@ -163,10 +160,14 @@ mod tests {
         assert!(trust_change(&active, &next)
             .unwrap()
             .unwrap()
-            .contains(&url));
+            .server
+            .starts_with(&url));
         let pin = "AB".repeat(32);
         crate::config::save_server(&mut next, Some(url), Some(pin.clone())).unwrap();
-        assert!(trust_change(&old, &next).unwrap().unwrap().contains(&pin));
+        assert_eq!(
+            trust_change(&old, &next).unwrap().unwrap().fingerprint,
+            Some(pin)
+        );
         assert_eq!(trust_change(&next, &next).unwrap(), None);
     }
 

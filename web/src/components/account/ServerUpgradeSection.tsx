@@ -1,8 +1,10 @@
+import { displayVersion } from "../../lib/semver";
 import { useState } from "react";
 import { ClipboardCopy, Download, ExternalLink, RefreshCw } from "lucide-react";
 import { checkUpgradeHosts, type UpgradeHost, type UpgradeReport } from "../../lib/api";
 import { copyText } from "../../lib/copyText";
 import { Checkbox, DisclosureRow, SegmentedControl } from "../ui";
+import { ReleaseSummary } from "../ReleaseSummary";
 import { UpgradeBatches } from "./UpgradeBatches";
 import { validateInventory } from "../../lib/upgradeBatches";
 import { tr } from "../../i18n";
@@ -59,6 +61,7 @@ function DeploymentSteps({ tag }: { tag: string }) {
 }
 
 export function ServerUpgradeSection({ serverVersion }: { serverVersion: string }) {
+  const label = displayVersion(serverVersion);
   const [busy, setBusy] = useState(false);
   const [release, setRelease] = useState<UpdateCheckResult>();
   const [report, setReport] = useState<UpgradeReport>();
@@ -100,7 +103,7 @@ export function ServerUpgradeSection({ serverVersion }: { serverVersion: string 
   return (
     <details className="group rounded-md border border-border p-2.5">
       <DisclosureRow className="text-sm font-medium">
-        <span>{tr("guideServerUpgrade")} · {serverVersion}</span>
+        <span>{tr("guideServerUpgrade")}{label && ` · v${label}`}</span>
       </DisclosureRow>
       <button type="button" className={rowClass + "mt-2 text-xs"} disabled={busy} onClick={() => void check()}>
         <RefreshCw aria-hidden className={`size-3.5 shrink-0 ${busy ? "motion-safe:animate-spin" : ""}`} />
@@ -111,7 +114,7 @@ export function ServerUpgradeSection({ serverVersion }: { serverVersion: string 
           <ExternalLink aria-hidden className="size-3.5 shrink-0" />
           v{release.latestVersion} · {tr("guideReleaseNotes")}
         </button>
-        {release.notes && <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words px-2 text-xs">{release.notes}</p>}
+        <ReleaseSummary notes={release.notes} className="my-2 max-h-48 overflow-y-auto rounded-lg bg-muted/50 p-3" />
       </> : <p role="status" className="px-2 text-xs">{tr("noNewStableServer")}</p>)}
       <button type="button" disabled={busy} className={rowClass + "text-xs"} onClick={() => void inspect(release)}>
         {tr("upgradeHostsCheck")}

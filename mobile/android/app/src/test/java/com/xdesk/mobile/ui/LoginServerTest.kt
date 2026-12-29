@@ -110,8 +110,8 @@ class LoginServerTest {
         assertEquals(pin, inspected.candidate)
         assertNull(inspected.draftPin)
         assertNull(inspected.test(url, true).testing)
-        assertNull(inspected.edit("other.example").confirmPin().draftPin)
-        val confirmed = inspected.confirmPin()
+        assertNull(inspected.edit("other.example").resolvePin(pin, accept = true).draftPin)
+        val confirmed = inspected.resolvePin(pin, accept = true)
         assertNull(confirmed.edit("other.example").draftPin)
         val testing = confirmed.test(url, true)
         assertNull(testing.checked(null) { _, _ -> error("unexpected persistence") }.pin)
@@ -127,6 +127,28 @@ class LoginServerTest {
         assertEquals(saved, strict.edit(null))
         val cleared = strict.test(url, true).checked(changed) { _, savedPin -> assertNull(savedPin) }
         assertNull(cleared.pin)
+    }
+
+    @Test fun dismissAndStaleDialogActionsNeverChangeSavedTrust() {
+        val old = ServerPin(current.url, "cd".repeat(32))
+        val saved = current.copy(pin = old)
+        val observed = ServerPin("https://new.example", "ab".repeat(32))
+        val edit = saved.edit(observed.url)
+        val pending = edit.probe(true).inspected(observed)
+        val dismissed = pending.resolvePin(observed, accept = false)
+        assertEquals(edit, dismissed)
+        assertSame(dismissed, dismissed.resolvePin(observed, accept = true))
+        assertEquals(saved, dismissed.edit(null))
+
+        val different = observed.copy(sha256 = "ef".repeat(32))
+        val refreshed = dismissed.probe(true).inspected(different)
+        assertSame(refreshed, refreshed.resolvePin(observed, accept = true))
+        assertSame(refreshed, refreshed.resolvePin(observed, accept = false))
+        val confirmed = refreshed.resolvePin(different, accept = true)
+        assertSame(old, confirmed.pin)
+        assertSame(different, confirmed.draftPin)
+        val failed = confirmed.test(observed.url, true).checked(null) { _, _ -> error("Unexpected save") }
+        assertEquals(saved, failed.edit(null))
     }
 
     @Test fun discoveryCannotEscapeTheEditedHttpsAddress() {

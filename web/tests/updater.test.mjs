@@ -1,10 +1,18 @@
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compareSemver } from "../src/lib/semver.ts";
+import { compareSemver, displayVersion } from "../src/lib/semver.ts";
 import { APP_VERSION } from "../src/lib/product.ts";
 import { localPlatform } from "../src/lib/platform.ts";
 import { checkForUpdates } from "../src/lib/updater.ts";
+
+test("server labels show the release once without build metadata or raw digests", () => {
+  const hash = "a1".repeat(32);
+  for (const raw of ["v0.6.4-dev.3", "0.6.4-dev.3", "V0.6.4-dev.3+" + hash]) {
+    assert.equal(displayVersion(raw), "0.6.4-dev.3");
+  }
+  for (const raw of [undefined, null, hash, "sha256:" + hash, ""]) assert.equal(displayVersion(raw), "");
+});
 
 test("compareSemver orders core and prerelease versions properly", () => {
   const cases = readFileSync(new URL("../../config/testdata/semver.tsv", import.meta.url), "utf8");

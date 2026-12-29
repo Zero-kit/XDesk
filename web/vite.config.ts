@@ -36,7 +36,6 @@ export default defineConfig({
   define: {
     __XDESK_REVISION__: JSON.stringify(sourceRevision()),
     __XDESK_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
-    __XDESK_BUILD_ID__: JSON.stringify(process.env.XDESK_BUILD_ID ?? ""),
   },
   server: {
     port: 5173,

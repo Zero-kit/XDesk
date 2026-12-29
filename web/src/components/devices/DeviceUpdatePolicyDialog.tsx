@@ -11,8 +11,33 @@ import { UpdateTaskBadge } from "./UpdateTaskBadge";
 import { useSubmitLock } from "../../hooks/useSubmitLock";
 import { Button, ConfirmDialog, InlineFeedback, SegmentedControl, Switch } from "../ui";
 
-function versionLabel(version: string, build: number) {
-  return deviceVersionLabel(version) + (build > 0 ? ` (${build})` : "");
+function RetryVersionComparison({ review, task }: { review: UpdateRetryReview; task: DeviceUpdateTask }) {
+  const reported = deviceVersionLabel(review.version);
+  const previous = deviceVersionLabel(task.target_version);
+  const compareBuilds = reported === previous && review.buildCode > 0 && task.target_build_code > 0;
+  const showBuildNumbers = !compareBuilds && (review.buildCode > 0 || task.target_build_code > 0);
+  const cells = [
+    [tr(compareBuilds ? "updateTaskReportedBuild" : "updateTaskReportedVersion"), reported, review.buildCode],
+    [tr(compareBuilds ? "updateTaskPreviousBuild" : "updateTaskPreviousTarget"), previous, task.target_build_code],
+  ] as const;
+  return (
+    <div aria-live="polite" className="space-y-2 leading-relaxed [overflow-wrap:anywhere]">
+      <div className="select-text overflow-hidden rounded-lg border border-border tabular-nums">
+        {compareBuilds && <p className="border-b border-border bg-muted/50 px-3 py-2 text-sm font-medium">{reported}</p>}
+        <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-px bg-border">
+          {cells.map(([label, version, code]) => (
+            <div key={label} className={`grid min-w-0 grid-rows-subgrid gap-y-0 bg-muted px-3 py-2 ${showBuildNumbers ? "row-span-3" : "row-span-2"}`}>
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="mt-1 text-sm font-medium">{compareBuilds ? code : version}</dd>
+              {!compareBuilds && code > 0 && <dd className="text-muted-foreground">{tr("updateTaskBuildNumber", code)}</dd>}
+            </div>
+          ))}
+        </dl>
+      </div>
+      {review.satisfied && <p className="font-medium text-emerald-text">{tr("updateTaskTargetMet")}</p>}
+      <p className="text-muted-foreground">{tr("updateTaskReviewVersion")}</p>
+    </div>
+  );
 }
 
 export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableReason, onClose }: {
@@ -183,9 +208,9 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted p-3">
                 <div className="min-w-0">
                   <div className="break-words text-sm font-medium">{name}</div>
-                  <div className="break-all font-mono text-xs text-muted-foreground">
-                    {deviceVersionLabel(reviewed?.version || policy.reported_update_version || version)}
-                  </div>
+                  {!reviewed && <div className="break-all font-mono text-xs text-muted-foreground">
+                    {deviceVersionLabel(policy.reported_update_version || version)}
+                  </div>}
                 </div>
                 <span className={`rounded-full px-2 py-1 text-xs ${statusClass}`}>{tr(status)}</span>
               </div>
@@ -223,15 +248,11 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
               {taskStatus && (
                 <InlineFeedback tone={taskFailed ? "error" : "info"}>
                   {finished && <span className="mb-1 block text-muted-foreground">{tr("updateTaskPrevious")}</span>}
-                  <UpdateTaskBadge status={taskStatus} version={task?.target_version ?? policy.latest_update_task_version} />
+                  <UpdateTaskBadge status={taskStatus} version={reviewed ? undefined : task?.target_version ?? policy.latest_update_task_version} />
                   {taskFailed && task?.error_message && <span className="mt-2 block">{serverMessage(task.error_message)}</span>}
                 </InlineFeedback>
               )}
-              {reviewed && task && <div aria-live="polite" className="space-y-1 break-words">
-                <p>{tr("updateTaskReviewVersion", versionLabel(reviewed.version, reviewed.buildCode),
-                  versionLabel(task.target_version, task.target_build_code))}</p>
-                {reviewed.satisfied && <p className="font-medium">{tr("updateTaskTargetMet")}</p>}
-              </div>}
+              {reviewed && task && <RetryVersionComparison review={reviewed} task={task} />}
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="secondary" size="sm" disabled={taskBusy || saving || changed
                   || (timedOut ? !task : !canScheduleUpdate(taskStatus))}

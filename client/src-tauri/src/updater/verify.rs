@@ -21,7 +21,7 @@ pub(crate) fn compute_file_sha256(path: &Path) -> Result<String, String> {
         .collect())
 }
 
-fn build_order(value: &str) -> Option<(u64, u64)> {
+pub(super) fn build_order(value: &str) -> Option<(u64, u64)> {
     let (run, attempt) = value.split_once('-')?;
     if [run, attempt]
         .iter()
@@ -30,6 +30,33 @@ fn build_order(value: &str) -> Option<(u64, u64)> {
         return None;
     }
     Some((run.parse().ok()?, attempt.parse().ok()?))
+}
+
+// A retried platform job can reuse an older web bundle. Only this executable
+// was built with the same run and attempt as its signed installer.
+pub(crate) fn installed_build_id() -> Option<&'static str> {
+    option_env!("XDESK_UPDATE_BUILD_ID").filter(|id| build_order(id).is_some())
+}
+
+pub(super) fn is_newer_build(installed: Option<&str>, candidate: (u64, u64)) -> bool {
+    installed
+        .and_then(build_order)
+        .is_some_and(|id| candidate > id)
+}
+
+// Check both the catalog entry before download and the signed tag afterwards.
+// A build number only breaks a tie for the exact same release tag.
+pub(super) fn permits_update(current: &str, tag: &str, newer_build: bool) -> bool {
+    let Some(version) = tag.strip_prefix('v') else {
+        return false;
+    };
+    if version == current {
+        return newer_build;
+    }
+    matches!(
+        (semver::Version::parse(version), semver::Version::parse(current)),
+        (Ok(release), Ok(installed)) if release.cmp_precedence(&installed).is_gt()
+    )
 }
 
 fn authenticated_build(
@@ -90,17 +117,13 @@ pub(super) fn verify_release_signature(download_url: &str, dest: &Path) -> Resul
         .map_err(|_| invalid())?;
     let digest = compute_file_sha256(dest)?;
     let build = authenticated_build(key, tag, name, &digest, &sidecar).ok_or_else(invalid)?;
-    if tag.strip_prefix('v') == Some(env!("CARGO_PKG_VERSION")) {
-        let installed = option_env!("XDESK_UPDATE_BUILD_ID")
-            .and_then(build_order)
-            .ok_or_else(invalid)?;
-        if build <= installed {
-            return Err(crate::i18n::text(
-                "该版本的构建号未提升，已取消安装",
-                "The rebuild is not newer. Installation cancelled",
-            )
-            .to_string());
-        }
+    let newer_build = is_newer_build(installed_build_id(), build);
+    if !permits_update(env!("CARGO_PKG_VERSION"), tag, newer_build) {
+        return Err(crate::i18n::text(
+            "版本或构建号未提升，已取消安装",
+            "The version or build is not newer. Installation cancelled",
+        )
+        .to_string());
     }
     update_log("Ed25519 update signature verified");
     Ok(())
@@ -110,6 +133,33 @@ pub(super) fn verify_release_signature(download_url: &str, dest: &Path) -> Resul
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn build_ids_require_two_canonical_positive_integers() {
+        for invalid in [
+            "",
+            "42",
+            "0-1",
+            "1-0",
+            "01-1",
+            "1-02",
+            "1-",
+            "-1",
+            "1-2-3",
+            "1-+2",
+            "1-2 ",
+            "1-18446744073709551616",
+            "18446744073709551616-1",
+        ] {
+            assert_eq!(build_order(invalid), None, "{invalid:?}");
+            assert!(!is_newer_build(Some(invalid), (42, 2)));
+        }
+        assert!(!is_newer_build(None, (42, 2)));
+        assert!(is_newer_build(
+            Some("9007199254740992-9"),
+            (9007199254740993, 1)
+        ));
+    }
 
     #[test]
     fn compute_file_sha256_matches_known_digest() {
@@ -130,10 +180,18 @@ mod tests {
         let signature = "123-2\nqpaBKDGDQGJQGISEwMdMADbRY5rd3apx731TBHmRsw8wjgVUTATbXfZ1YXSEuZGnfliD03rvDFgOyb1eazTFDQ==";
         let name = "XDesk_1.2.3_x64-setup.exe";
         let tag = "v1.2.3";
-        assert_eq!(
-            authenticated_build(key, tag, name, digest, signature),
-            Some((123, 2))
-        );
+        let signed = authenticated_build(key, tag, name, digest, signature).unwrap();
+        assert_eq!(signed, (123, 2));
+        let allowed =
+            |version, installed| permits_update(version, tag, is_newer_build(installed, signed));
+        assert!(allowed("1.2.3", Some("123-1")));
+        assert!(!allowed("1.2.3", Some("123-2")));
+        assert!(!allowed("1.2.3", Some("123-10")));
+        assert!(!allowed("1.2.3", None));
+        assert!(!allowed("1.2.4", Some("122-1")));
+        assert!(!allowed("1.2.3+other", Some("122-1")));
+        assert!(allowed("1.2.3-rc.1", Some("124-1")));
+        assert!(allowed("1.2.2", None));
         assert_eq!(authenticated_build("", tag, name, digest, signature), None);
         assert_eq!(authenticated_build(key, tag, name, digest, ""), None);
         assert_eq!(

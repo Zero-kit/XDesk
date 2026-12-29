@@ -2,21 +2,22 @@ import type { HealthInfo } from "./api.ts";
 import type { LocalHostConfig } from "./prefs.ts";
 import { APP_VERSION } from "./product.ts";
 
-const clientBuild = [
-  typeof __XDESK_REVISION__ === "string" && __XDESK_REVISION__,
-  typeof __XDESK_BUILD_ID__ === "string" && __XDESK_BUILD_ID__,
-  typeof __XDESK_BUILD_TIME__ === "string" && __XDESK_BUILD_TIME__,
-].filter(Boolean).join(" · ");
+function commit(value: unknown) {
+  return typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?:-dirty)?$/.test(value) ? value : undefined;
+}
 
 export function buildInfo(health?: HealthInfo | null) {
   const hash = health?.build_sha256;
-  const revision = health?.revision;
   const version = health?.version;
   const schema = health?.schema_version;
+  // The shared frontend may have been built before a platform-specific retry.
+  const nativeId = typeof window !== "undefined" ? window.__XDESK_NATIVE_BUILD_ID__ : null;
   return {
-    client: `v${APP_VERSION} · ${clientBuild || "unknown"}`,
+    clientBuildId: typeof nativeId === "string" && /^[1-9]\d{0,19}-[1-9]\d{0,19}$/.test(nativeId) ? nativeId : undefined,
+    clientRevision: commit(typeof __XDESK_REVISION__ === "string" ? __XDESK_REVISION__ : undefined),
+    frontendBuiltAt: typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : undefined,
     server: typeof version === "string" && /^v?\d+\.\d+\.\d+(?:-(?:dev|rc|beta|alpha)\.\d+)?$/.test(version) ? version : "unknown",
-    revision: typeof revision === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?:-dirty)?$/.test(revision) ? revision : "unknown",
+    revision: commit(health?.revision) ?? "unknown",
     schema: Number.isSafeInteger(schema) ? schema : null,
     sha256: typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash) ? hash : "unknown",
   };
@@ -95,8 +96,10 @@ export function diagnosticReport(health?: HealthInfo | null, native?: {
   config: LocalHostConfig; host: string; viewer: string;
 }) {
   const rtt = health?.rttMs;
+  const { clientBuildId, clientRevision, frontendBuiltAt, ...serverBuild } = buildInfo(health);
+  const client = [`v${APP_VERSION}`, clientRevision, clientBuildId, frontendBuiltAt].filter(Boolean).join(" · ");
   return JSON.stringify({
-    build: buildInfo(health),
+    build: { client, ...serverBuild },
     rtt_ms: typeof rtt === "number" && Number.isFinite(rtt) ? Math.round(rtt) : null,
     last_frame_rates_fps: lastFrames,
     stream: trace.map(({ event, ms }) => ({ event, elapsed_ms: ms - trace[0].ms })),

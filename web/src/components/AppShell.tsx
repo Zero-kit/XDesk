@@ -1,3 +1,4 @@
+import { displayVersion } from "../lib/semver";
 import { copyText } from "../lib/copyText";
 import type { HostStatus } from "../lib/hostStatus";
 import { UpdateDownload } from "./UpdateDownload";
@@ -104,16 +105,16 @@ export function AppShell({
 
   const visibleNav = navItems.filter((n) => (mode === "desktop" ? true : !n.desktopOnly));
   const currentTitle = activeTab === "guide" ? tr("usageGuide") : visibleNav.find((n) => n.id === activeTab)?.label || tr("myDevices");
-  const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
+  const serverVersion = displayVersion(health?.version);
   const searchShortcut = primaryShortcut("K");
   const mac = isMacDesktop(mode);
   const onlineCount = React.useMemo(() => devices.reduce((n, d) => n + Number(isDeviceOnline(d)), 0), [devices]);
   const serverUrl = getServerBaseUrl();
-  const serverInfo = [
-    health?.version && `v${health.version}`,
-    typeof health?.build_sha256 === "string" && /^[a-f0-9]{64}$/.test(health.build_sha256) && health.build_sha256.slice(0, 8),
-    health?.rttMs != null && `${health.rttMs}ms`,
-  ].filter(Boolean).join(" · ");
+  const latency = health?.rttMs;
+  const latencyLabel = typeof latency === "number" && Number.isFinite(latency) && latency >= 0
+    ? `${Math.round(latency)} ms` : "";
+  const serverInfo = [tr(health ? "serverOnline" : "serverOffline"), serverVersion && `v${serverVersion}`, latencyLabel]
+    .filter(Boolean).join(" · ");
   const serverHost = (() => {
     try {
       return new URL(serverUrl).host;
@@ -137,9 +138,9 @@ export function AppShell({
     copyTimer.current = window.setTimeout(() => setCopyHint(""), 2000);
   };
 
-  const refreshNotice = mode === "web" && health?.version && compareSemver(health.version.replace(/^v/, ""), APP_VERSION) > 0 && (
+  const refreshNotice = mode === "web" && serverVersion && compareSemver(serverVersion, APP_VERSION) > 0 && (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-sm">
-      <span>{tr("guideServerUpdated", health.version.replace(/^v/, ""))}</span>
+      <span>{tr("guideServerUpdated", serverVersion)}</span>
       <Button variant="primary" onClick={() => window.location.reload()}>{tr("refresh")}</Button>
     </div>
   );
@@ -198,10 +199,10 @@ export function AppShell({
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
                   className="md:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted border border-border font-mono text-[11px] text-muted-foreground tabular-nums"
-                  data-tip={health ? [tr("serverOnline"), serverInfo].filter(Boolean).join(" · ") : tr("serverOffline")}
+                  data-tip={serverInfo}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${health ? "bg-online" : "bg-muted-foreground"}`} />
-                  {health?.version ? `v${health.version}` : "—"}
+                  {serverVersion ? `v${serverVersion}` : "—"}
                 </span>
                 {mode === "web" && (
                   <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted border border-border text-muted-foreground font-medium">
@@ -250,16 +251,13 @@ export function AppShell({
           {/* Bottom Compact Status Card */}
           <div className="hidden md:flex rounded-lg bg-muted border border-border p-2.5 flex-col gap-1.5">
             <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5"
+                data-tip={serverVersion ? serverInfo : undefined}>
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-secondary-foreground">
                   <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-muted-foreground"}`} />
                   {health ? tr("serverOnline") : tr("serverOffline")}
                 </span>
-                {serverInfo && (
-                  <span className="truncate text-[11px] tabular-nums text-muted-foreground" data-tip={serverInfo} data-tip-truncate>
-                    {serverInfo}
-                  </span>
-                )}
+                {latencyLabel && <span className="text-[11px] tabular-nums text-muted-foreground">{latencyLabel}</span>}
               </div>
               <div className="grid text-[11px] leading-snug">
                 <button
@@ -389,8 +387,8 @@ export function AppShell({
                   aria-label={`Web v${APP_VERSION} · ${tr("aboutXDesk")}`}
                   className={`${versionLinkClass} truncate`}
                   data-tip={
-                    versionMismatch && health?.version
-                      ? tr("cachedVersionMismatch", health.version, APP_VERSION)
+                    serverVersion && serverVersion !== APP_VERSION
+                      ? tr("cachedVersionMismatch", serverVersion, APP_VERSION)
                       : tr("aboutXDesk")
                   }
                 >

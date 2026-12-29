@@ -18,6 +18,7 @@ try {
   await page.addInitScript(defaults => {
     AbortSignal.timeout = undefined;
     localStorage.setItem("xdesk_auth_token", "fixture");
+    window.__XDESK_NATIVE_BUILD_ID__ = "52528238397-4";
     window.calls = [];
     let writes = 0;
     let startupFailed = true;
@@ -96,6 +97,16 @@ try {
   releaseHealth();
   await page.getByRole("button", { name: /About XDesk/ }).first().click();
   await page.locator("#about-xdesk:focus").waitFor();
+  const nativeBuild = page.getByText("52528238397-4", { exact: true });
+  assert.equal(await nativeBuild.isVisible(), false);
+  await page.getByText("Build details", { exact: true }).click();
+  await nativeBuild.waitFor();
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    configurable: true, value: { writeText: async text => { window.report = JSON.parse(text); } },
+  }));
+  await page.getByRole("button", { name: "Copy diagnostics", exact: true }).click();
+  assert.match(await page.evaluate(() => window.report.build.client), /52528238397-4/);
+  await page.evaluate(() => { delete navigator.clipboard; });
   await nav.getByRole("button", { name: "Host settings" }).click();
   const startupFailure = page.getByText(/apply the login startup setting/);
   await startupFailure.waitFor();
@@ -174,6 +185,7 @@ try {
           return { status: "ok", initialized: true, registration_open: true, version: "1.0" };
         }
         if (command === "set_custom_server_url") {
+          if (window.cancelApproval) throw "permission_denied";
           window.savedAddress = args;
           return {server_url: args.url, certificate_sha256: args.certificateSha256, proxy_base_url: "http://127.0.0.1:1/_xdesk_tls/test"};
         }
@@ -192,21 +204,42 @@ try {
   await firstRun.goto("http://localhost/");
   const firstAddress = firstRun.locator('input[type="url"]');
   await firstAddress.waitFor();
+  await firstAddress.fill("http://office.test:8080");
+  assert.equal(await firstRun.getByText("Offline", { exact: true }).count(), 0);
+  await firstRun.getByText("Unencrypted connection", { exact: true }).waitFor();
   await firstAddress.fill("self-signed.test");
+  assert.equal(await firstRun.getByText("Unencrypted connection", { exact: true }).count(), 0);
   await firstAddress.press("Enter");
   await firstRun.getByRole("alert").filter({ hasText: fingerprint }).waitFor();
   assert.equal(await firstRun.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), null);
   const trust = firstRun.getByRole("switch", { name: "I verified the fingerprint and trust this certificate" });
   assert.equal(await trust.getAttribute("aria-checked"), "false");
   assert.equal(await firstRun.evaluate(() => window.pinnedProbe), undefined);
+  await firstRun.evaluate(() => window.cancelApproval = true);
+  await trust.click();
+  await firstRun.getByRole("button", { name: "Test and save" }).click();
+  await firstRun.getByText("Cancelled. Your server settings are unchanged.").waitFor();
+  assert.equal(await firstRun.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), null);
+  assert.equal(await firstRun.evaluate(() => window.savedAddress), undefined);
+  await firstRun.evaluate(() => window.cancelApproval = false);
+  await firstAddress.press("Enter");
+  assert.equal(await trust.getAttribute("aria-checked"), "false");
   await trust.click();
   await firstRun.getByRole("button", { name: "Test and save" }).click();
   await firstAddress.waitFor({ state: "detached" });
+  const savedPin = firstRun.getByText("Server certificate pinned", { exact: true });
+  await savedPin.waitFor();
+  assert.equal(await firstRun.locator("code").filter({ hasText: fingerprint }).isVisible(), false);
+  await savedPin.click();
+  await firstRun.locator("code").filter({ hasText: fingerprint }).waitFor();
   for (const args of await firstRun.evaluate(() => [window.pinnedProbe, window.savedAddress])) {
     assert.deepEqual(args, {url:"https://self-signed.test", certificateSha256:fingerprint});
   }
   await firstRun.getByRole("button", { name: "Custom server address" }).click();
+  await savedPin.waitFor();
+  assert.equal(await firstRun.locator("code").filter({ hasText: fingerprint }).isVisible(), false);
   await firstAddress.fill("ready.test");
+  assert.equal(await savedPin.count(), 0);
   await firstAddress.press("Enter");
   await firstAddress.waitFor({ state: "detached" });
   assert.equal(await firstRun.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), "https://ready.test");
@@ -599,20 +632,24 @@ try {
   assert.ok(await fresh.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await fresh.close();
   // Never downgrade a previously pinned origin, even if system trust would succeed.
-  const strict = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
+  const strict = await browser.newPage({ locale: "en-US", reducedMotion: "reduce", viewport: { width: 350, height: 730 } });
+  strict.setDefaultTimeout(5000);
   const strictOrigin = "https://strict.test";
   const proxyPath = "/_xdesk_tls/fixture";
   const oldTransport = `http://127.0.0.1:12345${proxyPath}`;
   await strict.addInitScript(({ origin, transport }) => {
     localStorage.setItem("xdesk_custom_server_url", origin);
     window.serverWrites = 0;
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async value => { window.copiedFingerprint = value; },
+    } });
     window.__TAURI_INTERNALS__ = {
       async invoke(command) {
         if (command === "get_server_tls_state") return {
           server_url: origin, certificate_sha256: "AB".repeat(32), proxy_base_url: transport,
         };
         if (command === "set_custom_server_url") window.serverWrites++;
-        if (command === "diagnose_https_certificate") return "CC".repeat(32);
+        if (command === "diagnose_https_certificate") return (window.sameLeaf ? "ab" : "CC").repeat(32);
         if (command === "test_pinned_server_health") {
           if (!window.allowTest) throw "connection_failed";
           if (window.invalidResponse) throw "invalid_health_response";
@@ -624,10 +661,12 @@ try {
   }, { origin: strictOrigin, transport: oldTransport });
   const attempted = [];
   let reachedBridge = false;
+  let unavailable = true;
   await strict.route("**/*", async route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin === new URL(oldTransport).origin && pathname === `${proxyPath}/api/health`) {
       reachedBridge = true;
+      if (unavailable) return route.abort();
       return route.fulfill({ json: api["/api/health"] });
     }
     if (pathname === "/api/health") {
@@ -637,16 +676,55 @@ try {
     return route.fulfill({ path: join(dist, pathname === "/" ? "index.html" : pathname) });
   });
   await strict.goto("http://localhost/");
+  const savedRow = strict.getByText("Server certificate pinned", { exact: true });
+  const savedValue = strict.locator("code").filter({ hasText: "AB".repeat(32) });
+  const retryBridge = strict.getByRole("button", { name: "Retry connection" });
+  await retryBridge.waitFor();
+  await savedRow.waitFor();
+  assert.ok(await savedValue.isHidden());
+  await savedRow.click();
+  await savedValue.waitFor();
+  await savedRow.click();
+  unavailable = false;
+  await retryBridge.click();
   await strict.getByText(/^Online ·/).waitFor();
   assert.equal(reachedBridge, true);
+  await strict.getByRole("button", { name: "Custom server address" }).click();
+  const serverInput = strict.locator('input[type="url"]');
+  await savedRow.waitFor();
+  assert.ok(await savedValue.isHidden());
+  await savedRow.click();
+  await savedValue.waitFor();
+  await strict.getByRole("button", { name: "Copy Saved fingerprint · SHA-256" }).click();
+  assert.equal(await strict.evaluate(() => window.copiedFingerprint), "AB".repeat(32));
+  for (const other of ["http://strict.test", "strict.test:8443", "different.test", ""]) {
+    await serverInput.fill(other);
+    assert.equal(await savedRow.count(), 0);
+    assert.equal(await savedValue.count(), 0);
+    await serverInput.fill("STRICT.test:443/path");
+    await savedRow.waitFor();
+    assert.ok(await savedValue.isHidden());
+  }
+  await serverInput.press("Escape");
+  await savedRow.waitFor();
+  assert.ok(await savedValue.isHidden());
   await strict.getByRole("button", { name: "Custom server address" }).click();
   const certificateOption = strict.getByRole("switch", { name: "I verified the fingerprint and trust this certificate" });
   assert.equal(await certificateOption.count(), 0);
   attempted.length = 0;
+  await strict.evaluate(() => window.sameLeaf = true);
+  await strict.getByRole("button", { name: "Test and save" }).click();
+  await strict.getByRole("alert").filter({ hasText: /Could not reach XDesk/ }).waitFor();
+  await strict.evaluate(() => window.sameLeaf = false);
   await strict.getByRole("button", { name: "Test and save" }).click();
   const changedAlert = strict.getByRole("alert").filter({ hasText: /certificate has changed/ });
   await changedAlert.waitFor();
   assert.ok((await changedAlert.textContent()).includes("CC".repeat(32)));
+  await changedAlert.getByText("New fingerprint from server · SHA-256").waitFor();
+  assert.ok(await savedValue.isHidden());
+  await savedRow.click();
+  await savedValue.waitFor();
+  assert.ok(await strict.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(await certificateOption.count(), 0);
   assert.deepEqual(attempted, []);
   assert.equal(await strict.evaluate(() => window.serverWrites), 0);
@@ -656,7 +734,6 @@ try {
   await strict.waitForFunction(() => typeof window.resolveNativeProbe === "function");
   await strict.clock.fastForward(5100);
   await strict.getByRole("alert").filter({ hasText: /Connection timed out/ }).waitFor();
-  const serverInput = strict.locator('input[type="url"]');
   assert.ok(await serverInput.isEditable());
   await serverInput.fill("next.test");
   await strict.evaluate(info => window.resolveNativeProbe(info), api["/api/health"]);

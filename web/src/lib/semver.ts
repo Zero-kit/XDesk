@@ -6,6 +6,12 @@ function version(value: unknown) {
   return parse(text);
 }
 
+// For UI labels only: strip the optional v prefix and +build metadata.
+// The updater and installer still receive the original version from the server.
+export function displayVersion(value: unknown): string {
+  return version(value)?.version ?? "";
+}
+
 export function isVersion(value: unknown): value is string {
   return version(value) !== null;
 }

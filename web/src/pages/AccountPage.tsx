@@ -1,3 +1,4 @@
+import { displayVersion } from "../lib/semver";
 import { SecondFactor } from "../components/account/SecondFactor";
 import { SignOutButton, type SignOutHost } from "../components/account/SignOutButton";
 import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
@@ -28,7 +29,7 @@ interface AccountPageProps {
 }
 
 export function AccountPage({ aboutRequest, user, health, onIceConfigUpdated, onLogout, signOutHost }: AccountPageProps) {
-  const serverVersion = health?.version;
+  const serverVersion = displayVersion(health?.version);
   const [tab, setTab] = useState("account");
   useIsomorphicLayoutEffect(() => {
     if (!aboutRequest) return;
@@ -272,7 +273,7 @@ export function AccountPage({ aboutRequest, user, health, onIceConfigUpdated, on
       </Card>
       </SettingsPanel>
       {user.is_admin && <SettingsPanel value="server">
-        <AdminServerSection currentUserId={user.id} serverVersion={serverVersion} onIceConfigUpdated={onIceConfigUpdated} />
+        <AdminServerSection currentUserId={user.id} serverVersion={health?.version} onIceConfigUpdated={onIceConfigUpdated} />
       </SettingsPanel>}
     </SettingsRoot>
   );

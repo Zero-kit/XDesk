@@ -343,6 +343,13 @@
     <string name="desktop_login_subtitle">Sign in to connect to your devices.</string>
     <string name="server_address_not_set">"Server address not set"</string>
     <string name="server_address_invalid">Enter a server address without credentials, query parameters or fragments.</string>
+    <string name="http_unencrypted">Unencrypted connection</string>
+    <string name="verify_server_certificate">Verify server certificate</string>
+    <string name="certificate_fingerprint">Certificate fingerprint · SHA-256</string>
+    <string name="certificate_trust_scope">XDesk will pin this certificate for this server only after you test and save. System trust settings stay unchanged.</string>
+    <string name="copy_digest">Copy %1$s</string>
+    <string name="digest_copied">Copied</string>
+    <string name="digest_copy_failed">Could not copy. Try again.</string>
     <string name="server_http_warning">HTTP sends your password and session data unencrypted. Use HTTPS when possible.</string>
     <string name="lan_permission_pending">Access needed</string>
     <string name="lan_permission_reason">Allow local network access to reach a LAN server or stream directly between nearby devices. Public servers still work without it.</string>
@@ -477,7 +484,7 @@
     <string name="guide_android_inputs">Connected gamepads and external keyboards and mice are detected during a stream. Use the toolbar for virtual controls.</string>
     <string name="guide_update_title">Update XDesk</string>
     <string name="guide_download_update">Download update</string>
-    <string name="guide_verify_update">Verifying the APK (SHA-256)…</string>
+    <string name="guide_verify_update">Verifying the APK…</string>
     <string name="guide_install_update">Install update</string>
     <string name="install_update_failed">Could not open the Android package installer.</string>
     <string name="remote_update_scheduled">Remote update scheduled · v%1$s</string>
@@ -496,7 +503,9 @@
     <string name="remote_update_retry">Retry update</string>
     <string name="remote_update_confirm_exit">Confirm that the previous installer or installation session on “%1$s” has ended. Review the refreshed device version before scheduling an update.</string>
     <string name="remote_update_refresh_version">Closed, refresh version</string>
-    <string name="remote_update_review_version">The device reports %1$s. The previous target was %2$s. Scheduling creates a new task on the current channel and may interrupt the connection.</string>
+    <string name="remote_update_reported">Device reported</string>
+    <string name="remote_update_previous_target">Previous target</string>
+    <string name="remote_update_review_version">Scheduling a new task on the current channel may interrupt the connection.</string>
     <string name="remote_update_target_met">The previous target is already installed. No retry is needed.</string>
     <string name="remote_update_review_required">Check the latest task and reported device version under Update channel.</string>
     <string name="remote_update_canceled">Update canceled</string>
@@ -567,4 +576,29 @@
     <string name="account_pairing_update">Update the server and both XDesk clients, then confirm access on the host.</string>
     <string name="pairing_required">Connection details are out of date. Reconnect from the device list.</string>
     <string name="pairing_store_failed">Cannot save connection details. Check your device lock and try again.</string>
+
+    <string name="about_client_version">Client version</string>
+    <string name="about_server_version">Server version</string>
+    <string name="about_build_details">Build details</string>
+    <string name="about_version_code">Android build number</string>
+    <string name="about_schema_version">SQLite schema version</string>
+    <string name="about_round_trip">Round-trip time</string>
+    <string name="about_apk_digest">APK SHA-256</string>
+    <string name="about_server_digest">Server SHA-256</string>
+    <string name="about_unavailable">Unavailable</string>
+    <string name="about_expanded">Expanded</string>
+    <string name="about_collapsed">Collapsed</string>
+
+    <string name="update_installed_version">Installed version</string>
+    <string name="update_available_version">New version</string>
+    <string name="update_installed_build">Installed build</string>
+    <string name="update_available_build">New build</string>
+    <string name="update_new_build">Update to build %1$d</string>
+    <string name="update_highlights">What’s new</string>
+    <string name="update_important_help">Install this update as soon as convenient.</string>
+    <string name="update_checksum">APK checksum</string>
+    <string name="update_view_progress">View progress</string>
+    <string name="update_hide_progress">Hide progress</string>
+    <string name="update_apk_ready">APK verified and ready to install.</string>
+    <string name="update_downloaded">Downloading… %1$.1f MB</string>
 </resources>

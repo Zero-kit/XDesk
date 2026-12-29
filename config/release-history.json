@@ -3,11 +3,13 @@
     "version": "0.6.4-dev.3",
     "changes": [
       "同账号连接改为在本机确认一次用途。请同步升级服务端和两端客户端，旧主机完成本机确认前保持离线。升级前请备份数据和配置，本版使用 SQLite 结构 8。",
+      "修复 Windows、macOS 和 Linux 重复提示新版构建的问题。版本号相同时，桌面端按本平台的原生构建号判断更新。",
+      "桌面端和 Android 会提示 HTTP 明文连接风险。已保存的证书指纹默认收起，可展开并复制。更新窗口和关于页面突出版本变化，官网可按安装包查看完整的 SHA-256 校验值。",
       "区分串流画面和控制通道就绪状态，分列接收、解码与呈现帧率。在串流设置里提供办公、游戏和弱网预设。",
       "首次连接可扫码或复制安装链接。单台电脑已注册时显示所缺权限，推迟指引不会标记为已完成。",
-      "Web 更新检查使用服务端同源接口。升级前列出可能失联的主机，升级命令和下载入口按版本匹配。Compose 默认只开放 TCP，启用标准模式可增加 UDP 中继。Android 构建号为 48。"
+      "Web 更新检查使用服务端同源接口。升级前列出可能失联的主机，升级命令和下载入口按版本匹配。Compose 默认只开放 TCP，启用标准模式可增加 UDP 中继。Android 构建号为 49。"
     ],
-    "summaryEn": "Same-account control requires local approval on each host. Upgrade both clients and the server together. Back up data and configuration before migration to schema 8. This build separates video and input readiness, distinguishes decoded and presented frame rates, improves permission guidance and fixes Web update checks under the default content security policy. Check hosts before upgrading, use version-pinned maintenance commands and enable the standard Compose overlay if you need UDP relay."
+    "summaryEn": "Same-account control requires local approval on each host. Upgrade both clients and the server together. Back up data and configuration before migration to schema 8. This build separates video and input readiness, distinguishes decoded and presented frame rates, improves permission guidance and fixes Web update checks under the default content security policy. Check hosts before upgrading, use version-pinned maintenance commands and enable the standard Compose overlay if you need UDP relay. This rebuild uses native build numbers to prevent repeated desktop update prompts. Desktop and Android clients warn about unencrypted HTTP, collapse saved certificate fingerprints and let you copy the full value. Android build 49."
   },
   {
     "version": "0.6.4-dev.2",

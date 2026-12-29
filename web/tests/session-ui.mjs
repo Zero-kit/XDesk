@@ -13,7 +13,8 @@ try {
   const now = Math.floor(Date.now() / 1000);
   const data = {
     "/api/auth/ws-ticket": { ticket: "local-fixture" },
-    "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION },
+    "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION,
+      revision: "ab".repeat(32), build_sha256: "01234567".repeat(8), schema_version: 8 },
     "/api/account/sync": { sync_rev: 0, preferences: { onboarding_completed: true, language: "zh", stream_hint_seen: true }, device_preferences: [] },
     "/api/auth/me": { user: { id: "1", username: "demo", is_admin: true } },
     "/api/admin/settings": { total_users: 1, stun_url: "", turn_url: "", turn_user: "", turn_pass: "" },
@@ -188,6 +189,23 @@ try {
   assert.notEqual(await copied.evaluate(el => getComputedStyle(el).color), errorColor);
   assert.equal(await copyError.count(), 0);
   await page.evaluate(() => { delete navigator.clipboard; });
+  const about = page.locator("section").filter({ has: page.locator("#about-xdesk") }).last();
+  await about.getByText("Client version", { exact: true }).waitFor();
+  await about.getByText("Server version", { exact: true }).waitFor();
+  const digestTitle = about.getByText("Server SHA-256", { exact: true });
+  assert.equal(await digestTitle.isVisible(), false);
+  assert.doesNotMatch(await sidebar.innerText(), /01234567|abababab|sha-?256/i);
+  const tips = await sidebar.locator("[data-tip]").evaluateAll(elements => elements.map(el => el.dataset.tip).join(" "));
+  assert.ok(tips.includes("Server online · v" + APP_VERSION));
+  assert.doesNotMatch(tips, /01234567|abababab|sha-?256/i);
+  assert.equal((await sidebar.innerText()).split("v" + APP_VERSION).length - 1, 1, "avoid a duplicate server version");
+  const buildDetails = about.getByText("Build details", { exact: true });
+  await buildDetails.click();
+  await digestTitle.waitFor();
+  await about.getByText("SQLite schema version", { exact: true }).waitFor();
+  assert.equal(await about.getByText("Desktop build ID", { exact: true }).count(), 0);
+  await buildDetails.click();
+  await digestTitle.waitFor({ state: "hidden" });
   const releaseHistoryChunk = page.waitForRequest(/\/assets\/ReleaseHistory-.*\.js$/);
   await page.getByText("Release history", { exact: true }).click();
   await releaseHistoryChunk;

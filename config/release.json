@@ -1,6 +1,6 @@
 {
   "version": "0.6.4-dev.3",
-  "androidVersionCode": 48,
+  "androidVersionCode": 49,
   "githubRepo": "Zero-kit/XDesk",
   "defaultServerUrl": "http://localhost:8080"
 }

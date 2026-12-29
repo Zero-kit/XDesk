@@ -17,8 +17,6 @@ import (
 
 var (
 	procCreatePseudoConsole       = kernel32Svc.NewProc("CreatePseudoConsole")
-	procResizePseudoConsole       = kernel32Svc.NewProc("ResizePseudoConsole")
-	procClosePseudoConsole        = kernel32Svc.NewProc("ClosePseudoConsole")
 	procUpdateProcThreadAttribute = kernel32Svc.NewProc("UpdateProcThreadAttribute")
 	procCreateRestrictedToken     = advapi32Svc.NewProc("CreateRestrictedToken")
 )
@@ -44,8 +42,8 @@ type winConPTY struct {
 	exitCode int
 }
 
-func packCoord(cols, rows int) uintptr {
-	return uintptr(uint32(uint16(rows))<<16 | uint32(uint16(cols)))
+func consoleSize(cols, rows int) windows.Coord {
+	return windows.Coord{X: int16(cols), Y: int16(rows)}
 }
 
 // A service must never pass its own token or environment to an interactive shell.
@@ -197,27 +195,21 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 	}
 
 	var hpc windows.Handle
-	hr, _, _ := procCreatePseudoConsole.Call(
-		packCoord(cols, rows),
-		uintptr(inRead),
-		uintptr(outWrite),
-		0,
-		uintptr(unsafe.Pointer(&hpc)),
-	)
+	err = windows.CreatePseudoConsole(consoleSize(cols, rows), inRead, outWrite, 0, &hpc)
 	// ConPTY duplicates the pipe ends it needs; close our copies of the child-facing ends.
 	_ = windows.CloseHandle(inRead)
 	_ = windows.CloseHandle(outWrite)
-	if hr != 0 {
+	if err != nil {
 		_ = windows.CloseHandle(inWrite)
 		_ = windows.CloseHandle(outRead)
-		return nil, fmt.Errorf("CreatePseudoConsole failed: 0x%x", hr)
+		return nil, fmt.Errorf("CreatePseudoConsole: %w", err)
 	}
 
 	defer func() {
 		if !jobAttached {
 			_ = windows.CloseHandle(inWrite)
 			_ = windows.CloseHandle(outRead)
-			procClosePseudoConsole.Call(uintptr(hpc))
+			windows.ClosePseudoConsole(hpc)
 		}
 	}()
 	// Windows retains the job-list pointer until process creation is complete.
@@ -296,11 +288,7 @@ func (p *winConPTY) Resize(cols, rows int) error {
 	if p.closed {
 		return errors.New("pty closed")
 	}
-	hr, _, _ := procResizePseudoConsole.Call(uintptr(p.hpc), packCoord(cols, rows))
-	if hr != 0 {
-		return fmt.Errorf("ResizePseudoConsole: 0x%x", hr)
-	}
-	return nil
+	return windows.ResizePseudoConsole(p.hpc, consoleSize(cols, rows))
 }
 
 func (p *winConPTY) Shell() string {
@@ -322,7 +310,7 @@ func (p *winConPTY) reap() {
 	p.closeJobLocked()
 	_ = windows.CloseHandle(p.process)
 	p.mu.Unlock()
-	procClosePseudoConsole.Call(uintptr(p.hpc))
+	windows.ClosePseudoConsole(p.hpc)
 	_ = p.inWrite.Close()
 }
 

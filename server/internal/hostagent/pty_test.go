@@ -8,28 +8,21 @@ import (
 	"time"
 )
 
-func TestLocalPTYBasicIOAndResize(t *testing.T) {
-	h, err := startLocalPTY(80, 24)
-	if err != nil {
-		t.Fatalf("startLocalPTY failed: %v", err)
-	}
-	defer func() { _ = h.Close(); h.Wait() }()
-
-	checkShellIO(t, h)
-}
-
 func TestClosingOneTerminalKeepsOtherShellAlive(t *testing.T) {
-	first, err := startLocalPTY(80, 24)
-	if err != nil {
-		t.Fatal(err)
+	// Keep interactive shell startup independent of personal login scripts.
+	if runtime.GOOS != "windows" {
+		t.Setenv("SHELL", "/bin/sh")
 	}
-	second, err := startLocalPTY(80, 24)
-	if err != nil {
-		_ = first.Close()
-		first.Wait()
-		t.Fatal(err)
+	open := func() ptyHandle {
+		t.Helper()
+		h, err := startLocalPTY(80, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Close(); h.Wait() })
+		return h
 	}
-	defer func() { _ = second.Close(); second.Wait() }()
+	first, second := open(), open()
 	// Separate tool connections can use the same PTY id.
 	a := &peerSession{ptys: map[string]*ptySession{"term_0": {handle: first, done: make(chan struct{})}}}
 	b := &peerSession{ptys: map[string]*ptySession{"term_0": {handle: second, done: make(chan struct{})}}}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,24 +27,24 @@ type unixPTY struct {
 }
 
 func openUnixPTY() (*os.File, *os.File, error) {
-	masterFD, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	master, slave, err := pty.Open()
 	if err != nil {
-		return nil, nil, fmt.Errorf("open /dev/ptmx: %w", err)
-	}
-	master := os.NewFile(uintptr(masterFD), "/dev/ptmx")
-
-	slaveName, err := unlockAndNameSlave(masterFD)
-	if err != nil {
-		_ = master.Close()
 		return nil, nil, err
 	}
-	slaveFD, err := unix.Open(slaveName, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+	// Register a nonblocking descriptor with the Go poller so Close wakes
+	// readers even when the shell still holds the slave open.
+	defer master.Close()
+	fd, err := unix.FcntlInt(master.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
-		_ = master.Close()
-		return nil, nil, fmt.Errorf("open slave %s: %w", slaveName, err)
+		_ = slave.Close()
+		return nil, nil, err
 	}
-	slave := os.NewFile(uintptr(slaveFD), slaveName)
-	return master, slave, nil
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		_ = slave.Close()
+		return nil, nil, err
+	}
+	return os.NewFile(uintptr(fd), master.Name()), slave, nil
 }
 
 func resolveUnixShell() (string, []string) {

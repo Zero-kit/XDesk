@@ -1093,9 +1093,9 @@ XDESK_TURN_DENY_PRIVATE=true \\
         deploy: `<h2>快速部署（Docker & 端口清单）</h2>
           <h3>从部署到第一次连接</h3>
           <ol>
-            <li><strong>服务端所在机器：</strong>局域网部署时，先在下方 Compose 的 <code>environment</code> 中添加 <code>XDESK_PUBLIC_HOST</code>，填 Docker 宿主机的局域网 IP 或域名，供自动证书使用。启动后用这个地址打开 XDesk 并创建管理员账号，在初始化向导中复制「其他设备接入地址」。</li>
-            <li><strong>被控电脑：</strong>从下载中心安装 Windows、macOS 或 Linux 桌面端。粘贴接入地址，点「测试并保存」后登录，在「本机被控」打开「允许同账号控制本设备」，按提示授权。</li>
-            <li><strong>控制设备：</strong>用浏览器打开同一地址，或在 XDesk 客户端填写该地址。登录同一个账号，在「我的设备」找到被控电脑并点击「连接」。</li>
+            <li><strong>服务端所在机器</strong>　局域网部署时，先在下方 Compose 的 <code>environment</code> 中添加 <code>XDESK_PUBLIC_HOST</code>，填 Docker 宿主机的局域网 IP 或域名，供自动证书使用。启动后用这个地址打开 XDesk 并创建管理员账号，在初始化向导中复制「其他设备接入地址」。</li>
+            <li><strong>被控电脑</strong>　安装桌面端，填写接入地址，点「测试并保存」后登录，按提示授予系统权限。新安装默认允许同账号远控，可在「本机被控」中关闭。在「我的设备」点「本机配对密钥」→「显示密钥」。</li>
+            <li><strong>控制设备</strong>　在浏览器中通过 HTTPS 打开同一地址，或在客户端填写该地址。登录同一账号。在「我的设备」找到被控电脑并点击「连接」。首次连接时，通过独立可信渠道核对设备 ID、私下传递密钥并保存配对。</li>
           </ol>
           <p>XDesk 服务端采用单二进制架构，内置 Web 前端、信令中心、SQLite 数据库与 TURN/STUN 中继服务。推荐使用 Docker Compose 启动：</p>
           <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">复制</button></div><pre>${escapeHtml(DEPLOY_SNIPPETS.compose.code)}</pre></div>
@@ -1212,9 +1212,9 @@ WantedBy=multi-user.target</pre></div>
         deploy: `<h2>Quick Deploy (Docker & Ports)</h2>
           <h3>Connect two devices</h3>
           <ol>
-            <li><strong>Server machine:</strong> For a LAN deployment, add <code>XDESK_PUBLIC_HOST</code> to <code>environment</code> in the Compose example below and set it to the Docker host's LAN IP or domain for the generated certificate. Start Compose, open XDesk at that address, create an admin account and copy the server address from the setup wizard.</li>
-            <li><strong>Computer you want to control:</strong> Install XDesk for Windows, macOS or Linux from Downloads. Paste the address, select Test and save, then sign in and enable Allow remote control from this account under Host settings. Grant the permissions shown for that computer.</li>
-            <li><strong>Device you control from:</strong> Open the same address in a browser or enter it in the XDesk client. Sign in with the same account, find the host in My devices and select Connect.</li>
+            <li>On the <strong>server machine</strong>, configure the certificate for LAN access by adding <code>XDESK_PUBLIC_HOST</code> to <code>environment</code> in the Compose example below. Set it to the Docker host’s LAN IP or domain. Start Compose, open XDesk at that address, create an admin account and copy the server address from the setup wizard.</li>
+            <li>On the <strong>computer you want to control</strong>, install XDesk Desktop, enter the address, select Test and save, sign in and grant the requested permissions. New installations allow remote control from your account by default. You can turn it off in Host settings. In My devices, select Host pairing key → Reveal key.</li>
+            <li>On the <strong>controller</strong>, use HTTPS in your browser or open XDesk. Sign in to the same server and account, find the host in My devices and select Connect. On first use, verify the device ID and transfer the key privately over a trusted, independent channel. Select Save pairing.</li>
           </ol>
           <p>XDesk Server ships as a single Go binary bundling the Web UI, signaling hub, SQLite store, and built-in TURN/STUN relay. Launch with Docker Compose:</p>
           <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">Copy</button></div><pre>${escapeHtml(DEPLOY_SNIPPETS.compose.code)}</pre></div>

@@ -39,7 +39,7 @@ try {
         return null;
       },
     };
-  }, { ...DEFAULT_HOST_CONFIG, allow_remote_control: true });
+  }, DEFAULT_HOST_CONFIG);
 
   const api = {
     "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION },
@@ -103,6 +103,7 @@ try {
   assert.equal(await startup.getAttribute("aria-checked"), startupPrevious);
   const control = page.getByRole("switch", { name: "Allow remote control from this account" });
   const badge = page.getByRole("switch", { name: "Show remote session badge" });
+  assert.equal(await control.getAttribute("aria-checked"), "true");
   await control.click();
   await page.waitForFunction(() => window.finishWrite !== undefined);
   await badge.click();
@@ -248,7 +249,7 @@ try {
 
   // A Windows service can be running while its worker is offline. Exercise both
   // session restoration and interactive login through the real desktop shell.
-  for (const scenario of ["restore", "online", "login", "recover"]) {
+  for (const scenario of ["restore", "online", "login", "recover", "saved-off", "revoked"]) {
     const win = await browser.newPage({ locale: "en-US", reducedMotion: "reduce", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
     win.setDefaultTimeout(4000);
     const winErrors = [];
@@ -289,10 +290,15 @@ try {
           return null;
         },
       };
-    }, { defaults: { ...DEFAULT_HOST_CONFIG, allow_remote_control: true }, restore: scenario !== "login" });
-    const device = { id: "win-local", name: "Workstation", os: "windows", codecs: "", online: scenario === "online", allow_remote_control: true };
+    }, {
+      defaults: scenario === "saved-off" ? { ...DEFAULT_HOST_CONFIG, allow_remote_control: false } : DEFAULT_HOST_CONFIG,
+      restore: scenario !== "login",
+    });
+    const paused = scenario === "saved-off" || scenario === "revoked";
+    const device = { id: "win-local", name: "Workstation", os: "windows", codecs: "", online: scenario === "online", allow_remote_control: !paused };
     const devices = device.online ? [device, { ...device, id: "win-remote", name: "Remote PC" }] : [device];
     const registrations = [];
+    let credentialRequests = 0;
     await win.route("**/*", route => {
       const req = route.request();
       const { pathname } = new URL(req.url());
@@ -302,14 +308,30 @@ try {
         return route.fulfill({ json: { device } });
       }
       if (pathname === "/api/devices") return route.fulfill({ json: { devices } });
+      if (pathname === "/api/devices/win-local/host-credential") credentialRequests++;
       if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
       return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
     });
+    const registration = win.waitForResponse(r => r.url().endsWith("/api/devices/register"));
     await win.goto("http://localhost/");
     if (scenario === "login") {
+      await win.getByText(/paired devices on this account can control this computer/).waitFor();
       await win.locator('input[autocomplete="username"]').fill("demo");
       await win.locator('input[type="password"]').fill("local-example");
       await win.getByRole("button", { name: "Sign in", exact: true }).click();
+    }
+    await registration;
+    assert.equal(registrations[0].allow_remote_control, scenario === "saved-off" ? false : undefined);
+    if (paused) {
+      await win.locator("nav").getByRole("button", { name: "Host settings" }).click();
+      await win.getByText("Incoming connections paused", { exact: true }).waitFor();
+      const toggle = win.getByRole("switch", { name: "Allow remote control from this account" });
+      assert.equal(await toggle.getAttribute("aria-checked"), "false");
+      assert.equal(credentialRequests, 0);
+      assert.deepEqual(await win.evaluate(() => window.starts), []);
+      assert.deepEqual(winErrors, []);
+      await win.close();
+      continue;
     }
     await win.waitForFunction(() => window.starts.length > 0);
     const session = { serverUrl: DEFAULT_SERVER_URL, deviceId: device.id, token: "xdh1.windows.fixture" };

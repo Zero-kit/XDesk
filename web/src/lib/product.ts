@@ -34,7 +34,7 @@ export const DISPLAY_PRESETS = [
   }
 ] as const;
 export const DESKTOP_HOST = {
-  "allow_remote_control": false,
+  "allow_remote_control": true,
   "auto_start": false,
   "allow_terminal": false,
   "disable_files": true,

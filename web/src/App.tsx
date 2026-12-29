@@ -568,6 +568,7 @@ export function App() {
     return (
       <LoginPage
         mode={mode}
+        hostAllowed={mode === "desktop" && !isSubWindow && hostConfig.allow_remote_control}
         health={health}
         theme={theme}
         onThemeChange={setTheme}

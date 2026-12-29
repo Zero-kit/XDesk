@@ -543,13 +543,16 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	}
 	tokenA, _ := regA["token"].(string)
 
-	code, _ = doJSON(t, "POST", ts.URL+"/api/devices/register", tokenA, map[string]any{
+	code, first := doJSON(t, "POST", ts.URL+"/api/devices/register", tokenA, map[string]any{
 		"id":   "dev_shared_name",
 		"name": "MacBook-Pro",
 		"os":   "darwin",
 	})
 	if code != 200 {
 		t.Fatalf("alice register device failed: %d", code)
+	}
+	if first["device"].(map[string]any)["allow_remote_control"] != true {
+		t.Fatal("new desktop device should allow remote control")
 	}
 
 	// Alice disables remote control

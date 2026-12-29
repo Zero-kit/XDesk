@@ -376,7 +376,7 @@ export function DevicesPage({
           <div className="section-title" role="status">{tr("noRegisteredDevices")}</div>
           <ol className="list-inside list-decimal space-y-1 text-left text-[13px] text-muted-foreground">
             <li>{tr("addRemoteDeviceStep")}</li>
-            <li>{tr("enableRemoteDeviceStep")}</li>
+            <li>{tr("pairRemoteDeviceStep")}</li>
           </ol>
         </div>
       ) : deviceSections.length === 0 ? (

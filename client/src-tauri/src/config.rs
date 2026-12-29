@@ -450,26 +450,39 @@ mod host_config_tests {
     }
 
     #[test]
-    fn first_install_requires_explicit_consent() {
-        let defaults = HostConfig::default();
-        assert!(!defaults.allow_remote_control && !defaults.allow_terminal);
+    fn new_desktop_hosts_allow_remote_control_with_optional_permissions_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let defaults = super::load_host_config_at(&dir.path().join("host_config.json"));
+        assert!(defaults.allow_remote_control && defaults.show_host_sessions);
+        assert!(!defaults.allow_terminal);
         assert!(defaults.disable_files && !defaults.port_forward.enabled);
         assert!(!defaults.auto_start && !defaults.virtual_display);
+    }
+
+    #[test]
+    fn saved_remote_control_choice_survives_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host_config.json");
+        for allow_remote_control in [false, true] {
+            let saved = HostConfig {
+                allow_remote_control,
+                ..HostConfig::default()
+            };
+            std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert_eq!(super::load_host_config_at(&path), saved);
+        }
     }
 
     #[test]
     fn incomplete_or_unknown_host_settings_do_not_enable_access() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("host_config.json");
-        assert_eq!(super::load_host_config_at(&path), HostConfig::default());
         let mut saved = serde_json::to_value(HostConfig::default()).unwrap();
-        saved["allow_terminal"] = false.into();
-        std::fs::write(&path, saved.to_string()).unwrap();
-        assert!(!super::load_host_config_at(&path).allow_terminal);
         saved["obsolete"] = true.into();
-        assert!(serde_json::from_value::<HostConfig>(saved.clone()).is_err());
+        std::fs::write(&path, saved.to_string()).unwrap();
+        assert!(!super::load_host_config_at(&path).allow_remote_control);
         saved.as_object_mut().unwrap().remove("obsolete");
-        for key in ["allow_terminal", "virtual_display_hz"] {
+        for key in ["allow_remote_control", "allow_terminal", "virtual_display_hz"] {
             let mut partial = saved.clone();
             partial.as_object_mut().unwrap().remove(key);
             std::fs::write(&path, partial.to_string()).unwrap();

@@ -1,5 +1,4 @@
-// Native approvals remain outside the WebView. Only a saved grant can be
-// reused on startup, and reducing access never needs a prompt.
+// Native approval protects permission increases and changes to server trust.
 use crate::{config::HostConfig, i18n};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -116,13 +115,15 @@ mod tests {
 
     #[test]
     fn saved_trust_is_reused_and_host_switches_need_approval() {
-        let old = HostConfig::default();
+        let old = HostConfig {
+            allow_remote_control: false,
+            ..HostConfig::default()
+        };
         let mut next = old.clone();
         let url = "https://office.test:9443".to_string();
         crate::config::save_server(&mut next, Some(url.clone()), None).unwrap();
         assert_eq!(trust_change(&old, &next).unwrap(), None);
-        let mut active = old.clone();
-        active.allow_remote_control = true;
+        let active = HostConfig::default();
         assert!(trust_change(&active, &next)
             .unwrap()
             .unwrap()
@@ -135,8 +136,12 @@ mod tests {
 
     #[test]
     fn only_privilege_increases_need_native_approval() {
-        let old = HostConfig::default();
+        let old = HostConfig {
+            allow_remote_control: false,
+            ..HostConfig::default()
+        };
         assert!(changes(&old, &old).is_empty());
+        assert_eq!(changes(&old, &HostConfig::default()).len(), 1);
         let new = HostConfig {
             allow_remote_control: true,
             allow_terminal: true,

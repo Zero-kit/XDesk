@@ -46,6 +46,7 @@ import { APP_VERSION } from "../lib/product";
 
 interface LoginPageProps {
   mode: ClientMode;
+  hostAllowed: boolean;
   health: HealthInfo | null;
   theme: ThemeMode;
   onThemeChange: (t: ThemeMode) => void;
@@ -58,6 +59,7 @@ interface LoginPageProps {
 
 export function LoginPage({
   mode,
+  hostAllowed,
   health,
   theme,
   onThemeChange,
@@ -406,6 +408,7 @@ export function LoginPage({
               </div>
             )}
 
+            {hostAllowed && <p className="text-xs leading-relaxed text-muted-foreground">{tr("hostSignInNotice")}</p>}
             <Button type="submit" variant="primary" size="md" disabled={loading || serverEditorOpen || !health} className="mt-1 h-10 w-full text-[14px]">
               {loading ? (
                 tr("processing")

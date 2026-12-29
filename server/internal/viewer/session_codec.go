@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/pion/webrtc/v4"
-	"xdesk/server/internal/stream"
 )
 
 func (s *Session) preferredCodec() string {
@@ -155,13 +154,6 @@ func rtxAssociatedPayloadType(fmtp string) (webrtc.PayloadType, bool) {
 		apt, found = webrtc.PayloadType(pt), true
 	}
 	return apt, found
-}
-
-func decoderReady(data []byte, codec string) bool {
-	if codec == "AV1" {
-		return stream.AV1DecoderReady(data)
-	}
-	return stream.DecoderAccessUnitReady(data, codec == "H.265")
 }
 
 func (s *Session) deliverVideo(frame []byte, codec string, hdr10 bool) {

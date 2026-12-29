@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"sync"
 	"time"
+
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 )
@@ -16,6 +17,15 @@ type Frame[Owner comparable] struct {
 	HDR10    bool
 	Owner    Owner
 	QueuedAt time.Time
+}
+
+// Ready requires the configuration and random access data needed to start
+// a fresh decoder. Keyframe may also reuse an existing decoder's configuration.
+func Ready(data []byte, codec string) bool {
+	if codec == "AV1" {
+		return stream.AV1DecoderReady(data)
+	}
+	return stream.DecoderAccessUnitReady(data, codec == "H.265")
 }
 
 func Keyframe(data []byte, codec string) bool {

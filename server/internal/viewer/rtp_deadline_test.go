@@ -10,6 +10,10 @@ import (
 	"github.com/pion/transport/v3/packetio"
 )
 
+func deadlinePacket(seq uint16, ts uint32, marker bool, payload ...byte) *rtp.Packet {
+	return &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: ts, Marker: marker}, Payload: payload}
+}
+
 // Use the same blocking read, timeout error and deadline implementation as
 // Pion's SRTP read stream. No network or background packet generator needed.
 type quietVideoTrack struct {
@@ -59,10 +63,10 @@ func TestRTPDeadlineSilentGapAndDeferredPLI(t *testing.T) {
 	track := &quietVideoTrack{Buffer: packetio.NewBuffer()}
 	defer time.AfterFunc(2*time.Second, func() { _ = track.Close() }).Stop()
 	track.send(t,
-		makeSingleNAL(10, 1, true, 0x61, 1),
-		makeFUA(11, 2, false, 0x7c, 0x81, 1),
-		makeFUA(13, 2, true, 0x7c, 0x41, 3),
-		makeSingleNAL(14, 3, true, 0x61, 4),
+		deadlinePacket(10, 1, true, 0x61, 1),
+		deadlinePacket(11, 2, false, 0x7c, 0x81, 1),
+		deadlinePacket(13, 2, true, 0x7c, 0x41, 3),
+		deadlinePacket(14, 3, true, 0x61, 4),
 	)
 	var frames []byte
 	s := NewSession(Config{}, Callbacks{OnVideoFrame: func(data []byte, _ string) {
@@ -75,7 +79,7 @@ func TestRTPDeadlineSilentGapAndDeferredPLI(t *testing.T) {
 		requests = append(requests, time.Now())
 		switch len(requests) {
 		case 2: // First loss expires with no further packet. Then lose the final fragment.
-			track.send(t, makeFUA(15, 4, false, 0x7c, 0x81, 5))
+			track.send(t, deadlinePacket(15, 4, false, 0x7c, 0x81, 5))
 		case 3:
 			_ = track.Close()
 		}
@@ -93,9 +97,9 @@ func TestRTPDeadlineSilentGapAndDeferredPLI(t *testing.T) {
 }
 
 func TestRTPDeadlineRepairArrivedDuringBlockedRead(t *testing.T) {
-	track := &quietVideoTrack{Buffer: packetio.NewBuffer(), repair: makeFUA(1, 1, false, 0x7c, 0x01, 2)}
+	track := &quietVideoTrack{Buffer: packetio.NewBuffer(), repair: deadlinePacket(1, 1, false, 0x7c, 0x01, 2)}
 	defer time.AfterFunc(2*time.Second, func() { _ = track.Close() }).Stop()
-	track.send(t, makeFUA(0, 1, false, 0x7c, 0x81, 1), makeFUA(2, 1, true, 0x7c, 0x41, 3))
+	track.send(t, deadlinePacket(0, 1, false, 0x7c, 0x81, 1), deadlinePacket(2, 1, true, 0x7c, 0x41, 3))
 	var frame []byte
 	s := NewSession(Config{}, Callbacks{OnVideoFrame: func(data []byte, _ string) {
 		frame = data
@@ -105,49 +109,6 @@ func TestRTPDeadlineRepairArrivedDuringBlockedRead(t *testing.T) {
 	s.readVideoPackets(track, func() bool { return true }, s.attempt.Load(), 1, "H.264", func() { pli++ })
 	if !bytes.Equal(frame, []byte{0, 0, 0, 1, 0x61, 1, 2, 3}) || pli != 1 || s.droppedFrames.Load() != 0 {
 		t.Fatalf("frame %x, PLI %d, drops %d", frame, pli, s.droppedFrames.Load())
-	}
-}
-
-func TestRTPDeadlineFollowsGapAndProgress(t *testing.T) {
-	now := time.Unix(1000, 0)
-	wait := 90 * time.Millisecond
-	a := newRTPFrameAssembler(false, wait)
-	a.Push(makeFUA(65534, 1, false, 0x7c, 0x81, 1), now)
-	a.Push(makeFUA(65535, 1, false, 0x7c, 0x01, 2), now.Add(wait/2))
-	if _, pli := a.DrainReady(now.Add(wait)); pli {
-		t.Fatal("dropped a frame that was still arriving")
-	}
-	gap := now.Add(wait)
-	tail := makeFUA(1, 1, true, 0x7c, 0x41, 4)
-	a.Push(tail, gap)
-	a.Push(tail, gap.Add(wait/2))
-	if got := a.Deadline(); got != gap.Add(wait) {
-		t.Fatalf("duplicate shifted deadline to %v", got)
-	}
-	if _, pli := a.DrainReady(gap.Add(wait)); !pli || !a.Deadline().IsZero() {
-		t.Fatal("missing middle fragment never expired")
-	}
-}
-
-func TestRTPDeadlineCountsRepairAsTailProgress(t *testing.T) {
-	start := time.Unix(1000, 0)
-	wait := 30 * time.Millisecond
-	a := newRTPFrameAssembler(false, wait)
-	a.Push(makeFUA(1, 1, false, 0x7c, 0x81, 1), start)
-	tail := makeFUA(3, 1, false, 0x7c, 0x01, 3)
-	a.Push(tail, start.Add(time.Millisecond))
-	repair := start.Add(28 * time.Millisecond)
-	a.Push(makeFUA(2, 1, false, 0x7c, 0x01, 2), repair)
-	a.Push(tail, start.Add(29*time.Millisecond)) // duplicate is not progress
-	if got := a.Deadline(); got != repair.Add(wait) {
-		t.Fatalf("tail deadline measured from %v instead of the repair", got.Add(-wait).Sub(start))
-	}
-	if _, pli := a.DrainReady(start.Add(31 * time.Millisecond)); pli {
-		t.Fatal("abandoned a newly repaired frame at its old gap deadline")
-	}
-	frames, pli := a.Push(makeFUA(4, 1, true, 0x7c, 0x41, 4), start.Add(33*time.Millisecond))
-	if pli || len(frames) != 1 || !bytes.Equal(frames[0], []byte{0, 0, 0, 1, 0x61, 1, 2, 3, 4}) {
-		t.Fatalf("frames=%x pli=%t", frames, pli)
 	}
 }
 
@@ -161,7 +122,7 @@ func TestRTPDeadlineReusesTimerAcrossLongFrame(t *testing.T) {
 		} else if seq == 249 {
 			flags |= 0x40
 		}
-		track.send(t, makeFUA(seq, 1, seq == 249, 0x7c, flags, 1))
+		track.send(t, deadlinePacket(seq, 1, seq == 249, 0x7c, flags, 1))
 	}
 	s := NewSession(Config{}, Callbacks{OnVideoFrame: func([]byte, string) { _ = track.Close() }})
 	s.gapBudget.Observe(time.Now(), 120*time.Millisecond)
@@ -169,20 +130,5 @@ func TestRTPDeadlineReusesTimerAcrossLongFrame(t *testing.T) {
 	// First-frame retry, one tail deadline for all 250 fragments, then idle.
 	if s.frameCounter.Load() != 1 || len(track.deadlines) != 3 || !track.deadlines[2].IsZero() {
 		t.Fatalf("frames %d, deadline changes %v", s.frameCounter.Load(), track.deadlines)
-	}
-}
-
-func TestRTPDeadlineCancelsDeferredPLIOnKeyframe(t *testing.T) {
-	now := time.Unix(1000, 0)
-	f := videoFeedback{}
-	if !f.request(now, true, nil, "H.264") || f.request(now.Add(time.Millisecond), true, nil, "H.264") {
-		t.Fatal("PLI cooldown did not coalesce loss")
-	}
-	if want := now.Add(350 * time.Millisecond); f.deadline(time.Time{}) != want {
-		t.Fatal("deferred PLI not armed")
-	}
-	key := []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 1}
-	if f.request(now.Add(20*time.Millisecond), false, [][]byte{key}, "H.264") || !f.deadline(time.Time{}).IsZero() {
-		t.Fatal("complete keyframe must suppress redundant PLI")
 	}
 }

@@ -86,7 +86,7 @@ OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包�
 
 ### RTP 重组与码率控制
 
-从 `server` 执行 `XDESK_LONG_REPLAY=1 go test -count=1 -v ./internal/viewer -run '^TestRTPImpairedReplay$'`。每组在虚拟时钟上回放 7200 秒，每秒 60 帧，每帧 3 个合成 AVC 分片。固定种子 604，单向时间偏移 50 ms，抖动 ±4 ms，四分之一概率交换同帧后两个包。首帧与末尾 6 帧保证完整，以检查丢包后的恢复。短回归默认回放 120 秒。
+从 `server` 执行 `XDESK_LONG_REPLAY=1 go test -count=1 -v ./internal/viewer/reassembly -run '^TestRTPImpairedReplay$'`。每组在虚拟时钟上回放 7200 秒，每秒 60 帧，每帧 3 个合成 AVC 分片。固定种子 604，单向时间偏移 50 ms，抖动 ±4 ms，四分之一概率交换同帧后两个包。首帧与末尾 6 帧保证完整，以检查丢包后的恢复。短回归默认回放 120 秒。
 
 | 设定丢包率 | 丢失包数 | 组装完整帧 / 432000 | 最多积压包数 | 最长连续缺帧 |
 | --- | ---: | ---: | ---: | ---: |

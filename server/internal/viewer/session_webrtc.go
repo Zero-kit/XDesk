@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"strings"
 	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
-	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/rtcmedia"
@@ -260,134 +258,35 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 	})
 }
 
-type videoRTPReader interface {
-	ReadRTP() (*rtp.Packet, interceptor.Attributes, error)
-	SetReadDeadline(time.Time) error
-	HasRTX() bool
-}
-
-// A local deadline wakes the assembler without terminating the track. Pion
-// checks its RTX queue only on entry to ReadRTP, so give a repair received
-// during the blocking primary read a chance before declaring the gap lost.
-func readVideoPacket(track videoRTPReader, armed bool) (*rtp.Packet, interceptor.Attributes, error) {
-	for retry := false; ; retry = true {
-		pkt, attrs, err := track.ReadRTP()
-		if err == nil || !armed {
-			return pkt, attrs, err
-		}
-		var timeout net.Error
-		if !errors.As(err, &timeout) || !timeout.Timeout() {
-			return nil, nil, err
-		}
-		if retry || !track.HasRTX() {
-			return nil, nil, nil
+func (s *Session) readVideoPackets(track reassembly.Reader, active func() bool, a *attempt, ssrc uint32, codecLabel string, requestPLI func()) {
+	receiver := reassembly.Receiver{Codec: codecLabel}
+	if !baselineRecovery {
+		receiver.GapBudget = func(now time.Time) time.Duration {
+			s.modeMu.RLock()
+			defer s.modeMu.RUnlock()
+			return s.gapBudget.Wait(now)
 		}
 	}
-}
-
-const startupPLIRetry = 1500 * time.Millisecond
-
-type videoFeedback struct {
-	startup, nextPLI time.Time
-	pending          bool
-}
-
-func (f *videoFeedback) deadline(reorder time.Time) time.Time {
-	due := f.startup
-	if f.pending && (due.IsZero() || f.nextPLI.Before(due)) {
-		due = f.nextPLI
-	}
-	if !reorder.IsZero() && (due.IsZero() || reorder.Before(due)) {
-		return reorder
-	}
-	return due
-}
-
-func (f *videoFeedback) request(now time.Time, needPLI bool, frames [][]byte, codec string) bool {
-	if len(frames) != 0 {
-		f.startup = time.Time{}
-	}
-	// Coalesce losses during the cooldown. A complete random access frame
-	// arriving in the meantime makes the deferred PLI redundant.
-	if needPLI {
-		f.pending = true
-	} else if f.pending {
-		for _, frame := range frames {
-			if decoderReady(frame, codec) {
-				f.pending = false
-				break
-			}
-		}
-	}
-	retryDue := !f.startup.IsZero() && !now.Before(f.startup)
-	lossDue := f.pending && !now.Before(f.nextPLI)
-	if !retryDue && !lossDue {
-		return false
-	}
-	f.pending = false
-	f.nextPLI = now.Add(350 * time.Millisecond)
-	if !f.startup.IsZero() {
-		f.startup = now.Add(startupPLIRetry)
-	}
-	return true
-}
-
-// Keep packet delivery, loss expiry and PLI feedback on the same goroutine.
-// TrackRemote reuses its read timer, and blocks indefinitely on an idle desktop
-// with no incomplete frame or outstanding repair.
-func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *attempt, ssrc uint32, codecLabel string, requestPLI func()) {
-	asm := reassembly.New(codecLabel, 30*time.Millisecond)
 	if traceRecovery {
-		asm.OnTimeout = a.recovery.Timeout
+		receiver.OnTimeout = a.recovery.Timeout
+		receiver.OnPacket = func(seq uint16, now time.Time, discarded bool, attrs interceptor.Attributes, wait time.Duration) {
+			a.recovery.Packet(ssrc, seq, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, wait)
+		}
 	}
 	if !s.hidden.Load() {
 		requestPLI()
 	}
-	now := time.Now()
-	feedback := videoFeedback{startup: now.Add(startupPLIRetry)}
-	var armed, nextBudget time.Time
-
-	for {
-		deadline := feedback.deadline(asm.Deadline())
-		// While a long frame is arriving, keep the existing earlier wakeup
-		// and recheck progress there rather than resetting on each fragment.
-		if deadline != armed && (deadline.IsZero() || !now.Before(armed) || deadline.Before(armed)) {
-			if err := track.SetReadDeadline(deadline); err != nil {
-				return
-			}
-			armed = deadline
+	receiver.Read(track, active, func(batch reassembly.Batch) {
+		if batch.Bytes > 0 {
+			s.mediaBytes.Add(uint64(batch.Bytes))
 		}
-		pkt, attrs, err := readVideoPacket(track, !armed.IsZero())
-		if err != nil || !active() {
-			return
+		if batch.Dropped > 0 {
+			s.droppedFrames.Add(batch.Dropped)
 		}
-		now = time.Now()
-		before := asm.Dropped()
-		var frames [][]byte
-		var needPLI bool
-		if pkt == nil {
-			frames, needPLI = asm.DrainReady(now)
-		} else {
-			s.mediaBytes.Add(uint64(len(pkt.Payload)))
-			if !baselineRecovery && !now.Before(nextBudget) {
-				s.modeMu.RLock()
-				asm.MaxWait = s.gapBudget.Wait(now)
-				s.modeMu.RUnlock()
-				nextBudget = now.Add(100 * time.Millisecond)
-			}
-			if traceRecovery {
-				discarded := asm.Discards(pkt)
-				a.recovery.Packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.MaxWait)
-			}
-			frames, needPLI = asm.Push(pkt, now)
-		}
-		if dropped := asm.Dropped() - before; dropped > 0 {
-			s.droppedFrames.Add(dropped)
-		}
-		if feedback.request(now, needPLI, frames, codecLabel) && !s.hidden.Load() {
+		if batch.Refresh && !s.hidden.Load() {
 			requestPLI()
 		}
-		for _, frameCopy := range frames {
+		for _, frameCopy := range batch.Frames {
 			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frameCopy)))
@@ -397,7 +296,7 @@ func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *
 			}
 			s.deliverVideo(frameCopy, codecLabel, false)
 		}
-	}
+	})
 }
 
 func (s *Session) sendOffer(a *attempt) error {

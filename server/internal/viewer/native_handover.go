@@ -295,7 +295,7 @@ func (s *Session) probeNativeDirect(now time.Time) {
 			}
 			// Checking the selected ICE pair can wait on the network task
 			// loop. Never hold the live relay's frame lock while doing so.
-			if hdr10 != profile.hdr10 || !strings.EqualFold(codec, transportCodec) || !decoderReady(data, codec) || !child.directReady() {
+			if hdr10 != profile.hdr10 || !strings.EqualFold(codec, transportCodec) || !decoder.Ready(data, codec) || !child.directReady() {
 				return
 			}
 		}

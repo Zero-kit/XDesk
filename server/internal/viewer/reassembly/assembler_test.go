@@ -1,4 +1,4 @@
-package viewer
+package reassembly
 
 import (
 	"bytes"
@@ -9,14 +9,13 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
-	"xdesk/server/internal/viewer/reassembly"
 )
 
-func newRTPFrameAssembler(hevc bool, wait time.Duration) *reassembly.Assembler {
+func newRTPFrameAssembler(hevc bool, wait time.Duration) *Assembler {
 	if hevc {
-		return reassembly.New("H.265", wait)
+		return New("H.265", wait)
 	}
-	return reassembly.New("H.264", wait)
+	return New("H.264", wait)
 }
 
 func makeFUA(seq uint16, ts uint32, marker bool, indicator, fuHdr byte, body ...byte) *rtp.Packet {

@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"xdesk/server/internal/stream"
+	"xdesk/server/internal/viewer/decoder"
 	"xdesk/server/internal/viewer/desktop"
 )
 
@@ -329,7 +330,7 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	// Only a complete random access unit can supersede queued references.
 	// Bound the scan on ordinary slices. Larger headers just skip this optimization.
 	var independent C.int
-	if config != nil || (codec != "AV1" && decoderReady(data[:min(len(data), 4096)], codec)) {
+	if config != nil || (codec != "AV1" && decoder.Ready(data[:min(len(data), 4096)], codec)) {
 		independent = 1
 	}
 	C.xdesk_viewer_enqueue_frame(id, independent, (*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), C.int(format),

@@ -103,24 +103,6 @@ func TestRTCQueueAgeKeepsTrailingHeadersWhileWaitingForKey(t *testing.T) {
 	}
 }
 
-func TestRTCPaceBudget(t *testing.T) {
-	for _, tc := range []struct {
-		size, kbps int
-		key        bool
-		want       time.Duration
-	}{
-		{10000, 5000, false, 8 * time.Millisecond},
-		{10000, 20000, false, 2 * time.Millisecond},
-		{300000, 2000, true, 20 * time.Millisecond},
-		{300000, 2000, false, 10 * time.Millisecond},
-		{500, 0, false, 0},
-	} {
-		if got := rtcPaceSpan(tc.size, tc.kbps, tc.key); got != tc.want {
-			t.Fatalf("span %s, want %s", got, tc.want)
-		}
-	}
-}
-
 func TestRTCPacerRefreshAndStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

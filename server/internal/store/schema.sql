@@ -140,3 +140,13 @@ CREATE TABLE user_totp (
  last_step INTEGER NOT NULL,
  recovery TEXT NOT NULL
 );
+
+CREATE TABLE host_grants (
+ id TEXT PRIMARY KEY,
+ device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE
+);
+CREATE TRIGGER revoke_disabled_host AFTER UPDATE OF allow_remote_control ON devices
+ WHEN NEW.allow_remote_control = 0
+BEGIN
+ DELETE FROM host_grants WHERE device_id = NEW.id;
+END;

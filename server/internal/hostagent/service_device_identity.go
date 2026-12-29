@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"xdesk/server/internal/hostcredential"
 )
 
 // Match the desktop's JSON account scope. The SCM token only selects a local
@@ -140,7 +142,10 @@ func (b ServiceBinding) syncArgs(args []string, readCredential func(string) (str
 		}
 	}
 	scope := serviceAccountIdentityPath(b.Server, b.Token, b.SettingsPath)
-	if scope == "" || (!b.FreshLogin && oldToken != b.Token) ||
+	// Restore may replace a revoked/legacy login only with a scoped grant
+	// for the already installed device, server and account.
+	sameDevice := args[id] == b.DeviceID && hostcredential.ForDevice(b.Token, b.DeviceID)
+	if scope == "" || (!b.FreshLogin && oldToken != b.Token && !sameDevice) ||
 		scope != serviceAccountIdentityPath(args[fields["-server"]], oldToken, b.SettingsPath) {
 		return nil, errServiceBinding
 	}

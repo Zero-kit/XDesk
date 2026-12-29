@@ -15,11 +15,20 @@ var schema string
 //go:embed query_indexes.sql
 var queryIndexes string
 
-const schemaVersion = 7
+const schemaVersion = 8
 
 // Each entry upgrades one version. The caller commits the whole upgrade only
 // after checking that the resulting database matches the current schema.
 var schemaMigrations = map[int]string{
+	7: `CREATE TABLE host_grants (
+ id TEXT PRIMARY KEY,
+ device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE
+);
+CREATE TRIGGER revoke_disabled_host AFTER UPDATE OF allow_remote_control ON devices
+ WHEN NEW.allow_remote_control = 0
+BEGIN
+ DELETE FROM host_grants WHERE device_id = NEW.id;
+END;`,
 	6: `CREATE TABLE user_totp (
  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  sealed TEXT NOT NULL,

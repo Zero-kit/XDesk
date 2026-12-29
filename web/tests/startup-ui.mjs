@@ -46,6 +46,8 @@ try {
     "/api/auth/me": { user: { id: "1", username: "demo" } },
     "/api/auth/sessions": { sessions: [] },
     "/api/devices": { devices: [] },
+    "/api/devices/local/host-credential": { token: "xdh1.local.fixture" },
+    "/api/devices/win-local/host-credential": { token: "xdh1.windows.fixture" },
     "/api/account/sync": { sync_rev: 0, preferences: { onboarding_completed: true, language: "en" }, device_preferences: [] },
     "/api/account/update-channel": { account_update_channel: "stable", devices: [] },
   };
@@ -282,7 +284,7 @@ try {
       await win.getByRole("button", { name: "Sign in", exact: true }).click();
     }
     await win.waitForFunction(() => window.starts.length > 0);
-    const session = { serverUrl: DEFAULT_SERVER_URL, deviceId: device.id, token: scenario === "login" ? "fresh-token" : "restored-token" };
+    const session = { serverUrl: DEFAULT_SERVER_URL, deviceId: device.id, token: "xdh1.windows.fixture" };
     const expected = { ...session, deviceName: device.name, serviceSync: device.online ? undefined : scenario === "login" ? "login" : "restore" };
     assert.deepEqual(await win.evaluate(() => window.starts), [expected]);
     if (scenario === "online") {
@@ -347,7 +349,8 @@ try {
         await toggle.click();
         assert.equal((await request).postDataJSON().allow_remote_control, allowed);
       }
-      assert.deepEqual(await win.evaluate(() => window.starts.map(s => s.serviceSync)), [expected.serviceSync, undefined]);
+      await win.waitForFunction(() => window.starts.length === 2);
+      assert.deepEqual(await win.evaluate(() => window.starts.map(s => s.serviceSync)), [expected.serviceSync, "restore"]);
       assert.deepEqual(await win.evaluate(() => window.installs), []);
     }
     assert.deepEqual(winErrors, []);

@@ -19,6 +19,7 @@ import {
   accountSyncAPI,
   Device,
   fetchICE,
+  fetchHostCredential,
   getOrCreateLocalDeviceId,
   getStoredToken,
   loadDesktopDeviceIdentity,
@@ -71,10 +72,17 @@ async function localIdentity() {
   return { name: info?.hostname || (isApplePlatform() ? "Mac" : "Desktop"), os: info?.os ? desktopPlatform(info) : undefined };
 }
 
-function startHost(deviceId: string, deviceName: string, serviceSync?: "restore" | "login") {
-  return invokeTauriStrict<boolean>("start_host_agent", {
-    token: getStoredToken(), deviceId, deviceName, serverUrl: getServerBaseUrl(), serviceSync,
+async function startHost(deviceId: string, deviceName: string, serviceSync?: "restore" | "login") {
+  const serverUrl = getServerBaseUrl();
+  const session = getStoredToken();
+  const { token } = await fetchHostCredential(deviceId);
+  if (!token?.startsWith("xdh1.") || serverUrl !== getServerBaseUrl() || !session || session !== getStoredToken()) {
+    throw new Error(tr("serviceLoginRequired"));
+  }
+  const started = await invokeTauriStrict<boolean>("start_host_agent", {
+    token, deviceId, deviceName, serverUrl, serviceSync,
   });
+  return started ? token : null;
 }
 
 export function App() {
@@ -280,7 +288,8 @@ export function App() {
             name: localName,
             os,
             version: APP_VERSION,
-            allow_remote_control: hostConfig.allow_remote_control,
+            // Preserve a server-side revocation across automatic desktop restarts.
+            allow_remote_control: hostConfig.allow_remote_control ? undefined : false,
           }));
         } catch (error) {
           if (!(error instanceof ApiError) || error.status !== 403 || error.code !== "device_owned_by_another_account" || !currentAccount()) throw error;
@@ -295,6 +304,11 @@ export function App() {
 
         const freshLogin = interactiveLogin.current;
         interactiveLogin.current = false;
+        if (hostConfig.allow_remote_control && registered?.allow_remote_control === false) {
+          setHostConfig(current => ({ ...current, allow_remote_control: false }));
+          void invokeTauri("stop_host_agent");
+          return;
+        }
         if (hostConfig.allow_remote_control) {
           // Leave live sessions alone. Only the interactive sign-in flow can
           // replace a previous login for this account on an offline device.
@@ -399,17 +413,18 @@ export function App() {
   const deviceUpdates = useRef(Promise.resolve());
   const handleHostConfigChange = (next: LocalHostConfig) => hostSettingsStore.save(next, async current => {
     if (!user || mode !== "desktop" || !localDeviceId) return;
-    if (next.allow_remote_control) {
-      const { name } = await localIdentity();
-      if (!current()) return;
-      await startHost(localDeviceId, name);
-    } else {
-      void invokeTauri("stop_host_agent");
-    }
+    if (!next.allow_remote_control) void invokeTauri("stop_host_agent");
     const sync = deviceUpdates.current.then(async () => {
       if (!current()) return;
       await updateDevice(localDeviceId, { allow_remote_control: next.allow_remote_control });
-      if (current()) void refreshDevices();
+      if (!current()) return;
+      void refreshDevices();
+      if (next.allow_remote_control) {
+        const { name } = await localIdentity();
+        if (!current()) return;
+        const restore = !hostConfig.allow_remote_control && localPlatform() === "windows" && winSvc?.running;
+        await startHost(localDeviceId, name, restore ? "restore" : undefined);
+      }
     });
     deviceUpdates.current = sync.catch(() => {});
     await sync;
@@ -423,9 +438,10 @@ export function App() {
     if (!current()) throw new Error(tr("serviceLoginRequired"));
     const { device } = await registerDevice({ id: localDeviceId, name, os, version: APP_VERSION });
     if (!current() || device?.id !== localDeviceId || !device.allow_remote_control) throw new Error(tr("serviceLoginRequired"));
-    if (!(await startHost(localDeviceId, name)) || !current()) throw new Error(tr("serviceNotReady"));
+    const credential = await startHost(localDeviceId, name);
+    if (!credential || !current()) throw new Error(tr("serviceNotReady"));
     const result = await invokeTauriStrict<WinServiceStatus>("install_windows_service", {
-      config, session: { serverUrl: syncServer, deviceId: localDeviceId, token },
+      config, session: { serverUrl: syncServer, deviceId: localDeviceId, token: credential },
     });
     if (!current()) throw new Error(tr("serviceLoginRequired"));
     setServiceSyncFailed(false);

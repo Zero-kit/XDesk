@@ -258,3 +258,31 @@ func TestServiceBindingUpgradesPlaintextCredentialFile(t *testing.T) {
 		t.Fatalf("cross-account migration: %v", err)
 	}
 }
+
+func TestServiceRestoreOnlyReplacesLoginForSameScopedDevice(t *testing.T) {
+	settings := filepath.Join(t.TempDir(), "host_config.json")
+	old := testServiceToken("owner", "old")
+	scoped := "xdh1." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"owner","device":"dev_same","grant":"hostgrant_new"}`)) + ".fixture"
+	binding := ServiceBinding{Server: "https://desk.example.com", Token: scoped, DeviceID: "dev_same", SettingsPath: settings}
+	args := []string{"-service-run", "-server", binding.Server, "-service-credential", "old", "-id", binding.DeviceID, "-port-forward-settings", settings}
+	read := func(string) (string, bool, error) { return old, false, nil }
+	store := func(value string) (string, error) {
+		if value != scoped {
+			t.Fatal("account token persisted")
+		}
+		return "new-ref", nil
+	}
+	next, err := binding.syncArgs(args, read, store)
+	if err != nil || next[4] != "new-ref" || next[6] != binding.DeviceID {
+		t.Fatal("same device restore failed")
+	}
+	args[6] = "dev_other"
+	if _, err = binding.syncArgs(args, read, store); !errors.Is(err, errServiceBinding) {
+		t.Fatal("restore changed device")
+	}
+	args[6] = "dev_same"
+	old = testServiceToken("other", "other")
+	if _, err = binding.syncArgs(args, read, store); !errors.Is(err, errServiceBinding) {
+		t.Fatal("restore changed account")
+	}
+}

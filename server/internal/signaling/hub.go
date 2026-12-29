@@ -324,6 +324,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceID := query.Get("device_id")
+	if claims.HostDeviceID != "" && (role != "host" || len(query["device_id"]) != 1 || deviceID != claims.HostDeviceID) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
 	if role == "host" && deviceID == "" {
 		http.Error(w, `{"error":"device_id required for host"}`, http.StatusBadRequest)
 		return
@@ -398,6 +402,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	h.registerPeer(p)
 	defer h.unregisterPeer(p)
+	// Close the race between checking the credential and publishing this peer.
+	if claims.HostDeviceID != "" && !h.store.HostGrantActive(claims.UserID, deviceID, claims.SessionID) {
+		_ = conn.Close()
+		return
+	}
 	expiry := time.AfterFunc(time.Until(p.expires), func() { _ = conn.Close() })
 	defer expiry.Stop()
 
@@ -554,6 +563,9 @@ func (h *Hub) readLoop(p *peer) {
 			}
 		case "device.heartbeat":
 			if p.role == "host" {
+				if strings.HasPrefix(p.sessionID, auth.HostGrantPrefix) {
+					msg.AllowRemote = nil // a host grant cannot change its own policy
+				}
 				lanIP := strings.TrimSpace(msg.LANIP)
 				if net.ParseIP(lanIP) == nil {
 					lanIP = ""

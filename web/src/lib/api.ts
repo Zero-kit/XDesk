@@ -324,6 +324,10 @@ export function registerDevice(payload: Partial<Device> & { id: string; name: st
   });
 }
 
+export function fetchHostCredential(id: string): Promise<{ token: string }> {
+  return timedRequest(`/api/devices/${encodeURIComponent(id)}/host-credential`, { method: "POST" });
+}
+
 export function updateDevice(
   id: string,
   patch: Partial<Pick<Device, "name" | "allow_remote_control" | "resolution" | "refresh_rate" | "gpu" | "codecs" | "group_name" | "notes">>,

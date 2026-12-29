@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
@@ -322,6 +324,25 @@ func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// queueRegistration serializes enrollment and stop. Once enrolled,
+	// the sharing host holds only the grant and can retire it even if the
+	// original account session has since expired.
+	if !allowRemote && hostcredential.ForDevice(h.cfg.Token, h.cfg.DeviceID) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, h.cfg.ServerURL+"/api/devices/"+url.PathEscape(h.cfg.DeviceID)+"/host-credential", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		resp, err := stream.APIClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("retire host http %d", resp.StatusCode)
+		}
+		return nil
+	}
 	body, _ := json.Marshal(map[string]any{
 		"id":                   h.cfg.DeviceID,
 		"name":                 h.cfg.DeviceName,
@@ -345,6 +366,13 @@ func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("register http %d", resp.StatusCode)
+	}
+	if allowRemote {
+		scoped, err := hostcredential.Exchange(ctx, h.cfg.ServerURL, h.cfg.DeviceID, h.cfg.Token)
+		if err != nil {
+			return err
+		}
+		h.cfg.Token = scoped
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/hostagent/consent"
+	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
@@ -140,13 +141,25 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	stopDisplays := a.watchDisplays(ctx)
 	defer stopDisplays()
-	if strings.TrimSpace(a.cfg.Token) != "" {
+	if a.cfg.Token != "" {
 		a.token = strings.TrimSpace(a.cfg.Token)
+		if !hostcredential.ForDevice(a.token, a.cfg.DeviceID) {
+			return errors.New("matching device credential required")
+		}
 	} else if err := retryHostStartup(ctx, "login", a.login); err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
+	bootstrap := a.cfg.Token == ""
+	a.cfg.Token, a.cfg.Username, a.cfg.Password, a.cfg.FactorCode = "", "", "", ""
 	if err := retryHostStartup(ctx, "register device", a.registerDevice); err != nil {
 		return fmt.Errorf("register device: %w", err)
+	}
+	if bootstrap {
+		var err error
+		a.token, err = enrollHost(ctx, a.cfg.ServerURL, a.cfg.DeviceID, a.token)
+		if err != nil {
+			return fmt.Errorf("enroll host: %w", err)
+		}
 	}
 	a.ice.startBackgroundRefresh(ctx, a.cfg.ServerURL, a.token)
 	log.Printf("[host] registered device id=%s name=%s (%s)", a.cfg.DeviceID, a.cfg.DeviceName, runtime.GOOS)

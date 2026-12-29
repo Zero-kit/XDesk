@@ -3,6 +3,7 @@
 package hostagent
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/hostcredential"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -79,6 +82,11 @@ func startWindowsService(s *mgr.Service) error {
 }
 
 func InstallWindowsService(exePath string, workerArgs []string, token string) error {
+	args := append([]string{"-service-run"}, workerArgs...)
+	fields, err := serviceCommandFields(args)
+	if err != nil || fields["-token"] != 0 || fields["-service-credential"] != 0 || fields["-id"] == 0 || !hostcredential.ForDevice(token, args[fields["-id"]]) {
+		return errServiceBinding
+	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return elevateServiceChange(exePath, serviceElevationRequest{Args: workerArgs, Token: token})
 	}
@@ -96,7 +104,7 @@ func InstallWindowsService(exePath string, workerArgs []string, token string) er
 	if err != nil {
 		return err
 	}
-	args := append([]string{"-service-run", "-service-credential", ref}, workerArgs...)
+	args = append([]string{"-service-run", "-service-credential", ref}, workerArgs...)
 	existing, err := m.OpenService(WindowsServiceName)
 	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
 		s, err := m.CreateService(WindowsServiceName, exePath, mgr.Config{DisplayName: "XDesk Remote Desktop Host", Description: hostText("XDesk 远程桌面后台服务（支持 UAC 安全桌面与锁屏交互）", "XDesk remote desktop service (UAC and lock screen support)"), StartType: mgr.StartAutomatic}, args...)
@@ -154,6 +162,9 @@ func applyWindowsServiceCredential(s *mgr.Service, old, next, newRef string, syn
 }
 
 func SyncWindowsService(exePath string, binding ServiceBinding) error {
+	if !hostcredential.ForDevice(binding.Token, binding.DeviceID) {
+		return errServiceBinding
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -286,10 +297,10 @@ func UninstallWindowsService() error {
 }
 
 type xdeskWindowsService struct {
-	workerArgs         []string
-	identityPath       string
-	legacyIdentityPath string
-	deviceID           string
+	workerArgs []string
+	deviceID   string
+	credential string
+	migrate    func(context.Context) (string, error)
 }
 
 func quoteWinArg(s string) string {
@@ -481,8 +492,25 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 
 	var child serviceWorkerProcess
 	var childSession uint32 = 0xFFFFFFFF
-	var childDeviceID string
 	defer child.shutdown()
+
+	// SCM must receive Running before we can wait for network connectivity.
+	// A failed legacy enrollment stays idle until desktop sync or repair.
+	var migration chan string
+	if ws.migrate != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		migration = make(chan string, 1)
+		go func(migrate func(context.Context) (string, error), done chan<- string) {
+			ref, err := migrate(ctx)
+			if err != nil {
+				log.Printf("[service] device enrollment failed; sign in and repair the service: %v", err)
+				return
+			}
+			done <- ref
+		}(ws.migrate, migration)
+		ws.migrate = nil
+	}
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -500,21 +528,19 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 				status <- svc.Status{State: svc.StopPending, WaitHint: 6000}
 				return false, 0
 			}
+		case ref := <-migration:
+			migration = nil
+			ws.credential = ref
 		case <-ticker.C:
+			if ws.credential == "" {
+				continue
+			}
 			sidRaw, _, _ := procWTSGetActiveConsole.Call()
 			sid := uint32(sidRaw)
 			if sid == 0xFFFFFFFF {
 				continue
 			}
-			if ws.identityPath != "" {
-				// The desktop can create its account identity after the installer
-				// has restarted SCM. Read it with the interactive user's access.
-				_ = withInteractiveSessionUser(sid, func() error {
-					ws.deviceID = readBoundServiceDeviceID(ws.identityPath, ws.legacyIdentityPath, ws.deviceID)
-					return nil
-				})
-			}
-			needSpawn := child.process == 0 || childSession != sid || childDeviceID != ws.deviceID
+			needSpawn := child.process == 0 || childSession != sid
 			if !needSpawn {
 				var code uint32
 				if err := windows.GetExitCodeProcess(child.process, &code); err == nil && code != 259 { // STILL_ACTIVE = 259
@@ -523,36 +549,101 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 			}
 			if needSpawn {
 				child.shutdown()
-				h, err := spawnWorkerInSession(sid, exePath, serviceWorkerDeviceArgs(ws.workerArgs, ws.deviceID))
+				args := serviceWorkerDeviceArgs(ws.workerArgs, ws.deviceID)
+				h, err := spawnWorkerInSession(sid, exePath, append(args, "-service-credential", ws.credential))
 				if err != nil {
 					log.Printf("[service] spawn worker in session %d failed: %v", sid, err)
 					continue
 				}
 				child = h
 				childSession = sid
-				childDeviceID = ws.deviceID
 			}
 		}
 	}
 }
 
 func RunAsWindowsService(workerArgs []string, serverURL, token, settingsPath, deviceID, credential string) error {
-	if credential == "" {
-		// An installed service from an older build may still have a token in
-		// its SCM configuration. Its worker uses a protected reference.
-		var err error
-		credential, err = createServiceCredential(token)
-		if err != nil {
-			return err
+	ws := &xdeskWindowsService{workerArgs: workerArgs, deviceID: deviceID}
+	if credential != "" && hostcredential.ForDevice(token, deviceID) {
+		ws.credential = credential
+	} else {
+		ws.migrate = func(ctx context.Context) (string, error) {
+			scoped := token
+			if !hostcredential.ForDevice(scoped, deviceID) {
+				var err error
+				scoped, err = enrollHost(ctx, serverURL, deviceID, token)
+				if err != nil {
+					return "", err
+				}
+			}
+			return migrateWindowsServiceCredential(ctx, serverURL, deviceID, settingsPath, token, credential, scoped)
 		}
-		defer removeServiceCredential(credential)
 	}
-	return svc.Run(WindowsServiceName, &xdeskWindowsService{
-		workerArgs:         append(workerArgs, "-service-credential", credential),
-		identityPath:       serviceAccountIdentityPath(serverURL, token, settingsPath),
-		legacyIdentityPath: serviceIdentityPath(serverURL, token, settingsPath),
-		deviceID:           deviceID,
-	})
+	return svc.Run(WindowsServiceName, ws)
+}
+
+// Replace the legacy SCM login only if it still names the installation that
+// initiated enrollment. No worker is started until the new reference is durable.
+func migrateWindowsServiceCredential(ctx context.Context, server, device, settings, oldToken, oldRef, scoped string) (string, error) {
+	if !hostcredential.ForDevice(scoped, device) {
+		return "", errServiceBinding
+	}
+	unlock, err := lockServiceConfiguration()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if err = ctx.Err(); err != nil {
+		return "", err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return "", err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(WindowsServiceName)
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	config, err := s.Config()
+	if err != nil {
+		return "", err
+	}
+	argv, err := windows.DecomposeCommandLine(config.BinaryPathName)
+	if err != nil || len(argv) < 2 {
+		return "", errServiceBinding
+	}
+	args := argv[1:]
+	fields, err := serviceCommandFields(args)
+	if err != nil || fields["-server"] == 0 || args[fields["-server"]] != server || fields["-id"] == 0 || args[fields["-id"]] != device {
+		return "", errServiceBinding
+	}
+	if settings != "" && (fields["-port-forward-settings"] == 0 || args[fields["-port-forward-settings"]] != settings || serviceAccountIdentityPath(server, oldToken, settings) != serviceAccountIdentityPath(server, scoped, settings)) {
+		return "", errServiceBinding
+	}
+	i := fields["-service-credential"]
+	if oldRef != "" {
+		if i == 0 || args[i] != oldRef || fields["-token"] != 0 {
+			return "", errServiceBinding
+		}
+	} else {
+		if i != 0 || fields["-token"] == 0 || args[fields["-token"]] != oldToken {
+			return "", errServiceBinding
+		}
+		i = fields["-token"]
+	}
+	ref, err := createServiceCredential(scoped)
+	if err != nil {
+		return "", err
+	}
+	args[i-1], args[i] = "-service-credential", ref
+	if err = setServiceCommand(s, windows.ComposeCommandLine(argv)); err != nil {
+		removeServiceCredential(ref)
+		return "", err
+	}
+	removeServiceCredential(oldRef)
+	return ref, nil
 }
 
 // The SCM can terminate the service without delivering Stop. Hold a process

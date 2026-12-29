@@ -42,11 +42,12 @@ var dummyPasswordHash = sync.OnceValue(func() string {
 })
 
 type Claims struct {
-	UserID    string `json:"sub"`
-	SessionID string `json:"sid"`
-	Username  string `json:"username"`
-	IsAdmin   bool   `json:"adm"`
-	ExpiresAt int64  `json:"exp"`
+	HostDeviceID string `json:"-"`
+	UserID       string `json:"sub"`
+	SessionID    string `json:"sid"`
+	Username     string `json:"username"`
+	IsAdmin      bool   `json:"adm"`
+	ExpiresAt    int64  `json:"exp"`
 }
 
 type wsTicketEntry struct {
@@ -182,6 +183,12 @@ func (m *Manager) VerifyRequestToken(r *http.Request) (Claims, error) {
 	token := ExtractBearer(r)
 	if token == "" {
 		return Claims{}, errors.New("unauthorized")
+	}
+	if IsHostCredential(token) {
+		if roles := r.URL.Query()["role"]; len(roles) != 1 || roles[0] != "host" {
+			return Claims{}, errors.New("host role required")
+		}
+		return m.VerifyHostCredential(token)
 	}
 	return m.VerifyToken(token)
 }

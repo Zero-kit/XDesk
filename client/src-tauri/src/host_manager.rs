@@ -85,7 +85,11 @@ fn service_command(params: &HostLaunchParams) -> Result<Command, String> {
         .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
     let mut cmd = Command::new(bin);
     cmd.env("XDESK_LANGUAGE", crate::i18n::locale())
-        .env("XDESK_TOKEN", &params.token)
+        .env_remove("XDESK_TOKEN")
+        .env_remove("XDESK_USERNAME")
+        .env_remove("XDESK_PASSWORD")
+        .env_remove("XDESK_OTP")
+        .env("XDESK_HOST_CREDENTIAL", &params.token)
         .env("XDESK_INSECURE_TLS", if params.insecure_tls { "1" } else { "0" })
         .arg("-server").arg(&params.server_url)
         .arg("-id").arg(&params.device_id)
@@ -351,6 +355,9 @@ impl HostProcessManager {
         params: HostLaunchParams,
         _service_sync: Option<&str>,
     ) -> Result<bool, String> {
+        if !params.token.starts_with("xdh1.") || params.device_id.is_empty() {
+            return Err("host_credential_required".into());
+        }
         #[cfg(windows)]
         let _service = self.begin_service_change()?;
         #[cfg(windows)]
@@ -436,7 +443,11 @@ impl HostProcessManager {
             .env("XDESK_LANGUAGE", crate::i18n::locale())
             .env("XDESK_PARENT_PIPE", "1")
             .stdin(Stdio::piped())
-            .env("XDESK_TOKEN", &params.token)
+            .env_remove("XDESK_TOKEN")
+            .env_remove("XDESK_USERNAME")
+            .env_remove("XDESK_PASSWORD")
+            .env_remove("XDESK_OTP")
+            .env("XDESK_HOST_CREDENTIAL", &params.token)
             .env("XDESK_INSECURE_TLS", if params.insecure_tls { "1" } else { "0" })
             .env("XDESK_ENCODER", &params.encoder)
             .stdout(stdout_cfg)
@@ -546,7 +557,7 @@ mod runtime_status_tests {
         let manager = HostProcessManager::default();
         let start = |hz| manager.start(HostLaunchParams {
             language: crate::i18n::locale(), server_url: "local".into(), insecure_tls: false,
-            token: "test".into(), device_id: "id".into(), device_name: "host".into(),
+            token: "xdh1.test.fixture".into(), device_id: "id".into(), device_name: "host".into(),
             launchers: "[]".into(), allow_terminal: false, disable_files: false,
             lock_on_disconnect: false, virtual_display: true, virtual_display_res: "1920x1080".into(),
             virtual_display_hz: hz, privacy_screen: false, encoder: "auto".into(), resource_dir: Some(dir.clone()),
@@ -557,7 +568,7 @@ mod runtime_status_tests {
             }
         });
         assert!(start(120));
-        let session = ServiceSession { server_url: "local".into(), token: "test".into(), device_id: "id".into() };
+        let session = ServiceSession { server_url: "local".into(), token: "xdh1.test.fixture".into(), device_id: "id".into() };
         {
             let cached = manager.last_params.lock().unwrap();
             let current = cached.as_ref().unwrap();

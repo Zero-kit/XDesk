@@ -1,0 +1,21 @@
+package hostagent
+
+import (
+	"context"
+	"errors"
+	"xdesk/server/internal/hostcredential"
+)
+
+func enrollHost(ctx context.Context, server, device, login string) (string, error) {
+	var token string
+	err := retryHostStartup(ctx, "enroll host", func(ctx context.Context) error {
+		var err error
+		token, err = hostcredential.Exchange(ctx, server, device, login)
+		var response *hostcredential.HTTPError
+		if errors.As(err, &response) {
+			return &startupHTTPError{status: response.Status}
+		}
+		return err
+	})
+	return token, err
+}

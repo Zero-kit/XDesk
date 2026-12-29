@@ -201,6 +201,8 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /api/update-device/task/{id}", s.handleReportUpdateTask)
 	authed.HandleFunc("GET /api/devices", s.handleListDevices)
 	authed.HandleFunc("POST /api/devices/register", s.handleRegisterDevice)
+	authed.HandleFunc("POST /api/devices/{id}/host-credential", s.handleHostCredential)
+	authed.HandleFunc("DELETE /api/devices/{id}/host-credential", s.handleRevokeHostCredential)
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)
 	authed.HandleFunc("DELETE /api/devices/{id}", s.handleDeleteDevice)
 	authed.HandleFunc("POST /api/devices/{id}/wake", s.handleWakeDevice)
@@ -217,7 +219,7 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /api/admin/users/{id}/password", s.handleAdminResetUserPassword)
 	authed.HandleFunc("DELETE /api/admin/users/{id}", s.handleAdminDeleteUser)
 
-	mux.Handle("/api/", s.auth.Middleware(authed))
+	mux.Handle("/api/", s.hostCredentialGateway(s.auth.Middleware(authed)))
 
 	// Embedded Web Client SPA
 	mux.Handle("/", webui.Handler())

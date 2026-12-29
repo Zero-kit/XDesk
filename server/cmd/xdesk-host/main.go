@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/hostcredential"
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
@@ -42,7 +43,7 @@ func main() {
 	}
 	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", product.DefaultServerURL), "XDesk server base URL")
 	insecureTLS := flag.Bool("insecure-tls", envBool("XDESK_INSECURE_TLS"), "Skip HTTPS certificate verification for the configured server")
-	token := flag.String("token", envOr("XDESK_TOKEN", ""), "Pre-authenticated JWT token (used by desktop sidecar)")
+	token := flag.String("token", "", "Device credential (prefer XDESK_HOST_CREDENTIAL)")
 	username := flag.String("username", envOr("XDESK_USERNAME", ""), "Account username")
 	password := flag.String("password", envOr("XDESK_PASSWORD", ""), "Account password")
 	deviceID := flag.String("id", envOr("XDESK_DEVICE_ID", ""), "Persistent device ID (optional)")
@@ -73,6 +74,17 @@ func main() {
 	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
 	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
 	flag.Parse()
+	if *token == "" {
+		if *forwardController != "" {
+			*token = os.Getenv("XDESK_TOKEN")
+		} else {
+			*token = os.Getenv("XDESK_HOST_CREDENTIAL")
+		}
+	}
+	otp := os.Getenv("XDESK_OTP")
+	for _, key := range []string{"XDESK_USERNAME", "XDESK_PASSWORD", "XDESK_OTP", "XDESK_TOKEN", "XDESK_HOST_CREDENTIAL"} {
+		_ = os.Unsetenv(key)
+	}
 	if *serviceCredential != "" && (*serviceRun || *serviceWorker) {
 		value, err := hostagent.ReadWindowsServiceCredential(*serviceCredential)
 		if err != nil {
@@ -124,6 +136,11 @@ func main() {
 		return
 	}
 
+	// A previous SCM installation can exchange its legacy login once. Never
+	// give account credentials to desktop children, installers or workers.
+	if !*serviceRun && (*serviceWorker || *serviceInstall || *serviceSync != "" || *ppid > 0 || os.Getenv("XDESK_PARENT_PIPE") == "1" || *token != "") && !hostcredential.ForDevice(*token, *deviceID) {
+		log.Fatal("[host] matching device credential and -id required")
+	}
 	if *serviceSync != "" {
 		if *serviceSync != "login" && *serviceSync != "restore" {
 			log.Fatal("[service] invalid sync mode")
@@ -208,7 +225,7 @@ func main() {
 	}
 
 	if *token == "" && (*username == "" || *password == "") {
-		log.Fatal("usage: xdesk-host -server http://your-server:8080 (-token <jwt> | -username <user> -password <pass>)")
+		log.Fatal("usage: xdesk-host -server http://your-server:8080 (-id <device> with XDESK_HOST_CREDENTIAL | -username <user> -password <pass>)")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -251,7 +268,7 @@ func main() {
 		Token:                *token,
 		Username:             *username,
 		Password:             *password,
-		FactorCode:           os.Getenv("XDESK_OTP"),
+		FactorCode:           otp,
 		DeviceID:             *deviceID,
 		DeviceName:           *deviceName,
 		FPS:                  *fps,
@@ -269,6 +286,7 @@ func main() {
 		PrivacyScreen:        *privacyScreen,
 	})
 
+	*token, *username, *password, otp = "", "", "", ""
 	release, err := acquireHost(ctx)
 	if err != nil {
 		if ctx.Err() == nil {

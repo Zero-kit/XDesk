@@ -3,6 +3,8 @@
 package hostagent
 
 import (
+	audioenc "xdesk/server/internal/hostagent/audio"
+
 	"context"
 	"io"
 	"log"
@@ -33,7 +35,7 @@ func StartAudioCapture(ctx context.Context, track SampleWriter) {
 			markAudioError(track, true)
 		}
 	}()
-	encoder, err := newOpusPacketizer()
+	encoder, err := audioenc.NewPacketizer()
 	if err != nil {
 		log.Printf("[audio] Opus unavailable: %v", err)
 		return
@@ -65,7 +67,7 @@ func StartAudioCapture(ctx context.Context, track SampleWriter) {
 	markAudioError(track, false)
 	log.Printf("[audio] linux output monitor started (%s): 48 kHz stereo Opus, 20 ms", source)
 
-	var buf [opusPCMBytes]byte
+	var buf [audioenc.PCMBytes]byte
 	for ctx.Err() == nil {
 		if _, err = io.ReadFull(stdout, buf[:]); err != nil {
 			if ctx.Err() == nil {
@@ -73,7 +75,7 @@ func StartAudioCapture(ctx context.Context, track SampleWriter) {
 			}
 			return
 		}
-		if err = encoder.push(buf[:], track); err != nil {
+		if err = encoder.Push(buf[:], track); err != nil {
 			return
 		}
 	}

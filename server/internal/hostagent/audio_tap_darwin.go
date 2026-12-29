@@ -10,6 +10,8 @@ package hostagent
 import "C"
 
 import (
+	audioenc "xdesk/server/internal/hostagent/audio"
+
 	"context"
 	"log"
 	"sync"
@@ -20,7 +22,7 @@ import (
 type macTapAudioTarget struct {
 	track SampleWriter
 	mu    sync.Mutex
-	enc   *opusPacketizer
+	enc   *audioenc.Packetizer
 	errs  atomic.Uint32
 }
 
@@ -52,7 +54,7 @@ func xdeskOnTapAudioPCM(handle C.uint64_t, data unsafe.Pointer, length C.int) {
 	}
 	buf := C.GoBytes(data, length)
 	target.mu.Lock()
-	err := target.enc.push(buf, target.track)
+	err := target.enc.Push(buf, target.track)
 	target.mu.Unlock()
 	if err != nil && target.errs.Add(1) <= 5 {
 		log.Printf("[audio] macOS Core Audio Tap Opus push error: %v", err)
@@ -68,7 +70,7 @@ func StartAudioCapture(ctx context.Context, track SampleWriter) {
 		<-ctx.Done()
 		return
 	}
-	enc, err := newOpusPacketizer()
+	enc, err := audioenc.NewPacketizer()
 	if err != nil {
 		log.Printf("[audio] macOS Core Audio Tap Opus init failed: %v", err)
 		macTapFailed.Store(true)

@@ -1,6 +1,8 @@
 package hostagent
 
 import (
+	audioenc "xdesk/server/internal/hostagent/audio"
+
 	"context"
 	"errors"
 	"fmt"
@@ -164,7 +166,7 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 		return err
 	}
 	defer capture.release()
-	p, err := newOpusPacketizer()
+	p, err := audioenc.NewPacketizer()
 	if err != nil {
 		return err
 	}
@@ -239,9 +241,9 @@ func loopback(ctx context.Context, track SampleWriter, eventDriven bool) error {
 				return err
 			}
 			if status&1 != 0 {
-				p.used = 0
+				p.DiscardPartial()
 			} // discontinuity
-			if err = p.push(pcm, track); err != nil {
+			if err = p.Push(pcm, track); err != nil {
 				return err
 			}
 		}

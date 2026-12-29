@@ -1,4 +1,4 @@
-package hostagent
+package audio
 
 import (
 	"encoding/binary"
@@ -18,13 +18,13 @@ func (w *opusTestWriter) WriteSample(s media.Sample) error {
 }
 
 func TestOpusLoopbackPackets(t *testing.T) {
-	p, err := newOpusPacketizer()
+	p, err := NewPacketizer()
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := &opusTestWriter{}
 	// Different left and right tones, then an incomplete packet.
-	pcm := make([]byte, opusPCMBytes*5+120)
+	pcm := make([]byte, PCMBytes*5+120)
 	for i := 0; i < len(pcm)/4; i++ {
 		for ch, hz := range []float64{440, 880} {
 			s := int16(12000 * math.Sin(2*math.Pi*hz*float64(i)/48000))
@@ -33,7 +33,7 @@ func TestOpusLoopbackPackets(t *testing.T) {
 	}
 	for len(pcm) > 0 {
 		n := min(441*4, len(pcm))
-		if err = p.push(pcm[:n], w); err != nil {
+		if err = p.Push(pcm[:n], w); err != nil {
 			t.Fatal(err)
 		}
 		pcm = pcm[n:]
@@ -50,7 +50,7 @@ func TestOpusLoopbackPackets(t *testing.T) {
 		if s.Duration != 20*time.Millisecond || len(s.Data) == 0 {
 			t.Fatal(i, s.Duration)
 		}
-		out := make([]byte, opusPCMBytes)
+		out := make([]byte, PCMBytes)
 		_, stereo, err := d.Decode(s.Data, out)
 		if err != nil || !stereo {
 			t.Fatal(i, err, stereo)
@@ -62,5 +62,24 @@ func TestOpusLoopbackPackets(t *testing.T) {
 	}
 	if power[0] == 0 || power[1] == 0 {
 		t.Fatal("silent decoded channels", power)
+	}
+}
+
+func TestSilenceAndResume(t *testing.T) {
+	p, err := NewPacketizer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &opusTestWriter{}
+	if err = p.Push(make([]byte, PCMBytes*80), w); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.samples) != 3 {
+		t.Fatal(len(w.samples))
+	}
+	data := make([]byte, PCMBytes)
+	data[1] = 1
+	if err = p.Push(data, w); err != nil || len(w.samples) != 4 {
+		t.Fatal(err, len(w.samples))
 	}
 }

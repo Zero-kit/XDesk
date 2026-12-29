@@ -10,6 +10,8 @@ package hostagent
 import "C"
 
 import (
+	audioenc "xdesk/server/internal/hostagent/audio"
+
 	"context"
 	"log"
 	"strconv"
@@ -37,7 +39,7 @@ type macCaptureTarget struct {
 	codecSet   func(bool)
 	audioTrack SampleWriter
 	audioMu    sync.Mutex
-	audioEnc   *opusPacketizer
+	audioEnc   *audioenc.Packetizer
 	audioErrs  atomic.Uint32
 	duration   time.Duration
 	outputMu   sync.Mutex
@@ -161,7 +163,7 @@ func xdeskOnAudioPCM(handle C.uint64_t, data unsafe.Pointer, length C.int) {
 	}
 	buf := C.GoBytes(data, length)
 	target.audioMu.Lock()
-	err := target.audioEnc.push(buf, target.audioTrack)
+	err := target.audioEnc.Push(buf, target.audioTrack)
 	target.audioMu.Unlock()
 	if err != nil && target.audioErrs.Add(1) <= 5 {
 		log.Printf("[audio] macOS Opus push error: %v", err)
@@ -213,10 +215,10 @@ func runMacCapture(ctx context.Context, track, audioTrack SampleWriter, displayI
 			useHEVC = true
 		}
 	}
-	var audioEnc *opusPacketizer
+	var audioEnc *audioenc.Packetizer
 	if audioTrack != nil {
 		var encErr error
-		audioEnc, encErr = newOpusPacketizer()
+		audioEnc, encErr = audioenc.NewPacketizer()
 		if encErr != nil {
 			log.Printf("[audio] macOS Opus encoder init failed: %v", encErr)
 			markAudioError(audioTrack, true)

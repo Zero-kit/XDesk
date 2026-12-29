@@ -94,24 +94,6 @@ func TestBlockedAPICancel(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestSilenceAndResume(t *testing.T) {
-	p, err := newOpusPacketizer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := &opusTestWriter{}
-	if err = p.push(make([]byte, opusPCMBytes*80), w); err != nil {
-		t.Fatal(err)
-	}
-	if len(w.samples) != 3 {
-		t.Fatal(len(w.samples))
-	}
-	data := make([]byte, opusPCMBytes)
-	data[1] = 1
-	if err = p.push(data, w); err != nil || len(w.samples) != 4 {
-		t.Fatal(err, len(w.samples))
-	}
-}
 func TestGPUSharingAndIsolation(t *testing.T) {
 	var pool gpuPool
 	makeSub := func() *gpuSubscriber {

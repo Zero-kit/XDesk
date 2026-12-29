@@ -239,6 +239,9 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	if cw, ok := track.(CodecAwareSampleWriter); ok && (!ctrl.av1 || isLinuxWayland()) {
 		cw.SetActiveCodec(false)
 	}
+	if tryMediaX11(ctx, track, fps, bitrateKbps) || ctx.Err() != nil {
+		return
+	}
 	if tryWaylandNativeCapture(ctx, track, fps, bitrateKbps) {
 		return
 	}

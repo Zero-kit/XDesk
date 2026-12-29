@@ -63,7 +63,7 @@
 
 ## 阶段 3：进程内零拷贝采集与编码管线（目标架构，第 4–14 周，分平台串行推进）
 
-> **当前状态**：[C11 媒体原型](../server/media/xdesk_media/README.md)由 Linux CI 单独编译、链接并通过 OpenH264 检查软件出帧。生产路径继续使用 Windows MFT / FFmpeg CLI 和 Linux FFmpeg CLI / Wayland GStreamer。
+> **当前状态**：[C11 媒体原型](../server/media/xdesk_media/README.md)提供可选的 X11 进程内软件编码，Linux CI 通过 Xvfb 验证切换码率后的关键帧。生产路径继续使用 Windows MFT / FFmpeg CLI 和 Linux FFmpeg CLI / Wayland GStreamer。
 
 能力验证分三步。先枚举当前库注册的编码器，再按设备、帧池和目标参数初始化会话，收到非空视频包后才记录该会话的实际输入配置。目标帧率、码率和缓冲参数需要在目标设备上验证持续吞吐、画质和延迟。在线码率变更需后端确认生效，原型目前要求重新打开会话。
 
@@ -127,7 +127,7 @@
 | QUIC 每帧独立 Stream + 超时 `CancelWrite` | **实验可用** | 已接通双端能力协商（`PerFrameQUIC`）；需在 host 侧设置 `XDESK_QUIC_PER_FRAME=1` 开启，旧接收端自动回退 GOP 流 |
 | 双轨建连选轨与防抖降级 | **规划中** | 先用弱网实测数据确定选轨与重连阈值，现有三级传输与中继升级逻辑保持生效 |
 | Reed-Solomon 视频 FEC | **规划中** | 待不可靠视频通道确定后验证恢复收益和额外带宽 |
-| 进程内 LGPL `libavcodec`（`xdesk_media`） | **独立原型 / 待实机验证** | Linux CI 使用指定 FFmpeg 源码和系统 OpenH264 验证出帧，硬件编码待逐设备验收 |
+| 进程内 LGPL `libavcodec`（`xdesk_media`） | **实验可用 / 待实机验证** | Linux X11 使用构建标签 `xdesk_media` 和环境变量 `XDESK_MEDIA_X11=1` 开启 OpenH264，硬件编码待逐设备验收 |
 | Cisco OpenH264 按需下载与离线镜像 | **规划中** | 生产接入需完成各平台发行物来源和完整性验证 |
 | 跨平台弱网矩阵实测 & VMAF 画质实机回归 | **待实机验证** | `scripts/stream-baseline.sh` 与 `scripts/vmaf-baseline.sh` 已备好，按[双设备验收矩阵](stream-performance.md#双设备验收矩阵)在目标设备上执行 |
 

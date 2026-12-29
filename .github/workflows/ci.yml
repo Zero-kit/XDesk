@@ -80,7 +80,7 @@ jobs:
         id: media-deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config cmake libopenh264-dev
+          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config cmake libopenh264-dev xvfb xauth
           digest=$(printf '%s\n' "$FFMPEG_SHA256" "$FFMPEG_CONFIGURE" "$ImageOS" \
             "$(cc -dumpfullversion)" "$(pkg-config --modversion openh264)" | sha256sum)
           echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
@@ -111,6 +111,10 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DFFMPEG_ROOT="$RUNNER_TEMP/av" -DXDESK_TEST_OPENH264=ON
           cmake --build "$RUNNER_TEMP/media"
           ctest --test-dir "$RUNNER_TEMP/media" --output-on-failure --no-tests=error
+          cd server
+          export CGO_LDFLAGS="-L$RUNNER_TEMP/media" LD_LIBRARY_PATH="$RUNNER_TEMP/media:$LD_LIBRARY_PATH"
+          XDESK_TEST_X11=1 xvfb-run -a -s "-screen 0 320x240x24 -nolisten tcp" \
+            go test -tags xdesk_media ./internal/hostagent -run '^TestMediaX11Retune$' -count=1
 
       - name: Check workflows and unused Go code across build targets
         run: |

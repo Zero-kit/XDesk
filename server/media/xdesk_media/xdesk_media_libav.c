@@ -220,7 +220,7 @@ static void apply_backend_options(
     case XDESK_BACKEND_OPENH264:
         av_dict_set(opts, "profile", "constrained_baseline", 0);
         av_dict_set(opts, "rc_mode", "bitrate", 0);
-        av_dict_set(opts, "allow_skip_frames", "0", 0);
+        av_dict_set(opts, "allow_skip_frames", "1", 0);
         break;
 
     default:
@@ -573,7 +573,36 @@ XDESK_MEDIA_API int xdesk_enc_set_bitrate(XDeskEncContext *ctx, int32_t kbps) {
     if (ctx == NULL || ctx->avctx == NULL || kbps <= 0) {
         return XDESK_ERR_INVALID_ARG;
     }
-    return kbps == ctx->cfg.bitrate_kbps ? XDESK_OK : XDESK_ERR_UNSUPPORTED;
+    if (kbps == ctx->cfg.bitrate_kbps) return XDESK_OK;
+    if (!vbv_bits((int64_t)kbps * 1000, ctx->cfg.fps))
+        return XDESK_ERR_INVALID_ARG;
+
+    /* Reopen alongside the running encoder. Do not claim that updating an
+     * AVCodecContext field acknowledges a rate change on every driver.
+     * Hooks can own backend-specific resources; leave those sessions alone. */
+    if (ctx->invalidate_hook || ctx->avctx->hw_frames_ctx)
+        return XDESK_ERR_UNSUPPORTED;
+    XDeskEncConfig next_cfg = ctx->cfg;
+    next_cfg.prefer_backend = ctx->caps.encoder.backend;
+    next_cfg.bitrate_kbps = kbps;
+    XDeskEncContext *next = xdesk_enc_open(&next_cfg);
+    if (!next) return XDESK_ERR_OPEN_FAILED;
+
+    /* The old output buffer must remain valid until the next encode.
+     * Keep the public handle and its atomic keyframe flag stable. */
+    avcodec_free_context(&ctx->avctx);
+    av_frame_free(&ctx->frame);
+    av_packet_free(&ctx->pkt);
+    ctx->avctx = next->avctx;
+    ctx->frame = next->frame;
+    ctx->pkt = next->pkt;
+    ctx->cfg = next->cfg;
+    ctx->caps = next->caps;
+    ctx->input_pix_fmt = next->input_pix_fmt;
+    ctx->produced_packet = 0;
+    free(next);
+    atomic_set_flag(&ctx->force_keyframe, 1);
+    return XDESK_OK;
 }
 
 XDESK_MEDIA_API int xdesk_enc_request_keyframe(XDeskEncContext *ctx) {

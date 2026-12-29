@@ -1,6 +1,6 @@
 # xdesk_media
 
-This C11 prototype is built separately from the production host. Windows uses MFT and FFmpeg CLI. Linux uses FFmpeg CLI or Wayland GStreamer.
+This C11 library is optional. Default builds retain their existing capture paths. Windows uses MFT and FFmpeg CLI. Linux uses FFmpeg CLI or Wayland GStreamer.
 
 ## Encoder validation (ABI 2)
 
@@ -8,7 +8,7 @@ This C11 prototype is built separately from the production host. Windows uses MF
 2. `xdesk_enc_open` opens a session with the selected backend. Unconsumed options and mismatched formats or dimensions fail initialization. Host memory accepts NV12. Hardware input requires a reference-counted `AVFrame` from the configured hardware pool.
 3. `xdesk_enc_get_caps` returns `XDESK_ERR_AGAIN` until a non-empty packet is received. Results describe only the current session. Validate sustained FPS, output color and latency separately on the target hardware.
 
-The requested VBV size is one frame of target bitrate rounded up, with a 64,000-bit minimum. A bitrate change returns `XDESK_ERR_UNSUPPORTED` and requires reopening. The optional reference invalidation hook is caller-provided.
+The requested VBV size is one frame of target bitrate rounded up, with a 64,000-bit minimum. For host-memory input, a bitrate change opens a replacement encoder on the same backend before swapping it in. Failure leaves the old encoder intact. Successful replacement resets caps until the first packet and requests a keyframe. Hardware pools and sessions with invalidation hooks return `XDESK_ERR_UNSUPPORTED` for a changed target. The optional reference invalidation hook is caller-provided.
 
 ## Building
 
@@ -25,6 +25,16 @@ cmake --build build/xdesk_media -j
 ```
 
 Output: `build/xdesk_media/libxdesk_media.so`
+
+For an experimental X11 Host built from the repository root with the library above and OpenH264 enabled, run
+
+```bash
+export CGO_LDFLAGS="-L$PWD/build/xdesk_media"
+export LD_LIBRARY_PATH="$PWD/build/xdesk_media:$LD_LIBRARY_PATH"
+(cd server && go build -tags xdesk_media -o ../build/xdesk-host ./cmd/xdesk-host)
+```
+
+Set `XDESK_MEDIA_X11=1` when launching this binary. The loader needs both shared libraries even with the switch off. This path captures the X11 root with GetImage, converts BGRX to NV12 on CPU and uses software AVC. It declines remote cursor, Wayland, AV1, HDR and 4:4:4. OpenH264 may skip frames for rate control. Live targets are coalesced to at most one reopen per second. Reopening can interrupt output. Verify actual received bitrate and stalls on a moving scene before rollout.
 
 ### Windows (MSVC + LGPL FFmpeg)
 

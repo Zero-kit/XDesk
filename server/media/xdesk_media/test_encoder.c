@@ -46,7 +46,7 @@ int main(void) {
         XDeskEncCaps caps;
         memset(&caps, 1, sizeof(caps));
         CHECK(xdesk_enc_get_caps(ctx, &caps) == XDESK_ERR_AGAIN && !caps.encoder.name[0]);
-        CHECK(xdesk_enc_set_bitrate(ctx, 999) == XDESK_ERR_UNSUPPORTED);
+        CHECK(xdesk_enc_set_bitrate(ctx, 0) == XDESK_ERR_INVALID_ARG);
         CHECK(xdesk_enc_set_bitrate(ctx, cfg.bitrate_kbps) == XDESK_OK);
         XDeskEncodedPacket pkt;
         CHECK(xdesk_enc_encode_nv12(ctx, y, 1, uv, 320, 0, &pkt) == XDESK_ERR_INVALID_ARG);
@@ -57,6 +57,16 @@ int main(void) {
         CHECK(caps.encoder.backend == cfg.prefer_backend && caps.encoder.codec == cfg.codec);
         CHECK(caps.width == cfg.width && caps.height == cfg.height && caps.fps == cfg.fps);
         CHECK(!caps.hdr10 && !caps.chroma_444 && caps.vbv_bits == rates[i].bits);
+        const uint8_t first = pkt.data[0];
+        CHECK(xdesk_enc_set_bitrate(ctx, 6000) == XDESK_OK);
+        CHECK(pkt.data[0] == first);
+        CHECK(xdesk_enc_get_caps(ctx, &caps) == XDESK_ERR_AGAIN);
+        CHECK(xdesk_enc_encode_nv12(ctx, y, 320, uv, 320, 1, &pkt) == XDESK_OK);
+        CHECK(pkt.is_keyframe && pkt.size && pkt.pts == 1);
+        CHECK(xdesk_enc_get_caps(ctx, &caps) == XDESK_OK);
+        CHECK(caps.vbv_bits == 6000000 / cfg.fps);
+        CHECK(xdesk_enc_set_bitrate(ctx, INT_MAX) == XDESK_ERR_INVALID_ARG);
+        CHECK(xdesk_enc_encode_nv12(ctx, y, 320, uv, 320, 2, &pkt) == XDESK_OK);
         xdesk_enc_close(ctx);
     }
     return 0;

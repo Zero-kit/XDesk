@@ -46,9 +46,14 @@ func listWindowsDrives() []remoteFSEntry {
 }
 
 func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
+	scope, ok := a.beginFS(ps, reqPath, "fs.list.res")
+	if !ok {
+		return
+	}
+	defer scope.close()
 	reqPath = strings.TrimSpace(reqPath)
 	if reqPath == "" {
-		if home := activeUserHomeDir(); home != "" {
+		if home := scope.home; home != "" {
 			reqPath = home
 		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
 			reqPath = home
@@ -131,8 +136,8 @@ func (r transferReader) Read(dst []byte) (int, error) {
 	return r.src.Read(dst)
 }
 
-func zipDirToTempFile(ctx context.Context, srcDir string, maxBytes int64) (string, int64, error) {
-	tmp, err := os.CreateTemp("", "xdesk-dir-*.zip")
+func zipDirToTempFile(ctx context.Context, srcDir, tempDir string, maxBytes int64) (string, int64, error) {
+	tmp, err := os.CreateTemp(tempDir, "xdesk-dir-*.zip")
 	if err != nil {
 		return "", 0, err
 	}
@@ -290,6 +295,14 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 		sendErr("path_missing")
 		return
 	}
+	scope, err := ps.fileRecv.access.enter(filePath)
+	if err != nil {
+		sendErr(err.Error())
+		return
+	}
+	defer scope.close()
+	dlCtx, stop := scope.watch(dlCtx)
+	defer stop()
 	filePath = filepath.Clean(strings.TrimSpace(filePath))
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -301,7 +314,15 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 	size := info.Size()
 	isDir := info.IsDir()
 	if isDir {
-		tmpZip, zipSize, zerr := zipDirToTempFile(dlCtx, filePath, maxTransferFileBytes)
+		tempDir := ""
+		if scope.home != "" {
+			tempDir = filepath.Join(scope.home, "AppData", "Local", "Temp")
+			if err := os.MkdirAll(tempDir, 0700); err != nil {
+				sendErr("zip_failed", err.Error())
+				return
+			}
+		}
+		tmpZip, zipSize, zerr := zipDirToTempFile(dlCtx, filePath, tempDir, maxTransferFileBytes)
 		if zerr != nil {
 			if zerr.Error() == "folder_too_large" || zerr.Error() == "zip_too_large" {
 				sendErr(zerr.Error())
@@ -435,6 +456,11 @@ func isRootPath(p string) bool {
 }
 
 func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
+	scope, ok := a.beginFS(ps, dir, "fs.mkdir.res")
+	if !ok {
+		return
+	}
+	defer scope.close()
 	dir = strings.TrimSpace(dir)
 	cleanName := sanitizeTransferFilename(name)
 	if dir == "" || cleanName == "" || cleanName == "." || cleanName == ".." {
@@ -461,6 +487,11 @@ func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
 }
 
 func (a *Agent) handleFSDelete(ps *peerSession, reqPath string) {
+	scope, ok := a.beginFS(ps, reqPath, "fs.op.res")
+	if !ok {
+		return
+	}
+	defer scope.close()
 	clean := filepath.Clean(strings.TrimSpace(reqPath))
 	if isRootPath(clean) {
 		a.auditFileResult(ps, "delete", false)
@@ -483,6 +514,11 @@ func (a *Agent) handleFSDelete(ps *peerSession, reqPath string) {
 }
 
 func (a *Agent) handleFSRename(ps *peerSession, reqPath, newName string) {
+	scope, ok := a.beginFS(ps, reqPath, "fs.op.res")
+	if !ok {
+		return
+	}
+	defer scope.close()
 	clean := filepath.Clean(strings.TrimSpace(reqPath))
 	safeName := sanitizeTransferFilename(newName)
 	if isRootPath(clean) || safeName == "" || safeName == "." || safeName == ".." {

@@ -29,7 +29,7 @@ func TestDownloadRateAndCancel(t *testing.T) {
 	if ctx.Err() == nil || len(ps.fsDownloads) != 0 {
 		t.Fatal("cancel")
 	}
-	if _, _, err := zipDirToTempFile(ctx, t.TempDir(), 512); err == nil {
+	if _, _, err := zipDirToTempFile(ctx, t.TempDir(), t.TempDir(), 512); err == nil {
 		t.Fatal("cancelled zip completed")
 	}
 }

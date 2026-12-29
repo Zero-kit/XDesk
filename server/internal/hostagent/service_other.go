@@ -12,8 +12,6 @@ func captureEncoderPreference(_ string) string { return "" }
 
 func EnableServiceInputDesktop(_ bool) {}
 
-func activeUserHomeDir() string { return "" }
-
 func canSendCtrlAltDel() bool { return false }
 
 func SendCtrlAltDel() bool { return false }

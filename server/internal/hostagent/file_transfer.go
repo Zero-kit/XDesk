@@ -22,6 +22,7 @@ const (
 )
 
 type fileReceiver struct {
+	access      fileAccess
 	mu          sync.Mutex
 	id          string
 	name        string
@@ -73,11 +74,10 @@ func sanitizeTransferFilename(name string) string {
 	return out
 }
 
-func resolveTargetDir(targetDir string) string {
+func resolveTargetDir(targetDir, home string) string {
 	if dir := strings.TrimSpace(targetDir); dir != "" {
 		return filepath.Clean(dir)
 	}
-	home := activeUserHomeDir()
 	if home == "" {
 		var err error
 		home, err = os.UserHomeDir()
@@ -153,6 +153,12 @@ func (fr *fileReceiver) cancel(id string) {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	if id == "" || fr.id == id {
+		scope, err := fr.access.enter(fr.tmpPath)
+		if err != nil {
+			fr.resetLocked(false)
+			return
+		}
+		defer scope.close()
 		fr.resetLocked(true)
 	}
 }
@@ -163,7 +169,12 @@ func (fr *fileReceiver) probe(name, targetDir string, size int64, sha256Hex stri
 	if !validTransferSHA(sha) || size <= 0 || size > maxTransferFileBytes {
 		return 0
 	}
-	dir := resolveTargetDir(targetDir)
+	scope, err := fr.access.enter(targetDir)
+	if err != nil {
+		return 0
+	}
+	defer scope.close()
+	dir := resolveTargetDir(targetDir, scope.home)
 	cleanName := sanitizeTransferFilename(name)
 	tmp := resumablePartPath(dir, cleanName, sha)
 	st, err := os.Lstat(tmp)
@@ -191,11 +202,16 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 	if !validTransferSHA(sha) {
 		return fmt.Errorf("file_checksum")
 	}
-	dir := resolveTargetDir(targetDir)
+	scope, err := fr.access.enter(targetDir)
+	if err != nil {
+		return err
+	}
+	defer scope.close()
+	dir := resolveTargetDir(targetDir, scope.home)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	dir, err := filepath.EvalSymlinks(dir)
+	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
 	}
@@ -286,6 +302,12 @@ func (fr *fileReceiver) addChunk(id string, index int, raw []byte) (done bool, s
 		fr.resetLocked(false)
 		return true, "", fmt.Errorf("file_invalid_size")
 	}
+	scope, err := fr.access.enter(fr.tmpPath)
+	if err != nil {
+		fr.resetLocked(false)
+		return true, "", err
+	}
+	defer scope.close()
 	if _, err := fr.file.Write(raw); err != nil {
 		fr.resetLocked(false)
 		return true, "", err

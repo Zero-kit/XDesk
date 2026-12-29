@@ -194,35 +194,6 @@ func startProcessOnDesktop(ctx context.Context, exe string, args []string, deskt
 	return stdoutR, stderrR, wait, nil
 }
 
-func queryActiveConsoleUserHomeDir() string {
-	sidRaw, _, _ := procWTSGetActiveConsole.Call()
-	sid := uint32(sidRaw)
-	if sid == 0xFFFFFFFF {
-		return ""
-	}
-	var tok windows.Token
-	if r, _, _ := procWTSQueryUserToken.Call(uintptr(sid), uintptr(unsafe.Pointer(&tok))); r == 0 || tok == 0 {
-		return ""
-	}
-	defer tok.Close()
-
-	var buf [512]uint16
-	size := uint32(len(buf))
-	if r, _, _ := procGetUserProfileDirectory.Call(uintptr(tok), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); r == 0 {
-		return ""
-	}
-	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
-}
-
-// activeUserHomeDir resolves the active console user's real profile directory
-// (e.g. C:\Users\Alice) instead of LocalSystem's systemprofile directory.
-func activeUserHomeDir() string {
-	if !serviceWorkerMode.Load() {
-		return ""
-	}
-	return queryActiveConsoleUserHomeDir()
-}
-
 func sessionLocked(sid uint32) bool {
 	// WTSINFOEXW Level 1's union is aligned to 8 bytes on Windows.
 	var info *struct{ Level, Padding, SessionID, State, Flags uint32 }

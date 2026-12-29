@@ -55,7 +55,7 @@ func startAutomaticAV1Probe(probe func() bool, budget time.Duration) (bool, func
 	case available := <-result:
 		return available, nil
 	case <-time.After(budget):
-		return false, func() bool { return <-result }
+		return false, sync.OnceValue(func() bool { return <-result })
 	}
 }
 
@@ -85,6 +85,13 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	if os.Getenv("XDESK_PARENT_PIPE") == "1" {
+		go func() {
+			var b [1]byte
+			_, _ = os.Stdin.Read(b[:])
+			cancel()
+		}()
+	}
 	var streamHint sync.Once
 	var hdr10Active atomic.Bool
 	preference := strings.ToLower(strings.TrimSpace(os.Getenv("XDESK_CODEC")))
@@ -196,7 +203,7 @@ func main() {
 	}()
 
 	title := fmt.Sprintf("XDesk — %s", *deviceName)
-	viewer.RunNativeUI(title, sess)
+	viewer.RunNativeUI(ctx, title, sess)
 	sess.Close()
 }
 

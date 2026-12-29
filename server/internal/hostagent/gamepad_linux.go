@@ -118,19 +118,31 @@ func openUInputGamepad(rumble bool) (*os.File, error) {
 }
 
 func configureUInput(f *os.File, rumble bool) error {
-	fd := f.Fd()
+	conn, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	ioctl := func(req, val uintptr) error {
+		var ioctlErr error
+		if err := conn.Control(func(fd uintptr) {
+			ioctlErr = ioctlInt(fd, req, val)
+		}); err != nil {
+			return err
+		}
+		return ioctlErr
+	}
 	for _, ev := range []uintptr{evKey, evAbs} {
-		if err := ioctlInt(fd, uiSetEvBit, ev); err != nil {
+		if err := ioctl(uiSetEvBit, ev); err != nil {
 			return err
 		}
 	}
 	for _, btn := range []uintptr{btnSouth, btnEast, btnNorth, btnWest, btnTL, btnTR, btnSelect, btnStart, btnMode, btnThumbL, btnThumbR} {
-		if err := ioctlInt(fd, uiSetKeyBit, btn); err != nil {
+		if err := ioctl(uiSetKeyBit, btn); err != nil {
 			return err
 		}
 	}
 	for _, ax := range []uintptr{absX, absY, absZ, absRX, absRY, absRZ, absHat0X, absHat0Y} {
-		if err := ioctlInt(fd, uiSetAbsBit, ax); err != nil {
+		if err := ioctl(uiSetAbsBit, ax); err != nil {
 			return err
 		}
 	}
@@ -147,10 +159,10 @@ func configureUInput(f *os.File, rumble bool) error {
 		if err := f.SetReadDeadline(time.Time{}); err != nil {
 			return err
 		}
-		if err := ioctlInt(fd, uiSetEvBit, evFF); err != nil {
+		if err := ioctl(uiSetEvBit, evFF); err != nil {
 			return err
 		}
-		if err := ioctlInt(fd, uiSetFFBit, ffRumble); err != nil {
+		if err := ioctl(uiSetFFBit, ffRumble); err != nil {
 			return err
 		}
 		udev.FFEffectsMax = ffEffectCount
@@ -174,7 +186,7 @@ func configureUInput(f *os.File, rumble bool) error {
 	if _, err := f.Write(raw); err != nil {
 		return err
 	}
-	return ioctlInt(fd, uiDevCreate, 0)
+	return ioctl(uiDevCreate, 0)
 }
 
 func (pads *linuxGamepads) openLocked(index int, open func(bool) (*os.File, error)) *os.File {

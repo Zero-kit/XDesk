@@ -132,11 +132,11 @@ export function ServerConnection({
         <span className="flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground">
           {!health ? <Globe aria-hidden className="size-3.5 shrink-0" /> :
             secure && !insecureCurrent ? <Lock aria-hidden className="size-3.5 shrink-0" /> :
-            <LockOpen role="img" aria-label={tr(insecureCurrent ? "serverInsecureHttpsWarning" : "serverCleartext")} className="size-3.5 shrink-0 text-warning-text dark:text-warning" />}
+            <LockOpen role="img" aria-label={tr(insecureCurrent ? "serverInsecureHttpsWarning" : "serverCleartext")} className="size-3.5 shrink-0 text-warning-text" />}
           <span className="break-all font-mono text-[11px]">{server}</span>
         </span>
         <div className="ml-auto flex items-center gap-1">
-          <span role="status" className={`inline-flex items-center gap-1.5 text-[11px] tabular-nums ${checking ? "text-muted-foreground" : health ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}`}>
+          <span role="status" className={`inline-flex items-center gap-1.5 text-[11px] tabular-nums ${checking ? "text-muted-foreground" : health ? "text-emerald-text" : "text-error-text"}`}>
             {checking ? <Loader2 aria-hidden className="size-3 motion-safe:animate-spin" /> :
               <span className={`size-1.5 rounded-full ${health ? "bg-online" : "bg-error dark:bg-hud-danger"}`} />}
             {checking ? tr("checking") : !health ? tr("offline") : health.rttMs == null ? tr("online") : tr("onlineMs", health.rttMs)}
@@ -194,12 +194,12 @@ export function ServerConnection({
                 />
               </label>
               {insecureTls && (
-                <p className="text-warning-text dark:text-warning">{tr("serverInsecureHttpsWarning")}</p>
+                <p className="text-warning-text">{tr("serverInsecureHttpsWarning")}</p>
               )}
             </div>
           )}
           {error && (
-            <div role="alert" className="text-error-text dark:text-hud-danger">
+            <div role="alert" className="text-error-text">
               <p>{tr(error)}</p>
               {fingerprint && <p className="break-all font-mono">SHA-256 {fingerprint}</p>}
             </div>
@@ -214,9 +214,9 @@ export function ServerConnection({
       ) : offline ? (
         <p className="text-muted-foreground">{tr(hint)}</p>
       ) : insecureCurrent ? (
-        <p className="text-warning-text dark:text-warning">{tr("serverInsecureHttpsWarning")}</p>
+        <p className="text-warning-text">{tr("serverInsecureHttpsWarning")}</p>
       ) : !secure && !loopback && (
-        <p className="text-warning-text dark:text-warning">{tr("serverCleartext")}</p>
+        <p className="text-warning-text">{tr("serverCleartext")}</p>
       )}
     </div>
   );

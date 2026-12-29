@@ -22,7 +22,8 @@ def build_manifests(pages, repo):
                 check_release({"tagName": tag, "isDraft": False, "isPrerelease": release["prerelease"],
                                "assets": uploaded}, tag, draft=False)
                 build_code, marker = android_build_marker(uploaded, tag)
-            except ValueError:
+            except ValueError as error:
+                print(f"Skipping published release {tag}: {str(error)!r}", file=sys.stderr)
                 continue
             # A rebuilt APK can leave several markers for the same build code.
             uploaded = [asset for asset in uploaded
@@ -31,6 +32,7 @@ def build_manifests(pages, repo):
             if release["html_url"] != f"{base}tag/{tag}" or any(
                 not asset["browser_download_url"].startswith(f"{base}download/{tag}/") for asset in uploaded
             ):
+                print(f"Skipping published release {tag}: unexpected release or asset URL", file=sys.stderr)
                 continue
             keys = ("name", "browser_download_url", "state", "updated_at", "size", "digest")
             assets = [{key: asset[key] for key in keys if key in asset} for asset in uploaded]
@@ -40,8 +42,8 @@ def build_manifests(pages, repo):
                 if line.startswith("<!-- xdesk-update: ") and line.endswith(" -->"):
                     try:
                         metadata = json.loads(line.removeprefix("<!-- xdesk-update: ").removesuffix(" -->"))
-                    except ValueError:
-                        pass
+                    except ValueError as error:
+                        print(f"Invalid update metadata for {tag}: {str(error)!r}", file=sys.stderr)
                     break
             if "\n### 更新内容\n" in body:
                 body = body.split("\n### 更新内容\n", 1)[1]

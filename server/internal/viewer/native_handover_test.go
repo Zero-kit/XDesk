@@ -22,6 +22,32 @@ func TestNativeRelayReopensImmediatelyAfterRetiredDirectDrop(t *testing.T) {
 	testNativeRelayHandover(t, true, false, true)
 }
 
+func TestReconnectOwnsPromotedRouteCleanup(t *testing.T) {
+	root := NewSession(Config{ParallelDirect: true}, Callbacks{})
+	child := NewSession(Config{}, Callbacks{})
+	root.begin(t.Context())
+	child.begin(root.ctx)
+	t.Cleanup(root.Close)
+	m := root.handover
+	m.trial, m.done = child, make(chan struct{})
+	m.active.Store(child)
+	m.failures = 2
+	root.Reconnect()
+	if child.ctx.Err() == nil || root.ctx.Err() != nil || !root.attempt.Load().switchRoute.Load() {
+		t.Fatal("manual reconnect did not stop the direct route and preserve the root")
+	}
+	select {
+	case <-root.reconnectCh:
+	default:
+		t.Fatal("manual reconnect did not request redial")
+	}
+	root.Reconnect()
+	root.completeNativeDirect(child, context.Canceled)
+	if root.routed() != root || m.trial != nil || m.failures != 0 || root.retryViaRelay.Load() || len(root.reconnectCh) != 0 {
+		t.Fatal("retiring direct route triggered a duplicate reconnect or automatic relay fallback")
+	}
+}
+
 func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 	t.Helper()
 	flags := byte(1)
@@ -236,12 +262,16 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 		trial.quicMu.Unlock()
 		t.Fatal(err)
 	}
-	for !trial.gotFirstFrame.Load() && ctx.Err() == nil {
+	if err := direct.WriteVideoFrame(delta, hevc); err != nil {
+		trial.quicMu.Unlock()
+		t.Fatal(err)
+	}
+	for trial.frameCounter.Load() < 2 && ctx.Err() == nil {
 		time.Sleep(time.Millisecond)
 	}
-	if !trial.gotFirstFrame.Load() || root.routed() != root {
+	if trial.frameCounter.Load() < 2 || root.routed() != root {
 		trial.quicMu.Unlock()
-		t.Fatal("expected an early keyframe while the relay is still active")
+		t.Fatal("candidate reader did not drain the IDR and delta while the relay was still active")
 	}
 	go root.cb.OnVideoFrame([]byte{0x25}, "H.264")
 	func() {
@@ -249,6 +279,7 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 		expectFrame(0x25)
 	}()
 	expectFrame(0x22)
+	expectFrame(0x24)
 	root.handover.mu.Lock()
 	baseline := root.handover.delay.relayMS
 	root.handover.mu.Unlock()
@@ -425,6 +456,43 @@ func TestNativeHandoverRetainsRelayUntilPresentation(t *testing.T) {
 	}
 	if root.routed() != root || m.warm != nil {
 		t.Fatal("candidate closure must restore the relay route")
+	}
+}
+
+func TestNativeHandoverCancelsCandidateWhenPromoteCannotSend(t *testing.T) {
+	root := NewSession(Config{ParallelDirect: true}, Callbacks{})
+	root.ctx, root.cancel = context.WithCancel(context.Background())
+	defer root.cancel()
+	root.connected.Store(true)
+	root.gotFirstFrame.Store(true)
+	root.mainDisplay.Store(true)
+	root.transportMode = "ws-relay"
+	root.relayWS = &relayWriter{queue: make(chan relayFrame, 2)}
+
+	child := NewSession(Config{}, Callbacks{})
+	child.ctx, child.cancel = context.WithCancel(root.ctx)
+	defer child.cancel()
+	child.transportMode = "quic" // No control stream, so stream.promote cannot send.
+	root.handover.trial = child
+	root.handover.profile = root.relayProfile()
+	root.promoteNativeDirect(root.attempt.Load(), child)
+
+	if child.ctx.Err() == nil || root.routed() != root {
+		t.Fatal("failed promotion must cancel the candidate and keep the relay active")
+	}
+	for _, want := range []bool{true, false} {
+		select {
+		case frame := <-root.relayWS.queue:
+			var got struct {
+				Type    string `json:"type"`
+				Standby bool   `json:"standby"`
+			}
+			if err := json.Unmarshal(frame.packet[1:], &got); err != nil || got.Type != "stream.standby" || got.Standby != want {
+				t.Fatalf("expected relay standby=%t, got %s", want, frame.packet[1:])
+			}
+		default:
+			t.Fatal("missing relay standby control")
+		}
 	}
 }
 

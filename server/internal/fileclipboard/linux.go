@@ -8,7 +8,7 @@ package fileclipboard
 int xdesk_file_clip_init(void);
 void xdesk_file_clip_claim(void);
 char *xdesk_file_clip_read(void);
-void xdesk_file_clip_service(void);
+int xdesk_file_clip_service(void);
 */
 import "C"
 
@@ -19,17 +19,19 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
 
 var xClipboard struct {
-	once  sync.Once
-	ready chan struct{}
-	jobs  chan func()
-	offer latestOffer[func()]
-	ok    bool
-	load  func() ([]string, error) // X11 thread only
+	once   sync.Once
+	ready  chan struct{}
+	jobs   chan func()
+	offer  latestOffer[func()]
+	ok     atomic.Bool
+	load   func() ([]string, error) // X11 thread only
+	active func() bool
 }
 
 func Available() bool {
@@ -43,7 +45,7 @@ func Available() bool {
 	})
 	select {
 	case <-xClipboard.ready:
-		return xClipboard.ok
+		return xClipboard.ok.Load()
 	case <-time.After(time.Second):
 		return false
 	}
@@ -51,6 +53,8 @@ func Available() bool {
 
 // X11 owners can update their selection without changing the owner window.
 func Sequence() uint64 { return 0 }
+
+func invalidateInactiveOffer() {} // checked on the X11 clipboard thread
 
 func ReadFiles() ([]string, bool) {
 	if !Available() {
@@ -92,7 +96,7 @@ func Offer(_ []string, active func() bool, load func() ([]string, error)) {
 	}
 	xClipboard.offer.post(active, func() {
 		if active() {
-			xClipboard.load = load
+			xClipboard.load, xClipboard.active = load, active
 			C.xdesk_file_clip_claim()
 		}
 	})
@@ -101,11 +105,9 @@ func Offer(_ []string, active func() bool, load func() ([]string, error)) {
 func runXClipboard() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	xClipboard.ok = C.xdesk_file_clip_init() != 0
+	xClipboard.ok.Store(C.xdesk_file_clip_init() != 0)
 	close(xClipboard.ready)
-	if !xClipboard.ok {
-		return
-	}
+	reconnectAt := time.Now().Add(time.Second)
 	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -115,14 +117,26 @@ func runXClipboard() {
 		case offer := <-xClipboard.offer.ready:
 			offer()
 		case <-ticker.C:
-			C.xdesk_file_clip_service()
+			if xClipboard.active != nil && !xClipboard.active() {
+				xClipboard.load, xClipboard.active = nil, nil
+			}
+			if xClipboard.ok.Load() {
+				if C.xdesk_file_clip_service() == 0 {
+					xClipboard.load, xClipboard.active = nil, nil
+					xClipboard.ok.Store(false)
+					reconnectAt = time.Now().Add(time.Second)
+				}
+			} else if !time.Now().Before(reconnectAt) {
+				xClipboard.ok.Store(C.xdesk_file_clip_init() != 0)
+				reconnectAt = time.Now().Add(time.Second)
+			}
 		}
 	}
 }
 
 //export xdeskXClipResolve
 func xdeskXClipResolve(gnome C.int) *C.char {
-	if xClipboard.load == nil {
+	if xClipboard.load == nil || xClipboard.active == nil || !xClipboard.active() {
 		return nil
 	}
 	paths, err := xClipboard.load()

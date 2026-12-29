@@ -21,6 +21,15 @@
     return YES;
 }
 
+- (NSString *)fallbackReason {
+    id value = self.metricsData[@"fallback_reason"];
+    return [value isKindOfClass:[NSString class]] ? value : nil;
+}
+
+- (CGFloat)preferredHeight {
+    return xdeskMetricsPanelHeight(self.fallbackReason.length > 0);
+}
+
 - (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh hdr10:(BOOL)hdr10 {
     self.hdr10 = hdr10;
     self.fallbackW = vw;
@@ -51,7 +60,6 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     (void)dirtyRect;
     NSRect b = self.bounds;
     CGFloat w = b.size.width;
-    CGFloat h = b.size.height;
 
     NSColor *cBg = [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:0.68];
     NSColor *cBorder = [NSColor colorWithSRGBRed:0.247 green:0.247 blue:0.275 alpha:1.0];
@@ -127,7 +135,7 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     [cSep setFill];
     NSRectFill(NSMakeRect(1.0, hdrH, w - 2.0, 1.0));
 
-    // --- 2x3 Metric Grid ---
+    // --- 3x3 Metric Grid ---
     CGFloat gridTop = hdrH + 10.0;
     CGFloat colW = (w - pad * 2.0) / 3.0;
     CGFloat rowH = 42.0;
@@ -168,12 +176,12 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
 
     // --- 30s Live FPS Sparkline Chart ---
     CGFloat chartTop = gridTop + rowH * 3.0 + 4.0;
-    NSString *fallback = m[@"fallback_reason"];
-    if ([fallback isKindOfClass:[NSString class]] && fallback.length) {
+    NSString *fallback = self.fallbackReason;
+    if (fallback.length) {
         drawMetricsText(fallback, NSMakeRect(pad, chartTop - 2, w - 2 * pad, 14), fontLbl, cMuted, NSTextAlignmentLeft);
-        chartTop += 16;
     }
-    NSRect chartRC = NSMakeRect(pad, chartTop, w - pad * 2.0, h - chartTop - 10.0);
+    NSRect chartRC = xdeskMetricsChartRect(b.size, pad, chartTop, fallback.length > 0);
+    if (NSHeight(chartRC) < 18 || NSWidth(chartRC) < 88) return;
     NSBezierPath *chartBox = [NSBezierPath bezierPathWithRoundedRect:chartRC xRadius:6.0 yRadius:6.0];
     [cSubtle setFill];
     [chartBox fill];

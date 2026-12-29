@@ -177,7 +177,7 @@ func DialAuthenticated(ctx context.Context, endpoints []string, certSHA256, auth
 	return winner, stream, nil
 }
 
-const clientWriteTimeout = 2 * time.Second
+const controlWriteTimeout = 2 * time.Second
 
 // WriteFramed writes the entire length-prefixed record in one call.
 // A short write must never leave the next record inside this one's payload.
@@ -194,7 +194,7 @@ func (w controlFrameWriter) Write(p []byte) (int, error) {
 func (cc *ClientConn) sendReliable(kind byte, payload []byte) error {
 	// Spend the same budget while waiting behind another writer. A stalled
 	// stream must not cost two more seconds for every queued input report.
-	deadline := time.Now().Add(clientWriteTimeout)
+	deadline := time.Now().Add(controlWriteTimeout)
 	cc.ctrlWriteMu.Lock()
 	if err := cc.ctx.Err(); err != nil {
 		cc.ctrlWriteMu.Unlock()
@@ -252,16 +252,28 @@ func (cc *ClientConn) acceptVideoLoop() {
 			cc.handleDrop(err)
 			return
 		}
-		id := cc.latestStreamID.Add(1)
-		cc.activeMu.Lock()
-		prev := cc.activeRecv
-		cc.activeRecv = stream
-		cc.activeMu.Unlock()
-		if prev != nil {
-			prev.CancelRead(0)
+		if cc.activateVideoStream(stream) {
+			go cc.readVideoStream(uint64(stream.StreamID()), stream)
 		}
-		go cc.readVideoStream(id, stream)
 	}
+}
+
+func (cc *ClientConn) activateVideoStream(stream quic.ReceiveStream) bool {
+	id := uint64(stream.StreamID())
+	cc.activeMu.Lock()
+	if cc.ctx.Err() != nil || (cc.activeRecv != nil && id <= cc.latestStreamID.Load()) {
+		cc.activeMu.Unlock()
+		stream.CancelRead(0)
+		return false
+	}
+	prev := cc.activeRecv
+	cc.activeRecv = stream
+	cc.latestStreamID.Store(id)
+	cc.activeMu.Unlock()
+	if prev != nil {
+		prev.CancelRead(0)
+	}
+	return true
 }
 
 func (cc *ClientConn) readVideoStream(id uint64, stream quic.ReceiveStream) {

@@ -59,6 +59,28 @@ func TestSmartMouseIgnoresTypingHide(t *testing.T) {
 	}
 }
 
+func TestSmartMouseKeepsLastPositionAcrossCaptureBoundsChange(t *testing.T) {
+	var d SmartMouseDetector
+	d.observe(cursorObservation{
+		bounds:       image.Rect(-1920, 0, 0, 1080),
+		CursorSample: CursorSample{X: -900, Y: 500, ClippedTinyRect: true},
+	}, 0)
+	visible := cursorObservation{
+		bounds:       image.Rect(0, 0, 1920, 1080),
+		CursorSample: CursorSample{X: 420, Y: 380, CursorShowing: true},
+		img:          CursorImage{Hash: "visible"},
+	}
+	for _, now := range []int64{8, 40} {
+		st, changed := d.observe(visible, now)
+		if changed || !st.Locked || st.X != -900 || st.Y != 500 {
+			t.Fatalf("capture change lost the last lock position at %d ms: %+v", now, st)
+		}
+	}
+	if st, changed := d.observe(visible, 48); !changed || st.Locked || st.X != 420 || st.Y != 380 {
+		t.Fatalf("unlock did not use the current cursor position: %+v", st)
+	}
+}
+
 func TestSmartMouseIgnoresIdleVideoHide(t *testing.T) {
 	var d SmartMouseDetector
 

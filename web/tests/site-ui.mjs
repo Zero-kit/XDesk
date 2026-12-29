@@ -18,7 +18,7 @@ try {
   }] });
   const html = readFileSync(new URL("../../site/index.html", import.meta.url), "utf8").replace(
     "<body>", '<body><script>document.body.dataset.initialTheme = document.documentElement.className;</script>',
-  );
+  ).replace("\nservices:\n", "\n# <span data-fixture> & sample\nservices:\n");
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin !== "http://localhost") return route.abort();
@@ -33,6 +33,7 @@ try {
   });
   await page.addInitScript(() => {
     localStorage.setItem("xdesk_site_theme", "dark");
+    Object.defineProperty(AbortSignal, "timeout", { value: undefined });
     Object.defineProperty(navigator, "clipboard", { value: {
       writeText: async value => { document.body.dataset.copied = value; },
     } });
@@ -54,9 +55,28 @@ try {
   }
   await page.evaluate(() => {
     navigator.clipboard.writeText = async () => { throw new Error("denied"); };
+    document.execCommand = command => {
+      if (command !== "copy" || !(document.activeElement instanceof HTMLTextAreaElement)) return false;
+      document.body.dataset.fallbackCopied = document.activeElement.value;
+      return true;
+    };
   });
   await copy.click();
+  assert.match(await page.locator("#toast").innerText(), /Copied to clipboard/);
+  assert.equal(await page.locator("body").getAttribute("data-fallback-copied"), 'sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"');
+  assert.equal(await page.locator("textarea").count(), 0);
+  assert.equal(await copy.evaluate(el => document.activeElement === el), true);
+  await page.evaluate(() => { document.execCommand = () => { throw new Error("denied"); }; });
+  await copy.click();
   assert.match(await page.locator("#toast").innerText(), /Clipboard unavailable/);
+  assert.equal(await page.locator("textarea").count(), 0);
+  for (const lang of ["zh", "en"]) {
+    await page.locator('[data-lang="' + lang + '"]').click();
+    await page.evaluate(() => navigate("docs", "deploy"));
+    const snippets = await page.locator("#doc-content pre").allTextContents();
+    assert.ok(snippets.some(snippet => snippet.includes("# <span data-fixture> & sample")));
+    assert.equal(await page.locator("#doc-content [data-fixture]").count(), 0);
+  }
   await page.locator('[data-nav="home"]').click();
   const wall = page.locator("#pane-wall img");
   const fallback = page.locator("#wall-fallback");
@@ -74,6 +94,34 @@ try {
   await page.getByText("XDesk-arm64.dmg").waitFor();
   await page.locator('[data-channel="preview"]').click();
   assert.match(await page.locator("#dl-ver-label").innerText(), /^v1\.2\.4-dev\./);
+  const timeout = await page.evaluate(async () => {
+    const { fetch, setTimeout, clearTimeout } = window;
+    let timer;
+    let aborted = false;
+    let cleared = false;
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 8000) return setTimeout(callback, delay, ...args);
+      timer = setTimeout(callback, 0, ...args);
+      return timer;
+    };
+    window.clearTimeout = id => {
+      if (id === timer && timer !== undefined) cleared = true;
+      clearTimeout(id);
+    };
+    window.fetch = (_, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+        reject(signal.reason);
+      }, { once: true });
+    });
+    try {
+      const releases = await loadManifest("stable");
+      return { aborted, cleared, releases };
+    } finally {
+      Object.assign(window, { fetch, setTimeout, clearTimeout });
+    }
+  });
+  assert.deepEqual(timeout, { aborted: true, cleared: true, releases: [] });
   for (const lang of ["zh", "en"]) {
     await page.locator('[data-lang="' + lang + '"]').click();
     for (const tab of ["home", "docs", "download"]) {

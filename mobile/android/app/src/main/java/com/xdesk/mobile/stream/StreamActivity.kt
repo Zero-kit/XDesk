@@ -568,12 +568,20 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         if (command == "display.extend") pendingWirelessDisplay = displayTabs.map { it.id }.toSet()
         displayBusy = true
+        val deadline = android.os.SystemClock.uptimeMillis() + 16_000L
         val check = object : Runnable {
             override fun run() {
                 if (session !== current) return
                 displayBusy = current.displayOperationPending()
-                if (displayBusy) mainHandler.postDelayed(this, 150)
-                else pendingWirelessDisplay = null
+                if (displayBusy && android.os.SystemClock.uptimeMillis() < deadline) {
+                    mainHandler.postDelayed(this, 150)
+                    return
+                }
+                if (displayBusy) {
+                    displayBusy = false
+                    Toast.makeText(this@StreamActivity, msgText(R.string.display_command_failed), Toast.LENGTH_SHORT).show()
+                }
+                pendingWirelessDisplay = null
             }
         }
         mainHandler.postDelayed(check, 150)

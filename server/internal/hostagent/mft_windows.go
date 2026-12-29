@@ -31,7 +31,6 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 	go func() {
 		runtime.LockOSThread()
 		syncInputDesktop()
-		procSetProcessDPIAware.Call()
 		hr, _, _ := procCoInitializeEx.Call(0, 0)
 		if e := checkHR("CoInitializeEx", hr); e != nil {
 			errCh <- e
@@ -96,6 +95,17 @@ var errResizeMFT = errors.New("reopen D3D capture at a different scale")
 var errReconfigureMFT = errors.New("reopen MFT with a lower bitrate cap")
 
 func (g *desktopGPU) tryEncoders(ctx context.Context, track SampleWriter, fps int, kbps *int, hevc bool) error {
+	for ctx.Err() == nil {
+		err := g.tryEncoderList(ctx, track, fps, kbps, hevc)
+		if err != errReconfigureMFT {
+			return err
+		}
+		// Re-enumerate fresh activation objects, retaining the D3D resources.
+	}
+	return ctx.Err()
+}
+
+func (g *desktopGPU) tryEncoderList(ctx context.Context, track SampleWriter, fps int, kbps *int, hevc bool) error {
 	attrs, e := mfAttributes()
 	if e != nil {
 		return e
@@ -138,16 +148,9 @@ func (g *desktopGPU) tryEncoders(ctx context.Context, track SampleWriter, fps in
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// Reuse the desktop duplication and D3D resources when a driver
-		// requires a new output media type to honor a tighter cap.
-		for {
-			e = g.encode(ctx, a, track, fps, kbps, codec, out.GuidSubtype)
-			if e == errResizeMFT {
-				return e
-			}
-			if e != errReconfigureMFT || ctx.Err() != nil {
-				break
-			}
+		e = g.encode(ctx, a, track, fps, kbps, codec, out.GuidSubtype)
+		if e == errResizeMFT || e == errReconfigureMFT {
+			return e
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -477,9 +480,20 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 		if (first || ready == 0 || pending > 0) && now.Sub(progress) > 3*time.Second {
 			return fmt.Errorf("hardware MFT stalled (input credits=%d, outstanding=%d)", ready, pending)
 		}
-		if ready == 0 || now.Sub(sent) < period {
+		untilFrame := period - now.Sub(sent)
+		if ready == 0 || untilFrame > 0 {
 			if kind == 0 {
-				time.Sleep(time.Millisecond)
+				delay := 4 * time.Millisecond // Poll briefly for credits or outstanding output.
+				if ready > 0 {
+					if pending == 0 {
+						delay = untilFrame
+					} else {
+						delay = min(delay, untilFrame)
+					}
+				}
+				if !waitHostContext(ctx, delay) {
+					return ctx.Err()
+				}
 			}
 			continue
 		}
@@ -495,6 +509,9 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 			meter.fresh.Add(1)
 		}
 		if !changed && g.serial == 0 {
+			if wait == 0 && !waitHostContext(ctx, 4*time.Millisecond) {
+				return ctx.Err()
+			}
 			continue
 		}
 		now = time.Now()
@@ -541,8 +558,8 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 			}
 		}
 		if !desktopDue(sent, now, changed, force) {
-			if wait == 0 {
-				time.Sleep(time.Millisecond)
+			if !waitHostContext(ctx, min(period, 4*time.Millisecond)) {
+				return ctx.Err()
 			}
 			continue
 		}

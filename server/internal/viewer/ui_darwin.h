@@ -13,6 +13,7 @@ void xdesk_viewer_set_initial_window(int x, int y, int w, int h, int has_pos, in
 extern void xdeskViewerSaveWindowState(int x, int y, int w, int h, int maximized);
 void xdesk_viewer_refresh_theme(int theme);
 void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio_enabled, int theme);
+void xdesk_viewer_close(void);
 int xdesk_played_audio(void);
 void xdesk_viewer_pcm(const int16_t *samples, int frames);
 extern int xdeskViewerCycleDisplay(void);
@@ -67,7 +68,6 @@ extern void xdeskViewerHidden(int hidden);
 extern void xdeskViewerPresented(uint64_t owner);
 extern void xdeskViewerOnAV1Backlog(uint64_t owner);
 extern void xdeskViewerOnRequestKeyframe(uint64_t owner);
-extern void xdeskViewerOnWindowClosed(void);
 extern void xdeskViewerOnDropFile(char *path);
 extern void xdeskViewerRefreshStream(void);
 extern int xdeskViewerSetPrivacyBlackout(int on);

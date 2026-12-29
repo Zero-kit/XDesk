@@ -6,16 +6,15 @@ package hostagent
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 
-static int xdesk_mac_cpu_ticks(unsigned long long *user, unsigned long long *sys, unsigned long long *idle, unsigned long long *nice) {
+static int xdesk_mac_cpu_ticks(natural_t ticks[CPU_STATE_MAX]) {
 	host_cpu_load_info_data_t cpu;
 	mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
 	if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&cpu, &count) != KERN_SUCCESS) {
 		return -1;
 	}
-	*user = cpu.cpu_ticks[CPU_STATE_USER];
-	*sys  = cpu.cpu_ticks[CPU_STATE_SYSTEM];
-	*idle = cpu.cpu_ticks[CPU_STATE_IDLE];
-	*nice = cpu.cpu_ticks[CPU_STATE_NICE];
+	for (int state = 0; state < CPU_STATE_MAX; state++) {
+		ticks[state] = cpu.cpu_ticks[state];
+	}
 	return 0;
 }
 
@@ -41,42 +40,44 @@ import "C"
 
 import "sync"
 
+type macCPUTicks [C.CPU_STATE_MAX]C.natural_t
+
 var (
-	macCPUMu    sync.Mutex
-	macPrevTot  uint64
-	macPrevIdle uint64
-	macHasPrev  bool
+	macCPUMu   sync.Mutex
+	macPrevCPU macCPUTicks
+	macHasPrev bool
 )
+
+func macCPUUsage(previous, current macCPUTicks) int {
+	// Mach's per-state ticks are 32-bit. Subtract before widening so each
+	// state independently wraps correctly.
+	var total, idle uint64
+	for state, tick := range current {
+		delta := uint64(uint32(tick) - uint32(previous[state]))
+		if state == C.CPU_STATE_IDLE {
+			idle = delta
+		}
+		total += delta
+	}
+	if total == 0 {
+		return -1
+	}
+	return int((total - idle) * 100 / total)
+}
 
 func CollectSystemMetrics() (cpuPercent, memPercent int) {
 	memPercent = int(C.xdesk_mac_mem_percent())
-	var u, s, i, n C.ulonglong
-	if C.xdesk_mac_cpu_ticks(&u, &s, &i, &n) != 0 {
-		return -1, memPercent
-	}
-	tot := uint64(u) + uint64(s) + uint64(i) + uint64(n)
-	idle := uint64(i)
-
 	macCPUMu.Lock()
 	defer macCPUMu.Unlock()
-	if !macHasPrev {
-		macPrevTot = tot
-		macPrevIdle = idle
-		macHasPrev = true
+	var current macCPUTicks
+	if C.xdesk_mac_cpu_ticks(&current[0]) != 0 {
 		return -1, memPercent
 	}
-	dt := tot - macPrevTot
-	di := idle - macPrevIdle
-	macPrevTot = tot
-	macPrevIdle = idle
-	if dt == 0 || di > dt {
-		return -1, memPercent
+	cpuPercent = -1
+	if macHasPrev {
+		cpuPercent = macCPUUsage(macPrevCPU, current)
 	}
-	cpuPercent = int(((dt - di) * 100) / dt)
-	if cpuPercent < 0 {
-		cpuPercent = 0
-	} else if cpuPercent > 100 {
-		cpuPercent = 100
-	}
+	macPrevCPU = current
+	macHasPrev = true
 	return cpuPercent, memPercent
 }

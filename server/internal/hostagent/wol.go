@@ -65,9 +65,7 @@ func sendWakeOnLAN(macStr string) error {
 			}
 		}
 	}
-	if len(routes) == 0 {
-		routes = append(routes, wolRoute{broadcast: net.IPv4bcast})
-	}
+	routes = append(routes, wolRoute{broadcast: net.IPv4bcast})
 	var lastErr error
 	sent := false
 	for _, route := range routes {

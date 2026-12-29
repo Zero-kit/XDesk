@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"net"
 	"os"
@@ -14,7 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestPortalPipeWireDescriptor(t *testing.T) {
+func newWaylandTestSocketPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -30,8 +32,12 @@ func TestPortalPipeWireDescriptor(t *testing.T) {
 		c.SetDeadline(time.Now().Add(time.Second))
 		return c.(*net.UnixConn)
 	}
-	p := &waylandPortal{conn: endpoint(pair[0]), granted: 1}
-	server := endpoint(pair[1])
+	return endpoint(pair[0]), endpoint(pair[1])
+}
+
+func TestPortalPipeWireDescriptor(t *testing.T) {
+	client, server := newWaylandTestSocketPair(t)
+	p := &waylandPortal{conn: client, granted: 1}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +70,81 @@ func TestPortalPipeWireDescriptor(t *testing.T) {
 	if n, err := file.Read(b[:]); err != nil || n != 1 || b[0] != 'X' {
 		t.Fatalf("missing portal FD %q: %v", b, err)
 	}
+}
+
+func TestPortalInputContinuesWhileDescriptorReplyIsPending(t *testing.T) {
+	client, server := newWaylandTestSocketPair(t)
+	p := &waylandPortal{conn: client, granted: 3}
+	result := make(chan error, 1)
+	go func() {
+		file, err := p.pipewireFD()
+		if file != nil {
+			_ = file.Close()
+		}
+		result <- err
+	}()
+	var buf [17]byte
+	if n, err := server.Read(buf[:]); err != nil || n != 1 || buf[0] != 'F' {
+		t.Fatalf("expected descriptor request, got %q: %v", buf[:n], err)
+	}
+	go p.send('K', 65, 0)
+	if n, err := server.Read(buf[:]); err != nil || n != len(buf) || buf[0] != 'K' {
+		t.Fatalf("input stalled while waiting for descriptor: %q, %v", buf[:n], err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	if _, _, err := server.WriteMsgUnix([]byte{'F'}, unix.UnixRights(int(reader.Fd())), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPortalSerializesInputAndDescriptorWrites(t *testing.T) {
+	client, server := newWaylandTestSocketPair(t)
+	p := &waylandPortal{conn: client, granted: 3}
+	inputDone, requestDone := make(chan struct{}), make(chan struct{})
+	p.writeMu.Lock()
+	go func() {
+		defer close(inputDone)
+		p.send('K', 65, 1)
+	}()
+	go func() {
+		defer close(requestDone)
+		file, _ := p.pipewireFD()
+		if file != nil {
+			_ = file.Close()
+		}
+	}()
+	var buf [17]byte
+	_ = server.SetReadDeadline(time.Now().Add(40 * time.Millisecond))
+	_, err := server.Read(buf[:])
+	p.writeMu.Unlock()
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("write escaped the shared lock: %v", err)
+	}
+	_ = server.SetDeadline(time.Now().Add(time.Second))
+	for range 2 {
+		n, err := server.Read(buf[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 1 && buf[0] == 'F' {
+			// A compositor rejection ends this test request without a file.
+			if _, err := server.Write([]byte{'E'}); err != nil {
+				t.Fatal(err)
+			}
+		} else if n != len(buf) || buf[0] != 'K' {
+			t.Fatalf("unexpected packet %q", buf[:n])
+		}
+	}
+	<-inputDone
+	<-requestDone
 }
 
 func TestWaylandCursorLockAndRestore(t *testing.T) {

@@ -1,3 +1,4 @@
+import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { desktopArch } from "./deviceOs.ts";
 import { tr } from "../i18n/index.ts";
 import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from "./platform.ts";
@@ -98,12 +99,12 @@ export type UpdateChannel = "stable" | "preview";
 const updateChannelKey = "xdesk_update_channel";
 
 export function getUpdateChannel(): UpdateChannel {
-  return typeof localStorage !== "undefined" && localStorage.getItem(updateChannelKey) === "preview"
+  return readBrowserStorage(updateChannelKey) === "preview"
     ? "preview" : "stable";
 }
 
 export function setUpdateChannel(channel: UpdateChannel) {
-  localStorage.setItem(updateChannelKey, channel);
+  writeBrowserStorage(updateChannelKey, channel);
 }
 
 type UpdateManifest = { schema: number; releases: GitHubReleaseResponse[] };
@@ -121,8 +122,10 @@ export function cachedUpdateManifest(channel: UpdateChannel): { fetchedAt: numbe
   }
 }
 
-function cacheUpdateManifest(channel: UpdateChannel, manifest: UpdateManifest) {
+function cacheUpdateManifest(channel: UpdateChannel, input: UpdateManifest | string) {
   try {
+    const manifest = typeof input === "string" ? JSON.parse(input) as UpdateManifest : input;
+    if (manifest?.schema !== 1 || !Array.isArray(manifest.releases)) return;
     localStorage.setItem(manifestKey(channel), JSON.stringify({ fetchedAt: Date.now(), manifest }));
   } catch {
     // A storage quota failure must not invalidate the fresh manifest.
@@ -135,7 +138,7 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
   try {
     if (isTauriRuntime()) {
       rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update", { preview: channel === "preview" });
-      if (rel.manifest) cacheUpdateManifest(channel, JSON.parse(rel.manifest));
+      if (rel.manifest) cacheUpdateManifest(channel, rel.manifest);
     } else {
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 8000);

@@ -42,6 +42,25 @@ test("forward rules cached before the protocol migration are fetched before use"
   }
 });
 
+test("an initial fetch failure surfaces an error and retries without a focus event", async () => {
+  let attempts = 0;
+  const close = openAccountSync("https://retry.example", "alice", {
+    fetch: async () => {
+      if (++attempts === 1) throw new Error("offline");
+      return snapshot(3, { theme: "dark" });
+    },
+    patch: async () => ({ sync_rev: 4 }),
+  });
+  try {
+    await until(() => accountSyncError() === "offline");
+    assert.equal(attempts, 1);
+    await until(() => accountSyncRevision() === 3);
+    assert.equal(accountSyncError(), "");
+    assert.equal(accountPreferenceFields().theme, "dark");
+    assert.equal(attempts, 2);
+  } finally { close(); }
+});
+
 test("a PATCH receipt does not skip a newer account snapshot", async () => {
   let data = snapshot(10, { theme: "dark", quality: "balanced" });
   const close = openAccountSync("https://desk.example/", "alice", {

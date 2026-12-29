@@ -5,6 +5,23 @@ import (
 	"time"
 )
 
+func TestHostABRRTTGapPreservesGrowthCooldown(t *testing.T) {
+	abr := newHostABR(15000)
+	now := time.Unix(1000, 0)
+	abr.excessDelay(25, now)
+	abr.holdGrowthUntil = now.Add(12 * time.Second)
+	if delay := abr.excessDelay(80, now.Add(6*time.Second)); delay != 0 {
+		t.Fatalf("stale RTT baseline gave %d ms of excess delay", delay)
+	}
+	if !abr.holdGrowthUntil.Equal(now.Add(12 * time.Second)) {
+		t.Fatal("an RTT gap cleared the congestion cooldown")
+	}
+	abr.resetFeedback()
+	if !abr.holdGrowthUntil.IsZero() {
+		t.Fatal("full feedback reset did not clear the cooldown")
+	}
+}
+
 func TestScaledEncodeSize(t *testing.T) {
 	tests := []struct {
 		name     string

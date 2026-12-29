@@ -1,6 +1,7 @@
 package hostagent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -111,8 +112,70 @@ type extensionManager struct {
 	users     map[*peerSession]bool
 	// A Windows session that requested a temporary desktop can switch away
 	// without destroying the tab. Only active selections override hotplug routing.
-	owners map[*peerSession]bool
-	manual map[uint32]*peerSession
+	owners    map[*peerSession]bool
+	manual    map[uint32]*peerSession
+	operation *displayMutation
+}
+
+// A topology mutation excludes other hardware writes and hotplug recovery.
+// Reading stable outputs and handing off ownership can continue while it waits.
+type displayMutation struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	pending uint32 // guarded by extensionManager.mu
+}
+
+func (a *Agent) beginDisplayMutation(ps *peerSession) *displayMutation {
+	m := &a.extension
+	m.mu.Lock()
+	if m.closed || ps.rootCtx.Err() != nil {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.operation != nil {
+		m.mu.Unlock()
+		a.displayNotice(ps, "extend_busy")
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ps.rootCtx)
+	op := &displayMutation{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	m.operation = op
+	m.mu.Unlock()
+	return op
+}
+
+func (m *extensionManager) finishMutation(op *displayMutation) {
+	op.cancel()
+	m.mu.Lock()
+	m.operation = nil
+	close(op.done)
+	m.mu.Unlock()
+}
+
+func (a *Agent) displayNotice(ps *peerSession, key string, args ...string) {
+	msg, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": key, "message_args": args})
+	a.sendCtrlJSON(ps, msg)
+}
+
+func awaitStableDisplay(ctx context.Context, id uint32, attempts int, requireStable, independent bool) (DisplayInfo, []DisplayInfo, bool) {
+	var check topology
+	for i := 0; i < attempts && ctx.Err() == nil; i++ {
+		displays, valid := displaySnapshot()
+		if valid && (!requireStable || check.stable(time.Now(), 0, displays, valid)) {
+			for _, d := range displays {
+				if d.ID == id && (!independent || !d.IsMain) && ctx.Err() == nil {
+					return d, displays, true
+				}
+			}
+		} else if requireStable && !valid {
+			check = topology{}
+		}
+		if !waitHostContext(ctx, 100*time.Millisecond) {
+			break
+		}
+	}
+	return DisplayInfo{}, nil, false
 }
 
 func (m *extensionManager) transferDisplays(from, to *peerSession) bool {
@@ -197,14 +260,18 @@ func (a *Agent) selectDisplay(ps *peerSession, id uint32) {
 	if ps.rootCtx.Err() != nil || m.closed {
 		return
 	}
-	for _, d := range ListDisplays() {
+	displays := ListDisplays()
+	for _, d := range displays {
 		if d.ID == id || id == 0 && d.IsMain {
+			if m.operation != nil && d.ID == m.operation.pending {
+				break
+			}
 			m.retain(ps, d.ID)
-			a.selectOutput(ps, d.ID)
+			a.selectOutput(ps, d.ID, displays)
 			return
 		}
 	}
-	a.sendDisplayList(ps)
+	a.sendDisplaySnapshot(ps, displays)
 }
 
 // Keep relay reads and heartbeats running while Windows enumerates the adapter.
@@ -218,12 +285,7 @@ func (a *Agent) requestExtensionMode(ps *peerSession, w, h, hz int, add bool, re
 			a.extendDisplay(ps, w, h)
 			return
 		}
-		m := &a.extension
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if !m.closed && ps.rootCtx.Err() == nil {
-			a.windowsExtension(ps, w, h, hz, add)
-		}
+		a.windowsExtension(ps, w, h, hz, add)
 	})
 }
 
@@ -248,26 +310,23 @@ func (a *Agent) runDisplayOperation(ps *peerSession, requestID string, operation
 }
 
 func (a *Agent) extendDisplay(ps *peerSession, width, height int) {
+	if runtime.GOOS != "darwin" {
+		a.displayNotice(ps, "extend_unsupported")
+		return
+	}
+	op := a.beginDisplayMutation(ps)
+	if op == nil {
+		return
+	}
 	m := &a.extension
+	defer m.finishMutation(op)
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || ps.rootCtx.Err() != nil {
+	id, automatic := m.owned, m.automatic
+	m.mu.Unlock()
+	if automatic != 0 {
+		a.displayNotice(ps, "extend_no_primary")
 		return
 	}
-	notify := func(text string, args ...string) {
-		b, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": text, "message_args": args})
-		a.sendCtrlJSON(ps, b)
-	}
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		notify("extend_unsupported")
-		return
-	}
-	if m.automatic != 0 {
-		notify("extend_no_primary")
-		return
-	}
-	width, height = extensionSize(width, height)
-	id := m.owned
 	if id == 0 {
 		displays := ListDisplays()
 		mainVirtual := false
@@ -281,62 +340,48 @@ func (a *Agent) extendDisplay(ps *peerSession, width, height int) {
 			}
 		}
 		if id == 0 && (mainVirtual || len(displays) == 0) {
-			notify("extend_no_primary")
+			a.displayNotice(ps, "extend_no_primary")
 			return
 		}
 	}
 	if id == 0 {
-		notify("extend_starting")
-		if runtime.GOOS == "windows" {
-			displayTransition.Store(true)
-			defer displayTransition.Store(false)
+		a.displayNotice(ps, "extend_starting")
+		if op.ctx.Err() != nil {
+			return
 		}
+		width, height = extensionSize(width, height)
 		var failure string
-		id, failure = createExtension(width, height, a.cfg.virtualHz())
+		id, failure = createExtension(op.ctx, width, height, a.cfg.virtualHz())
 		if id == 0 {
 			log.Printf("[display] extension creation failed: %s", failure)
-			notify(failure)
+			a.displayNotice(ps, failure)
 			a.sendDisplayList(ps)
 			return
 		}
-		m.owned = id
+		m.mu.Lock()
+		m.owned, op.pending = id, id
+		m.mu.Unlock()
 	}
-	if id != 0 {
-		var topologyCheck topology
-		attempts := 20
-		if runtime.GOOS == "windows" {
-			attempts = 60
-		}
-		for i := 0; i < attempts; i++ {
-			if ps.rootCtx.Err() != nil {
-				break
-			}
-			ds, valid := displaySnapshot()
-			if runtime.GOOS == "windows" && !topologyCheck.stable(time.Now(), 0, ds, valid) {
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-			for _, d := range ds {
-				if d.ID == id && !d.IsMain {
-					if runtime.GOOS == "windows" && id == m.owned {
-						m.pin(ps)
-					}
-					log.Printf("[display] selected extension id=%d size=%dx%d refresh=%d", id, d.Width, d.Height, d.RefreshRate)
-					m.retain(ps, id)
-					a.selectOutput(ps, id)
-					notify("extend_ready", strconv.Itoa(d.Width), strconv.Itoa(d.Height))
-					return
-				}
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+	d, displays, ok := awaitStableDisplay(op.ctx, id, 20, false, true)
+	m.mu.Lock()
+	if ok && !m.closed && op.ctx.Err() == nil {
+		op.pending = 0
+		m.retain(ps, id)
+		a.selectOutput(ps, id, displays)
+		m.mu.Unlock()
+		a.displayNotice(ps, "extend_ready", strconv.Itoa(d.Width), strconv.Itoa(d.Height))
+		return
 	}
-	if m.owned != 0 && !m.inUse() {
-		log.Printf("[display] no stable independent output for id=%d, rolling back: %+v", id, ListDisplays())
-		SetVirtualDisplay(false, 0, 0, 0)
+	rollback := m.owned == id && !m.inUse()
+	if rollback {
 		m.owned = 0
 	}
-	notify("extend_failed")
+	m.mu.Unlock()
+	if rollback {
+		log.Printf("[display] no stable independent output for id=%d, rolling back", id)
+		SetVirtualDisplay(false, 0, 0, 0)
+	}
+	a.displayNotice(ps, "extend_failed")
 	a.sendDisplayList(ps)
 }
 
@@ -378,52 +423,49 @@ func supportedExtensionMode(w, h, hz int) bool {
 }
 
 func (a *Agent) configureExtension(ps *peerSession, id uint32, w, h, hz int) {
-	m := &a.extension
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || ps.rootCtx.Err() != nil {
+	op := a.beginDisplayMutation(ps)
+	if op == nil {
 		return
 	}
-	notify := func(key string, args ...string) {
-		msg, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": key, "message_args": args})
-		a.sendCtrlJSON(ps, msg)
-	}
-	if (m.manual[id] == nil && (runtime.GOOS != "windows" || m.automatic != id || id == 0)) || !supportedExtensionMode(w, h, hz) {
-		notify("extend_mode_unavailable")
+	m := &a.extension
+	defer m.finishMutation(op)
+	m.mu.Lock()
+	available := m.manual[id] != nil || (runtime.GOOS == "windows" && m.automatic == id && id != 0)
+	m.mu.Unlock()
+	if !available || !supportedExtensionMode(w, h, hz) {
+		a.displayNotice(ps, "extend_mode_unavailable")
 		return
 	}
 	displayTransition.Store(true)
 	defer displayTransition.Store(false)
-	if !setManualMode(id, w, h, hz) {
-		notify("extend_mode_unavailable")
+	if op.ctx.Err() != nil || !setManualMode(id, w, h, hz) {
+		a.displayNotice(ps, "extend_mode_unavailable")
 		return
 	}
-	var check topology
-	for attempt := 0; attempt < 30; attempt++ {
-		displays, valid := displaySnapshot()
-		if check.stable(time.Now(), 0, displays, valid) {
-			for _, d := range displays {
-				if d.ID != id {
-					continue
-				}
-				for _, viewer := range a.displayPeers() {
-					viewer.capLock.Lock()
-					active := viewer.activeDisplayID
-					viewer.capLock.Unlock()
-					if active == id {
-						a.selectOutput(viewer, id)
-					} else {
-						a.sendDisplaySnapshot(viewer, displays)
-					}
-				}
-				notify("extend_mode_changed", strconv.Itoa(d.Width), strconv.Itoa(d.Height), strconv.Itoa(d.RefreshRate))
-				return
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
+	d, displays, ok := awaitStableDisplay(op.ctx, id, 30, true, false)
+	if !ok {
+		a.displayNotice(ps, "extend_mode_unconfirmed")
+		a.sendDisplayList(ps)
+		return
 	}
-	notify("extend_mode_unconfirmed")
-	a.sendDisplayList(ps)
+	for _, viewer := range a.displayPeers() {
+		m.mu.Lock()
+		if m.closed || op.ctx.Err() != nil {
+			m.mu.Unlock()
+			return
+		}
+		viewer.capLock.Lock()
+		active := viewer.activeDisplayID
+		viewer.capLock.Unlock()
+		if active == id {
+			a.selectOutput(viewer, id, displays)
+		}
+		m.mu.Unlock()
+		if active != id {
+			a.sendDisplaySnapshot(viewer, displays)
+		}
+	}
+	a.displayNotice(ps, "extend_mode_changed", strconv.Itoa(d.Width), strconv.Itoa(d.Height), strconv.Itoa(d.RefreshRate))
 }
 
 func remainingDisplay(displays []DisplayInfo, removed uint32) uint32 {
@@ -446,6 +488,11 @@ func remainingDisplay(displays []DisplayInfo, removed uint32) uint32 {
 func (a *Agent) removeExtension(ps *peerSession, id uint32) {
 	m := &a.extension
 	m.mu.Lock()
+	if m.operation != nil {
+		m.mu.Unlock()
+		a.displayNotice(ps, "extend_busy")
+		return
+	}
 	defer m.mu.Unlock()
 	if m.closed || ps.rootCtx.Err() != nil {
 		return
@@ -472,7 +519,7 @@ func (a *Agent) removeExtension(ps *peerSession, id uint32) {
 		active := viewer.activeDisplayID
 		viewer.capLock.Unlock()
 		if active == id {
-			a.selectOutput(viewer, target)
+			a.selectOutput(viewer, target, displays)
 		}
 	}
 	// Output selection can take time. Validate the fallback again immediately

@@ -7,6 +7,21 @@ import (
 	"unsafe"
 )
 
+func syncWinClipboardText(s *Session, text string) {
+	active := s.routed()
+	current := active.attempt.Load()
+	winUI.mu.Lock()
+	synced := current != nil && current == winUI.lastClipAttempt && text == winUI.lastClipText
+	winUI.mu.Unlock()
+	if synced || !active.SendClipboard(text) {
+		return
+	}
+	winUI.mu.Lock()
+	winUI.lastClipText = text
+	winUI.lastClipAttempt = current
+	winUI.mu.Unlock()
+}
+
 func syncWinClipboard(s *Session) {
 	sent := false
 	if s.routed().effectiveClipboard() == clipOff {
@@ -125,10 +140,10 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		s.SetCmdCtrlSwap(!s.routed().cmdCtrlSwap.Load())
 	case cmdScreenshot:
 		winUI.mu.Lock()
-		vhwnd := winUI.videoHwnd
+		renderer := winUI.renderer
 		winUI.mu.Unlock()
 		go func() {
-			s.reportScreenshot(captureWinScreenshot(vhwnd))
+			s.reportScreenshot(captureWinScreenshot(renderer))
 		}()
 	case cmdMetricsHUD:
 		mh := ensureWinMetricsHUD(hwnd)
@@ -236,6 +251,7 @@ func applyWinVideoCursor() {
 func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	winUI.mu.Lock()
 	s := winUI.sess
+	keys := winUI.keyQueue
 	mainHwnd := winUI.hwnd
 	locked := winUI.cursorLocked
 	autoLock := winUI.remoteWantsLock && winUI.mouseMode != "relative" && winUI.mouseMode != "absolute"
@@ -293,7 +309,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				return 0
 			}
 		}
-		if mainHwnd != 0 && (msg == wmLButtonDown || msg == wmRButtonDown || msg == wmMButtonDown) {
+		if mainHwnd != 0 && (msg == wmLButtonDown || msg == wmRButtonDown || msg == wmMButtonDown || msg == wmXButtonDown) {
 			procSetFocus.Call(mainHwnd)
 		}
 		if s != nil {
@@ -333,11 +349,13 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			} else if next == 0 {
 				procReleaseCapture.Call()
 			}
-			if locked {
-				s.SendMouseButtonRel(btn, down)
-			} else {
-				nx, ny := normalizedWinMouse(hwnd, lParam)
-				s.SendMouseButton(btn, down, nx, ny)
+			if keys != nil {
+				fields := map[string]any{"type": "mb", "btn": btn, "dn": down}
+				if !locked {
+					nx, ny := normalizedWinMouse(hwnd, lParam)
+					fields["has_xy"], fields["x"], fields["y"] = true, nx, ny
+				}
+				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendControlPacketIf(fields, valid) }})
 			}
 		}
 		return 0
@@ -347,6 +365,9 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		winUI.videoButtons = 0
 		winUI.mu.Unlock()
 		if stolen && !locked && s != nil {
+			if keys != nil {
+				keys.invalidate()
+			}
 			s.resetInputAsync()
 		}
 		return 0
@@ -354,18 +375,18 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		handleWinDropFiles(wParam, s)
 		return 0
 	case wmMouseWheel:
-		if s != nil && !winBarWheel(bar, lParam) {
+		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
 			delta := int(int16((wParam >> 16) & 0xffff))
 			if delta != 0 {
-				s.SendMouseWheel(delta)
+				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(0, delta, valid) }})
 			}
 		}
 		return 0
 	case wmMouseHWheel:
-		if s != nil && !winBarWheel(bar, lParam) {
+		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
 			delta := int(int16((wParam >> 16) & 0xffff))
 			if delta != 0 {
-				s.SendMouseWheelXY(delta, 0)
+				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(delta, 0, valid) }})
 			}
 		}
 		return 0
@@ -412,6 +433,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	}
 	winUI.mu.Lock()
 	s := winUI.sess
+	keys := winUI.keyQueue
 	locked := winUI.cursorLocked
 	clipOn := s != nil && s.routed().effectiveClipboard() != clipOff
 	fullScreen := winUI.fullscreen
@@ -570,21 +592,16 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		winAlignedCursor = nil
 		applyWinCursorLock(hwnd, false)
 		if s != nil {
+			if keys != nil {
+				keys.invalidate()
+			}
 			s.gamepadBlurred.Store(true)
 			s.resetInputAsync()
 		}
 	case wmActivate:
 		if (wParam&0xffff) != 0 && clipOn && s != nil {
 			if txt := readWinClipboardText(); txt != "" {
-				winUI.mu.Lock()
-				changed := txt != winUI.lastClipText
-				if changed {
-					winUI.lastClipText = txt
-				}
-				winUI.mu.Unlock()
-				if changed {
-					s.SendClipboard(txt)
-				}
+				syncWinClipboardText(s, txt)
 			}
 		}
 	case wmInput:
@@ -600,18 +617,18 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		}
 		// Foreground WM_INPUT requires DefWindowProc to clean up the handle.
 	case wmMouseWheel:
-		if s != nil && !winBarWheel(bar, lParam) {
+		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
 			delta := int(int16((wParam >> 16) & 0xffff))
 			if delta != 0 {
-				s.SendMouseWheel(delta)
+				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(0, delta, valid) }})
 			}
 		}
 		return 0
 	case wmMouseHWheel:
-		if s != nil && !winBarWheel(bar, lParam) {
+		if s != nil && keys != nil && !winBarWheel(bar, lParam) {
 			delta := int(int16((wParam >> 16) & 0xffff))
 			if delta != 0 {
-				s.SendMouseWheelXY(delta, 0)
+				keys.enqueueEvent(nativeInputEvent{pointer: func(valid func() bool) { s.sendMouseWheelIf(delta, 0, valid) }})
 			}
 		}
 		return 0
@@ -643,7 +660,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		if !isRepeat {
 			if vk == 0x56 && keyDown(0x11) && clipOn && s != nil { // Ctrl+V
 				if txt := readWinClipboardText(); txt != "" {
-					s.SendClipboard(txt)
+					syncWinClipboardText(s, txt)
 				} else if s.routed().clipboardImages() {
 					go func() {
 						if s.routed().clipboardImages() {
@@ -654,8 +671,8 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			}
 		}
 		isMod := vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C
-		if s != nil && vk > 0 && vk != 0xE5 && (!isRepeat || !isMod) {
-			s.SendKey(vk, true)
+		if keys != nil && vk > 0 && vk != 0xE5 && (!isRepeat || !isMod) {
+			keys.enqueue(vk, true)
 		}
 		return 0
 	case wmKeyUp, wmSysKeyUp:
@@ -670,8 +687,8 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 				vk = uint16(mapped)
 			}
 		}
-		if s != nil && vk > 0 && vk != 0xE5 {
-			s.SendKey(vk, false)
+		if keys != nil && vk > 0 && vk != 0xE5 {
+			keys.enqueue(vk, false)
 		}
 		return 0
 	case wmDropFiles:

@@ -33,6 +33,7 @@ interface WSRelayPlayerOptions {
   onControlMessage?: (rawText: string) => void;
   onStats?: (stats: WSRelayStats) => void;
   onAudioBlocked?: (message: MessageKey, autoplayBlocked?: boolean) => void;
+  onAudioGestureWait?: (waiting: boolean) => void;
   onError?: (message: string) => void;
   onClose?: () => void;
 }
@@ -67,7 +68,7 @@ export class WSRelayPlayer {
   private activeCodecLabel = "";
 
   constructor(private opts: WSRelayPlayerOptions) {
-    this.audio = new WSRelayAudioOutput(opts.audioEnabled, opts.onAudioBlocked);
+    this.audio = new WSRelayAudioOutput(opts.audioEnabled, opts.onAudioBlocked, opts.onAudioGestureWait);
     this.attachVideo(opts.canvas);
     this.handshakeTimer = window.setTimeout(() => this.failConnect(tr("relayUnavailable")), 10_000);
     void this.openSocket();
@@ -172,6 +173,32 @@ export class WSRelayPlayer {
     return this.audio.unlock();
   }
 
+  async captureFrame(): Promise<VideoFrame | null> {
+    if (this.closed) return null;
+    const worker = this.videoWorker;
+    if (!worker) return this.video?.captureFrame() ?? null;
+    return new Promise(resolve => {
+      const { port1, port2 } = new MessageChannel();
+      const finish = (frame: VideoFrame | null) => {
+        window.clearTimeout(timer);
+        port1.close();
+        if (this.closed || this.videoWorker !== worker) {
+          frame?.close();
+          resolve(null);
+        } else resolve(frame);
+      };
+      const timer = window.setTimeout(() => finish(null), 1500);
+      port1.onmessage = event => finish(event.data);
+      port1.onmessageerror = () => finish(null);
+      try {
+        worker.postMessage({ capture: port2 }, [port2]);
+      } catch {
+        port2.close();
+        finish(null);
+      }
+    });
+  }
+
   get bufferedAmount() { return this.ws?.bufferedAmount ?? 0; }
 
   sendCtrl(message: string | Uint8Array): boolean {
@@ -219,7 +246,6 @@ export class WSRelayPlayer {
     if (this.closed) return;
     this.close();
     this.opts.onError?.(message);
-    this.opts.onClose?.();
   }
 
   private async openSocket(): Promise<void> {
@@ -246,9 +272,11 @@ export class WSRelayPlayer {
     }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    let opened = false;
 
     ws.onopen = () => {
       if (this.closed) return;
+      opened = true;
       this.clearHandshakeTimer();
       this.startStatsLoop();
       this.opts.onOpen?.();
@@ -295,8 +323,11 @@ export class WSRelayPlayer {
     };
 
     ws.onerror = () => {
-      if (!this.closed) {
-        this.opts.onError?.(tr("relayUnavailable"));
+      if (this.closed) return;
+      if (!opened) this.failConnect(tr("relayUnavailable"));
+      else {
+        this.close();
+        this.opts.onClose?.();
       }
     };
 

@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AVFoundation -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
+#cgo LDFLAGS: -framework AVFoundation -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework ImageIO -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -16,7 +16,6 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
-	"time"
 	"unsafe"
 
 	"xdesk/server/internal/stream"
@@ -141,7 +140,10 @@ func renderNativeDisplays(tabs []DisplayTab) {
 		Modes     []DisplayMode `json:"modes"`
 	}
 	s := currentMacViewerSession()
-	control := s != nil && !s.ViewOnly()
+	if s == nil {
+		return
+	}
+	control := !s.ViewOnly()
 	segments := make([]segment, len(tabs))
 	for i, t := range tabs {
 		label := t.Name
@@ -191,7 +193,9 @@ func xdeskViewerClipboardMode() C.int {
 //export xdeskViewerSetClipboardMode
 func xdeskViewerSetClipboardMode(mode C.int) {
 	s := currentMacViewerSession()
-	s.changeNativeClipboardMode(int(mode))
+	if s != nil {
+		s.changeNativeClipboardMode(int(mode))
+	}
 }
 
 //export xdeskViewerOnClipboard
@@ -236,6 +240,9 @@ func xdeskViewerOnShortcut(combo *C.char) {
 //export xdeskViewerRemoteShortcuts
 func xdeskViewerRemoteShortcuts() *C.char {
 	s := currentMacViewerSession()
+	if s == nil {
+		return nil
+	}
 	items := s.NativeShortcuts()
 	if len(items) == 0 {
 		return nil
@@ -290,15 +297,6 @@ func xdeskViewerOnRequestKeyframe(id C.uint64_t) {
 	if _, owner := macFrameOwner(id); owner.source != nil {
 		owner.source.droppedFrames.Add(1)
 		owner.source.requestDecoderKeyframe()
-	}
-}
-
-//export xdeskViewerOnWindowClosed
-func xdeskViewerOnWindowClosed() {
-	s := currentMacViewerSession()
-	if s != nil {
-		// AppKit terminates the process as soon as this callback returns.
-		waitForShutdown(250*time.Millisecond, s.Close)
 	}
 }
 
@@ -427,7 +425,10 @@ func SetNativeVideoRotation(degrees int) {
 	C.xdesk_viewer_set_rotation(C.int(degrees))
 }
 
-func RunNativeUI(title string, s *Session) {
+func RunNativeUI(ctx context.Context, title string, s *Session) {
+	if ctx.Err() != nil {
+		return
+	}
 	if s == nil {
 		return
 	}
@@ -470,6 +471,7 @@ func RunNativeUI(title string, s *Session) {
 	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
 		C.xdesk_viewer_refresh_theme(C.int(theme))
 	})
+	defer context.AfterFunc(ctx, func() { C.xdesk_viewer_close() })()
 	C.xdesk_viewer_run(cTitle, clipboardLabels, audio, C.int(initialTheme))
 }
 

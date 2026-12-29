@@ -177,8 +177,9 @@ func TestMacVirtualDisplayLive(t *testing.T) {
 			t.Fatal("recovery screen missing")
 		}
 		a.extension.automatic = id
-		a.selectOutput(p, id)
-		a.selectOutput(q, id)
+		displays := ListDisplays()
+		a.selectOutput(p, id, displays)
+		a.selectOutput(q, id, displays)
 		waitLive(t, "both ready for automatic recovery", func() bool { return liveFrame(p, id) && liveFrame(q, id) })
 	}()
 	waitLive(t, "automatic return", func() bool { return liveFrame(p, main) && liveFrame(q, main) && len(ListDisplays()) == 1 })

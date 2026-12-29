@@ -220,14 +220,16 @@ export function App() {
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow || !preferenceScope) return;
     let active = true;
+    const token = getStoredToken();
+    const stillCurrent = () => active && token === getStoredToken() && syncServer === getServerBaseUrl();
     setDesktopIdentityError("");
     void loadDesktopDeviceIdentity(preferenceScope).then(identity => {
-      if (active) setDesktopIdentity({ scope: preferenceScope, identity });
+      if (stillCurrent()) setDesktopIdentity({ scope: preferenceScope, identity });
     }).catch(error => {
-      if (active) setDesktopIdentityError(error instanceof Error ? error.message : String(error));
+      if (stillCurrent()) setDesktopIdentityError(error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
-  }, [mode, isSubWindow, preferenceScope]);
+  }, [mode, isSubWindow, preferenceScope, syncServer]);
   const localDeviceId = mode === "desktop" ? desktopIdentity?.id ?? "" : getOrCreateLocalDeviceId(preferenceScope);
   const localOnline = localDeviceId && deviceListStatus === "ready" ? devices.find(d => d.id === localDeviceId)?.online ?? null : null;
   const hostState = hostStatus(hostConfig.allow_remote_control, hostRunning, localOnline);
@@ -319,6 +321,7 @@ export function App() {
     const sock = new SignalingSocket("controller");
     setProtocolMismatch(false);
     sock.onMessage((msg) => {
+      if (!currentAccount()) return;
       if (msg.type === "protocol.error") {
         setProtocolMismatch(true);
       } else if (msg.type === "ws.ready") {
@@ -333,7 +336,7 @@ export function App() {
       } else if (msg.type === "device.update_policy") {
         void updatePolicies.refresh();
         window.dispatchEvent(new Event("xdesk:update-task"));
-      } else if (msg.type === "device.status" && currentAccount()) {
+      } else if (msg.type === "device.status") {
         if (msg.privacy_active && msg.device_id) hidePreview(msg.device_id);
         if (!isSubWindow && document.hidden) return;
         statusRefresh ??= window.setTimeout(() => {
@@ -385,7 +388,7 @@ export function App() {
     };
     window.addEventListener("storage", refreshPrefs);
     return () => window.removeEventListener("storage", refreshPrefs);
-  }, [streamDeviceId]);
+  }, [isSubWindow]);
 
   const handlePrefsChange = (next: ControllerPreferences) => {
     saveControllerPrefs(prefs, next);
@@ -442,6 +445,9 @@ export function App() {
     setAboutRequest(0);
     setSyncReady(false);
     setSyncError("");
+    setProtocolMismatch(false);
+    setDesktopIdentityError("");
+    hostSettingsStore.clearError();
     setTheme(getSavedTheme());
     resetDevices();
     ++iceRequest.current;
@@ -646,9 +652,9 @@ export function App() {
         guideNeedsAttention={mode === "desktop" && hostConfig.allow_remote_control && (hostState === "stopped" || hostState === "offline" || hostNeedsSetup || serviceSyncFailed)}
       >
         {hostSettingsStore.error && (activeTab === "local-host" || activeTab === "guide") && (
-          <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger">{tr(hostSettingsStore.error)}</p>
+          <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text">{tr(hostSettingsStore.error)}</p>
         )}
-        {(protocolMismatch || syncError) && <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger">{protocolMismatch ? tr("protocolMismatch") : tr("operationFailed", syncError)}</p>}
+        {(protocolMismatch || syncError) && <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text">{protocolMismatch ? tr("protocolMismatch") : tr("operationFailed", syncError)}</p>}
         <PageBoundary key={activeTab}>
           <div className="animate-page-enter">
             {activeTab === "devices" && (
@@ -678,6 +684,7 @@ export function App() {
             {activeTab === "audit" && <AuditLogsPage />}
             {activeTab === "account" && (
               <AccountPage
+                key={user.id}
                 aboutRequest={aboutRequest}
                 user={user}
                 serverVersion={health?.version}

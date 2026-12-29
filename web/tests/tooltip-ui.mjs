@@ -6,7 +6,7 @@ import { join } from "node:path";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
-  const page = await browser.newPage({ hasTouch: true, locale: "en-US", viewport: { width: 360, height: 540 } });
+  const page = await browser.newPage({ hasTouch: true, locale: "en-US", colorScheme: "light", viewport: { width: 360, height: 540 } });
   page.setDefaultTimeout(3000);
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
@@ -50,6 +50,11 @@ try {
   await first.hover();
   assert.equal(await tip.count(), 1);
   assert.equal(await tip.locator("kbd").innerText(), "Ctrl+K");
+  const keyColors = await tip.locator("kbd").evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.color, style.backgroundColor];
+  });
+  assert.notEqual(...keyColors, "Shortcut text must contrast with its HUD key background in light mode");
   assert.match(await first.getAttribute("aria-describedby"), /^existing .+/);
   const top = await tip.boundingBox();
   assert.ok(top.x >= 8 && top.y >= (await first.boundingBox()).height);

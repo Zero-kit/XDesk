@@ -55,17 +55,17 @@ void *xdesk_pad_open(int slot, const uint8_t *descriptor, int size, uintptr_t to
             *length = n;
             return kIOReturnSuccess;
         });
-        // Cancellation is asynchronous. Both the CF object and the Go handle
-        // must outlive every report, including one in flight at disconnect.
-        IOHIDUserDeviceSetCancelHandler(device, ^{
-            xdeskPadReleased(token);
-            CFRelease(device);
-        });
         return device;
     }
 }
 
-void xdesk_pad_activate(void *device) {
+void xdesk_pad_activate(void *device, uintptr_t token) {
+    // After activation the device and Go handle must survive every report,
+    // including callbacks that are still in flight when the pad is closed.
+    IOHIDUserDeviceSetCancelHandler(device, ^{
+        xdeskPadReleased(token);
+        CFRelease(device);
+    });
     IOHIDUserDeviceActivate(device);
 }
 
@@ -73,6 +73,11 @@ int xdesk_pad_input(void *device, const uint8_t *data, int size) {
     return IOHIDUserDeviceHandleReportWithTimeStamp(device, mach_absolute_time(), data, size);
 }
 
-void xdesk_pad_close(void *device) {
-    IOHIDUserDeviceCancel(device);
+void xdesk_pad_close(void *device, uintptr_t token, int active) {
+    if (active) {
+        IOHIDUserDeviceCancel(device);
+    } else {
+        CFRelease(device);
+        xdeskPadReleased(token);
+    }
 }

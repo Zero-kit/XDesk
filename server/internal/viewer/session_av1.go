@@ -24,14 +24,18 @@ type av1Display struct {
 }
 
 func (d *av1Display) targetFPS(fps int) int {
+	refresh := 0
+	if d != nil {
+		refresh = d.refresh
+	}
 	if fps <= 0 {
-		if d.refresh <= 1 {
+		if refresh <= 1 {
 			return 60
 		}
 		fps = 120
 	}
-	if d.refresh > 1 {
-		return min(fps, d.refresh)
+	if refresh > 1 {
+		return min(fps, refresh)
 	}
 	return fps
 }
@@ -71,7 +75,7 @@ const av1UnsupportedDisplay = ^uint32(0)
 func (a *av1Capability) blocked(fps int) uint32 {
 	display := a.display.Load()
 	target := display.targetFPS(fps)
-	if display.maxFPS != 0 && target > display.maxFPS {
+	if display != nil && display.maxFPS != 0 && target > display.maxFPS {
 		return av1UnsupportedDisplay
 	}
 	if limit := a.overload.Load(); limit != nil && target > limit.fps {
@@ -90,14 +94,17 @@ func (s *Session) usesAutomaticCodec() bool {
 // the pair atomically also keeps a pending probe on the same capability view.
 func (s *Session) SetAV1Display(maxFPS, refresh int) {
 	active := s.routed()
+	if active.av1 == nil {
+		return
+	}
 	want := av1Display{maxFPS, refresh}
-	if *active.av1.display.Load() == want {
+	if cur := active.av1.display.Load(); cur != nil && *cur == want {
 		return
 	}
 	before := active.autoAV1Candidate()
 	active.av1.display.Store(&want)
 	active.configureMouse()
-	if active.usesAutomaticCodec() && before != active.autoAV1Candidate() {
+	if active.av1.root != nil && active.usesAutomaticCodec() && before != active.autoAV1Candidate() {
 		active.recheckAV1(s.VideoOwner())
 	}
 }

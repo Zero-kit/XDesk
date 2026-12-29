@@ -164,7 +164,7 @@ export function GlobalTooltip() {
           >
             <div className="flex flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
               <span className="min-w-0 flex-[1_1_90px] whitespace-pre-wrap">{hint.text}</span>
-              {hint.shortcut && <kbd className="shrink-0 max-w-full rounded border border-hud-border bg-muted px-1 font-mono text-[10px]">{hint.shortcut}</kbd>}
+              {hint.shortcut && <kbd className="shrink-0 max-w-full rounded border border-hud-border bg-hud-border px-1 font-mono text-[10px]">{hint.shortcut}</kbd>}
             </div>
           </Tooltip.Content>
         </Tooltip.Portal>

@@ -13,6 +13,7 @@ interface StreamStageOverlayProps {
   connState: ConnState;
   connStage: string;
   connError: string;
+  recoveryHint?: string;
   dragOverFile: boolean;
   transportMode: "p2p" | "ws-relay";
   videoRotation: number;
@@ -32,6 +33,7 @@ export function StreamStageOverlay({
   connState,
   connStage,
   connError,
+  recoveryHint,
   dragOverFile,
   transportMode,
   videoRotation,
@@ -48,7 +50,7 @@ export function StreamStageOverlay({
   const rotatedStyle =
     videoRotation === 90 || videoRotation === 270
       ? {
-          width: "100vh",
+          width: "100dvh",
           height: "100vw",
           left: "50%",
           top: "50%",
@@ -158,7 +160,7 @@ export function StreamStageOverlay({
           onClick={(e) => e.stopPropagation()}
         >
           <div className="max-w-sm w-full max-h-full overflow-y-auto bg-hud-surface border border-hud-border rounded-xl p-6 text-center text-hud-text flex flex-col items-center gap-4 shadow-sm">
-            <div className="w-10 h-10 rounded-full bg-hud-border border border-hud-border flex items-center justify-center">
+            <div className="w-10 h-10 rounded-full bg-white/5 border border-hud-border flex items-center justify-center">
               <Monitor className={`w-5 h-5 ${connState === "error" ? "text-hud-danger" : "text-online animate-pulse"}`} />
             </div>
             <div className="max-w-full [overflow-wrap:anywhere] flex flex-col gap-1">
@@ -168,6 +170,9 @@ export function StreamStageOverlay({
               <InlineFeedback tone={connState === "error" ? "error" : "info"} className="text-[13px]">
                 {connState === "connecting" ? connStage : connError || tr("connectionFailed")}
               </InlineFeedback>
+              {connState === "error" && recoveryHint && (
+                <p className="text-xs text-hud-muted">{recoveryHint}</p>
+              )}
             </div>
             <div className="flex flex-wrap justify-center items-center gap-2">
               {connState === "error" && (

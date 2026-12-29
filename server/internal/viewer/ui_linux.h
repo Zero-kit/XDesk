@@ -19,6 +19,7 @@ void xdesk_linux_set_stream_hint(const uint8_t *rgba);
 #define XD_VIEW_H 26
 
 void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels);
+void xdesk_linux_close(void);
 enum { XD_CODEC_H264, XD_CODEC_HEVC, XD_CODEC_AV1 };
 int xdesk_linux_supports_av1(void);
 // -1 means a delta was dropped and a refresh is needed. A positive result

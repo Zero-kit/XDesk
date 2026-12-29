@@ -3,6 +3,7 @@
 package hostagent
 
 import (
+	"context"
 	"hash/crc32"
 	"log"
 	"runtime"
@@ -27,8 +28,9 @@ var (
 	closeDevice  = cfgMgr.NewProc("SwDeviceClose")
 	changeMode   = user32.NewProc("ChangeDisplaySettingsExW")
 	vddMu        sync.Mutex
-	vddDevices   sync.Map // output ID -> *virtualDevice
-	vddID        uint32   // automatic display
+	vddDevices   sync.Map          // output ID -> *virtualDevice
+	vddSlots     [4]*virtualDevice // Reserved until the software handle is closed.
+	vddAutomatic *virtualDevice
 
 	onCreated = syscall.NewCallback(func(handle, hr, context uintptr, id *uint16) uintptr {
 		if int32(hr) >= 0 && id != nil {
@@ -63,6 +65,10 @@ type virtualDevice struct {
 	slot        int
 	automatic   bool
 	handle      uintptr
+	id          uint32
+	cancel      context.CancelFunc
+	done        chan struct{}
+	ready       bool // guarded by vddMu
 }
 
 const baseVDDInstance = "XDeskVirtualDisplay"
@@ -227,10 +233,12 @@ func applyVirtualMode(name string, w, h, hz int) {
 
 // Desktop Duplication loses access during PnP changes. Do not reopen it on
 // the transient clone or fallback resolution seen while Windows reconfigures.
-func waitForWindowsLayout() {
+func waitForWindowsLayout(ctx context.Context) {
 	var state topology
 	for i := 0; i < 30; i++ {
-		time.Sleep(100 * time.Millisecond)
+		if !waitHostContext(ctx, 100*time.Millisecond) {
+			return
+		}
 		ds, ok := displaySnapshot()
 		if state.stable(time.Now(), 0, ds, ok && len(ds) > 0) {
 			return
@@ -238,40 +246,73 @@ func waitForWindowsLayout() {
 	}
 }
 
-func createExtension(w, h, hz int) (uint32, string) {
+func createExtension(ctx context.Context, w, h, hz int) (uint32, string) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return 0, "extend_permission"
 	}
-	return newWindowsDisplay(w, h, hz, true)
+	return newWindowsDisplay(ctx, w, h, hz, true)
 }
 
 func closeExtension(id uint32) {
 	vddMu.Lock()
-	defer vddMu.Unlock()
-	closeWindowsDisplay(id)
+	for _, dev := range vddSlots {
+		if dev != nil && dev.id == id {
+			closeNow := cancelWindowsDisplayLocked(dev)
+			vddMu.Unlock()
+			if closeNow {
+				releaseWindowsDisplay(dev)
+			}
+			return
+		}
+	}
+	vddMu.Unlock()
 }
 
-func closeWindowsDisplay(id uint32) {
-	if value, ok := vddDevices.LoadAndDelete(id); ok {
-		closeDevice.Call(value.(*virtualDevice).handle)
+// Cancel pending setup immediately. The creator still owns its handle until
+// it exits any native call. A published device is removed before it is closed.
+func cancelWindowsDisplayLocked(dev *virtualDevice) bool {
+	dev.cancel()
+	if vddAutomatic == dev {
+		vddAutomatic = nil
 	}
+	if !dev.ready {
+		return false
+	}
+	dev.ready = false
+	vddDevices.Delete(dev.id)
+	return true
+}
+
+func releaseWindowsDisplay(dev *virtualDevice) {
+	if dev.handle != 0 {
+		closeDevice.Call(dev.handle)
+	}
+	vddMu.Lock()
+	vddDevices.Delete(dev.id)
+	if vddAutomatic == dev {
+		vddAutomatic = nil
+	}
+	vddSlots[dev.slot-1] = nil
+	vddMu.Unlock()
 }
 
 func SetVirtualDisplay(enabled bool, w, h, hz int) uint32 {
-	vddMu.Lock()
-	if !enabled {
-		closeWindowsDisplay(vddID)
-		vddID = 0
-		vddMu.Unlock()
-		return 0
-	}
-	id := vddID
-	vddMu.Unlock()
-	if id != 0 {
+	return setWatchedVirtualDisplay(context.Background(), enabled, w, h, hz)
+}
+
+func setWatchedVirtualDisplay(ctx context.Context, enabled bool, w, h, hz int) uint32 {
+	if enabled {
+		id, _ := newWindowsDisplay(ctx, w, h, hz, false)
 		return id
 	}
-	id, _ = newWindowsDisplay(w, h, hz, false)
-	return id
+	vddMu.Lock()
+	dev := vddAutomatic
+	closeNow := dev != nil && cancelWindowsDisplayLocked(dev)
+	vddMu.Unlock()
+	if closeNow {
+		releaseWindowsDisplay(dev)
+	}
+	return 0
 }
 
 // Only move an identified XDesk output. Do not change the global projection
@@ -306,33 +347,68 @@ func attachExtension(name string, w, h, hz int) bool {
 
 // Keep the default SwDeviceLifetimeHandle. Windows removes this node even
 // when a service worker is terminated without running its Go defers.
-func newWindowsDisplay(w, h, hz int, extend bool) (uint32, string) {
-	vddMu.Lock()
-	defer vddMu.Unlock()
-	if !extend && vddID != 0 {
-		return vddID, ""
+func newWindowsDisplay(ctx context.Context, w, h, hz int, extend bool) (uint32, string) {
+	if ctx.Err() != nil {
+		return 0, "extend_failed"
 	}
 	if createDevice.Find() != nil || closeDevice.Find() != nil || !windows.GetCurrentProcessToken().IsElevated() {
 		return 0, "extend_driver"
 	}
-	var id uint32
-	var name, instance string
-	slot := 1
-	for ; slot <= 4; slot++ {
-		name = baseVDDInstance
-		if slot > 1 {
-			name += strconv.Itoa(slot)
+	vddMu.Lock()
+	if existing := vddAutomatic; !extend && existing != nil {
+		vddMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return 0, "extend_failed"
+		case <-existing.done:
 		}
-		instance = `SWD\XDesk\` + name
-		id = crc32.ChecksumIEEE([]byte(instance))
-		if _, exists := vddDevices.Load(id); !exists {
-			break
+		vddMu.Lock()
+		ready := existing.ready
+		vddMu.Unlock()
+		if ready {
+			return existing.id, ""
 		}
-		id = 0
+		return 0, "extend_failed"
 	}
-	if id == 0 {
+
+	var slot, others int
+	for index, other := range vddSlots {
+		if other == nil && slot == 0 {
+			slot = index + 1
+		}
+		if other != nil && !other.automatic {
+			others++
+		}
+	}
+	if slot == 0 {
+		vddMu.Unlock()
 		return 0, "extend_limit"
 	}
+	name := baseVDDInstance
+	if slot > 1 {
+		name += strconv.Itoa(slot)
+	}
+	instance := `SWD\XDesk\` + name
+	id := crc32.ChecksumIEEE([]byte(instance))
+	ctx, cancel := context.WithCancel(ctx)
+	dev := &virtualDevice{instance: instance, slot: slot, automatic: !extend, id: id, cancel: cancel, done: make(chan struct{})}
+	vddSlots[slot-1] = dev
+	if !extend {
+		vddAutomatic = dev
+	}
+	vddMu.Unlock()
+	var published, waitLayout bool
+	defer func() {
+		if !published {
+			releaseWindowsDisplay(dev)
+			if waitLayout {
+				waitForWindowsLayout(ctx)
+			}
+			cancel()
+		}
+		close(dev.done)
+	}()
+
 	log.Printf("[display] creating virtual display extend=%v requested=%dx%d@%d instance=%s", extend, w, h, hz, instance)
 	hardware := append(windows.StringToUTF16("MttVDD"), 0)
 	info := softwareDevice{instance: windows.StringToUTF16Ptr(name), hardware: &hardware[0], flags: 1 | 2 | 8, description: windows.StringToUTF16Ptr("XDesk Virtual Display")}
@@ -340,25 +416,25 @@ func newWindowsDisplay(w, h, hz int, extend bool) (uint32, string) {
 	var handle uintptr
 	hr, _, _ := createDevice.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("XDesk"))), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(`HTREE\ROOT\0`))), uintptr(unsafe.Pointer(&info)), 0, 0, onCreated, 0, uintptr(unsafe.Pointer(&handle)))
 	runtime.KeepAlive(info)
+	dev.handle = handle
 	if int32(hr) < 0 || handle == 0 {
 		log.Printf("[display] SwDeviceCreate: %#x", uint32(hr))
 		return 0, "extend_driver"
 	}
-	dev := &virtualDevice{instance: instance, handle: handle, slot: slot, automatic: !extend}
+	if ctx.Err() != nil {
+		return 0, "extend_failed"
+	}
 	vddDevices.Store(id, dev)
 	var activation vddActivation
-	var triedExtend bool
-	// Global projection is safe to offer only for the first XDesk screen.
-	live := 0
-	vddDevices.Range(func(_, _ any) bool { live++; return live < 2 })
-	if live > 1 && !(live == 2 && vddID != 0) {
-		triedExtend = true
-	}
+	// Global projection is safe only for the first independent extension.
+	triedExtend := others > 0
 	failure := "extend_driver"
 	start := time.Now()
 	var previous, configured string
 	for i := 0; time.Since(start) < 10*time.Second; i++ {
-		time.Sleep(100 * time.Millisecond)
+		if !waitHostContext(ctx, 100*time.Millisecond) {
+			break
+		}
 		var selected adapterInfo
 		adapters := enumerateAdapters(extend)
 		var activeCount, detachedCount int
@@ -410,6 +486,16 @@ func newWindowsDisplay(w, h, hz int, extend bool) (uint32, string) {
 			if !selected.attached || (mode.DmPositionX == 0 && mode.DmPositionY == 0) {
 				previous = ""
 				activation.try(time.Now(), func() bool {
+					if ctx.Err() != nil {
+						return false
+					}
+					vddMu.Lock()
+					for _, other := range vddSlots {
+						if other != nil && other != dev && !other.automatic {
+							triedExtend = true
+						}
+					}
+					vddMu.Unlock()
 					if applied, handled := enableVDDPath(selected.name, instance, &triedExtend); handled {
 						return applied
 					}
@@ -426,20 +512,24 @@ func newWindowsDisplay(w, h, hz int, extend bool) (uint32, string) {
 			previous = selected.name
 			continue
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		if configured != selected.name {
 			applyVirtualMode(selected.name, w, h, hz)
 		}
-		if !extend {
-			vddID = id
+		vddMu.Lock()
+		published = ctx.Err() == nil
+		dev.ready = published
+		vddMu.Unlock()
+		if !published {
+			break
 		}
 		log.Printf("[display] matched %s as XDesk output %d", selected.name, id)
 		return id, ""
 	}
 	log.Printf("[display] no independent XDesk output after %s, closing software device", time.Since(start).Round(time.Millisecond))
-	closeWindowsDisplay(id)
-	if extend {
-		waitForWindowsLayout()
-	}
+	waitLayout = extend // Release the handle before waiting for topology.
 	return 0, failure
 }
 

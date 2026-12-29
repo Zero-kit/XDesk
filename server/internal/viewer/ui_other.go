@@ -2,6 +2,8 @@
 
 package viewer
 
+import "context"
+
 func NativeAV1Supported(_ bool, _, _ int) bool      { return false }
 func NativeHDR10Supported() bool                    { return false }
 func EnqueueNativeFrame(_ []byte, _ string, _ bool) {}
@@ -22,7 +24,7 @@ func SetNativeCursorLock(_ bool, _, _ int) {}
 
 func SetNativeVideoRotation(_ int) {}
 
-func RunNativeUI(_ string, s *Session) {
+func RunNativeUI(_ context.Context, _ string, s *Session) {
 	if s != nil {
 		s.Close()
 	}

@@ -293,7 +293,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "input.type":
 		if text := sanitizeTypeText(pkt.Text); text != "" {
 			ps.lastKeyMs.Store(time.Now().UnixMilli())
-			go ps.injectText(text, ps.portal.Load())
+			portal := ps.portal.Load()
+			if !a.typedText.submit(func() { ps.injectText(text, portal) }) {
+				payload, _ := messages.Marshal(map[string]any{"type": "input.notice", "message": "input_type_busy"})
+				ps.sendControl(ps.rootCtx, payload, false, false)
+			}
 		}
 	case "clipboard.text":
 		ps.applyClipboardText(pkt.PasteID, pkt.Text, WriteClipboardText)
@@ -334,8 +338,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 	case "fs.get.rate":
 		ps.fsCancelMu.Lock()
-		if _, ok := ps.fsRates[pkt.ID]; ok {
-			ps.fsRates[pkt.ID] = pkt.Rate
+		if download := ps.fsDownloads[pkt.ID]; download != nil {
+			download.rate = pkt.Rate
 		}
 		ps.fsCancelMu.Unlock()
 	case "fs.get.cancel":
@@ -394,7 +398,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			}
 			return
 		}
-		ps.handleShortcutCombo(pkt.Combo)
+		a.handleShortcutCombo(ps, pkt.Combo)
 	}
 }
 

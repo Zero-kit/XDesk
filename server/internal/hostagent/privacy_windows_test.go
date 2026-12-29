@@ -33,7 +33,7 @@ func TestWindowsPrivacyMessagePumpStopsWithoutWindow(t *testing.T) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		close(started)
-		pumpWindowsPrivacyMessages(stop)
+		pumpWindowsPrivacyMessages(stop, 0, func() {})
 		close(done)
 	}()
 	<-started

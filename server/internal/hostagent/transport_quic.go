@@ -3,10 +3,11 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
-	"github.com/quic-go/quic-go"
 	"log"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go"
 
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
@@ -73,12 +74,16 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		"auth_token":     req.AuthToken,
 		"opus_datagrams": req.Opus,
 	})
-	a.sendWS(signalingEnvelope{
+	if !a.sendWS(signalingEnvelope{
 		Type:      "quic.answer",
 		To:        env.From,
 		SessionID: env.SessionID,
 		Payload:   ansPayload,
-	})
+	}) {
+		cleanup()
+		log.Printf("[quic] could not send answer peer=%s probe=%t", env.From, env.Candidate)
+		return
+	}
 	answered := time.Now()
 
 	sessCtx, cancel := context.WithCancel(rootCtx)

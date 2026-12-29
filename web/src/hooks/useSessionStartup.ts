@@ -4,8 +4,8 @@ import { getServerBaseUrl, invokeTauri, syncDesktopServerTlsState } from "../lib
 import type { LocalHostConfig } from "../lib/prefs";
 
 export function useSessionStartup(setHostConfig: (config: LocalHostConfig) => void) {
-  // Undefined indicates an initial check or a retry after a failed probe.
-  const [health, setHealth] = useState<HealthInfo | null>();
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const cancelRestore = useRef<() => void>(() => {});
@@ -15,14 +15,17 @@ export function useSessionStartup(setHostConfig: (config: LocalHostConfig) => vo
     const server = getServerBaseUrl();
     if (pending.current?.server === server) return pending.current.done;
     pending.current?.controller.abort();
-    setHealth(previous => previous ?? undefined);
+    setCheckingHealth(true);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5_000);
     const done = fetchHealth(controller.signal).catch(() => null).then(result => {
       if (pending.current?.controller === controller && server === getServerBaseUrl()) setHealth(result);
     }).finally(() => {
       window.clearTimeout(timer);
-      if (pending.current?.controller === controller) pending.current = undefined;
+      if (pending.current?.controller === controller) {
+        pending.current = undefined;
+        setCheckingHealth(false);
+      }
     });
     pending.current = { server, controller, done };
     return done;
@@ -95,8 +98,9 @@ export function useSessionStartup(setHostConfig: (config: LocalHostConfig) => vo
     pending.current?.controller.abort();
     pending.current = undefined;
     setHealth(result);
+    setCheckingHealth(false);
   }
 
-  return { health: health ?? null, checkingHealth: health === undefined,
+  return { health, checkingHealth,
     refreshHealth, acceptServerHealth, cancelRestore, authReady, user, setUser };
 }

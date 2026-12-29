@@ -1,3 +1,4 @@
+import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { tr } from "../i18n/index.ts";
 import type { DesktopInfo } from "./deviceOs.ts";
 import { DEFAULT_SERVER_URL } from "./product.ts";
@@ -53,13 +54,13 @@ export function getClientMode(): ClientMode {
   const params = new URLSearchParams(window.location.search);
   const override = params.get("mode");
   if (override === "desktop" || override === "web") {
-    sessionStorage.setItem("xdesk_mode_override", override);
+    try { sessionStorage.setItem("xdesk_mode_override", override); } catch { /* The URL still supplies the override. */ }
     return override;
   }
-  const saved = sessionStorage.getItem("xdesk_mode_override");
-  if (saved === "desktop" || saved === "web") {
-    return saved;
-  }
+  try {
+    const saved = sessionStorage.getItem("xdesk_mode_override");
+    if (saved === "desktop" || saved === "web") return saved;
+  } catch { /* Use the current runtime when storage is unavailable. */ }
   return isTauriRuntime() ? "desktop" : "web";
 }
 
@@ -121,16 +122,12 @@ export function isLoopbackServerUrl(value: string): boolean {
 
 export function getCustomServerUrl(): string {
   if (typeof window === "undefined") return "";
-  return (localStorage.getItem(CUSTOM_SERVER_KEY) || "").trim();
+  return (readBrowserStorage(CUSTOM_SERVER_KEY) || "").trim();
 }
 
 export function setCustomServerUrl(url: string): void {
   const clean = url.trim().replace(/\/+$/, "");
-  if (clean) {
-    localStorage.setItem(CUSTOM_SERVER_KEY, clean);
-  } else {
-    localStorage.removeItem(CUSTOM_SERVER_KEY);
-  }
+  writeBrowserStorage(CUSTOM_SERVER_KEY, clean || null);
 }
 
 export function getDefaultDesktopServerUrl(): string {

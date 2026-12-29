@@ -8,11 +8,14 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"xdesk/server/internal/product"
 )
@@ -28,13 +31,30 @@ type linuxCaptureCandidate struct {
 	args []string
 }
 
-func hasVAAPIDevice() string {
-	for _, dev := range []string{"/dev/dri/renderD128", "/dev/dri/renderD129"} {
-		if _, err := os.Stat(dev); err == nil {
-			return dev
+func findDRMDevice(pattern string) string {
+	nodes, _ := filepath.Glob(pattern)
+	for _, node := range nodes {
+		info, err := os.Stat(node)
+		if err == nil && info.Mode()&os.ModeCharDevice != 0 &&
+			unix.Faccessat(unix.AT_FDCWD, node, unix.R_OK|unix.W_OK, unix.AT_EACCESS) == nil {
+			return node
 		}
 	}
 	return ""
+}
+
+func linuxKMSDevice(drawMouse, chroma444, av1 bool) string {
+	if !isLinuxWayland() || drawMouse || chroma444 || av1 {
+		return ""
+	}
+	// A separate FFmpeg process cannot use the compositor's DRM master.
+	// Check the effective capability instead of assuming UID 0 grants it.
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	if unix.Capget(&hdr, &caps[0]) != nil || caps[0].Effective&(1<<unix.CAP_SYS_ADMIN) == 0 {
+		return ""
+	}
+	return findDRMDevice("/dev/dri/card[0-9]*")
 }
 
 func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) []linuxCaptureCandidate {
@@ -52,7 +72,7 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) 
 		disp = ":0.0"
 	}
 
-	vaapiDev := hasVAAPIDevice()
+	vaapiDev := findDRMDevice("/dev/dri/renderD[0-9]*")
 	var cands []linuxCaptureCandidate
 
 	addX11 := func() {
@@ -60,7 +80,7 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) 
 			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 			"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
 		}
-		if av1 {
+		if av1 && !isLinuxWayland() {
 			args := append(baseIn[:len(baseIn):len(baseIn)], "-vf", idleFilter(fps)+",format=nv12",
 				"-c:v", "av1_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0",
 				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr, "-g", gopStr, "-bf", "0", "-force_key_frames", idleKeyframes)
@@ -135,14 +155,14 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) 
 		})
 	}
 
-	if isLinuxWayland() && vaapiDev != "" {
+	if device := linuxKMSDevice(drawMouse, chroma444, av1); device != "" {
 		// On Wayland, prefer DRM/KMS hardware capture + VAAPI when permitted,
 		// then fall back to XWayland x11grab cascade.
 		cands = append(cands, linuxCaptureCandidate{
 			name: "kmsgrab+h264_vaapi",
 			args: []string{
 				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
-				"-device", vaapiDev, "-f", "kmsgrab", "-framerate", fpsStr, "-i", "-",
+				"-f", "kmsgrab", "-device", device, "-framerate", fpsStr, "-i", "-",
 				"-vf", "hwmap=derive_device=vaapi,scale_vaapi=format=nv12",
 				"-c:v", "h264_vaapi", "-rc_mode", "VBR",
 				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
@@ -228,7 +248,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		return
 	}
 
-	cands := buildLinuxCandidates(fps, bitrateKbps, ctrl.remoteCursor, ctrl.chroma444, ctrl.av1 && !isLinuxWayland())
+	cands := buildLinuxCandidates(fps, bitrateKbps, ctrl.remoteCursor, ctrl.chroma444, ctrl.av1)
 	linuxEncMu.Lock()
 	last := linuxLastEnc
 	linuxEncMu.Unlock()

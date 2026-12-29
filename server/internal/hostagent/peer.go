@@ -25,6 +25,9 @@ func (a *Agent) scheduleLockOnDisconnect() {
 	a.peersMu.Lock()
 	defer a.peersMu.Unlock()
 	a.cancelPendingLockLocked()
+	if a.powerPending {
+		return
+	}
 	var timer *time.Timer
 	timer = time.AfterFunc(lockOnDisconnectDelay, func() {
 		a.peersMu.Lock()
@@ -56,9 +59,11 @@ type peerSlot struct {
 	ctx               context.Context
 	cancel            context.CancelFunc
 	// All fields below are protected by Agent.peersMu.
-	peer       *peerSession
-	ice        *webrtc.PeerConnection
-	candidates []webrtc.ICECandidateInit
+	peer           *peerSession
+	ice            *webrtc.PeerConnection
+	candidates     []webrtc.ICECandidateInit
+	rtcDisconnect  *time.Timer
+	stopRTCContext func() bool
 }
 
 // Caller holds peersMu. A tool or a dial still in progress has no
@@ -72,6 +77,11 @@ func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peer
 	ctx, cancel := context.WithCancel(parent)
 	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, source: env.SourceDevice, ctx: ctx, cancel: cancel}
 	a.peersMu.Lock()
+	if a.powerPending {
+		a.peersMu.Unlock()
+		cancel()
+		return nil
+	}
 	if env.Candidate {
 		previous := a.peers[env.CandidatePeer]
 		if (env.Type != "quic.offer" && env.Type != "rtc.offer") || env.CandidatePeer == env.From ||
@@ -84,6 +94,9 @@ func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peer
 		slot.previous = previous
 	}
 	old := a.peers[slot.id]
+	if old != nil {
+		old.stopRTCDisconnectLocked()
+	}
 	a.peers[slot.id] = slot
 	a.cancelPendingLockLocked()
 	a.peersMu.Unlock()
@@ -200,6 +213,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 		return
 	}
 	delete(a.peers, slot.id)
+	slot.stopRTCDisconnectLocked()
 	ps := slot.peer
 	a.peersMu.Unlock()
 	slot.cancel()
@@ -230,6 +244,49 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 			a.scheduleLockOnDisconnect()
 		}
 	}
+}
+
+func (slot *peerSlot) stopRTCDisconnectLocked() {
+	if slot.stopRTCContext != nil {
+		slot.stopRTCContext()
+		slot.stopRTCContext = nil
+	}
+	if slot.rtcDisconnect != nil {
+		slot.rtcDisconnect.Stop()
+		slot.rtcDisconnect = nil
+	}
+}
+
+func (a *Agent) updateRTCDisconnect(slot *peerSlot, pc *webrtc.PeerConnection, state webrtc.PeerConnectionState) {
+	a.peersMu.Lock()
+	defer a.peersMu.Unlock()
+	if a.peers[slot.id] != slot || slot.ctx.Err() != nil || pc.ConnectionState() != state {
+		return
+	}
+	slot.stopRTCDisconnectLocked()
+	if state != webrtc.PeerConnectionStateDisconnected {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(6*time.Second, func() {
+		a.peersMu.Lock()
+		current := slot.rtcDisconnect == timer
+		if current {
+			slot.stopRTCDisconnectLocked()
+		}
+		a.peersMu.Unlock()
+		if current && slot.ctx.Err() == nil && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+			a.retirePeer(slot)
+		}
+	})
+	slot.rtcDisconnect = timer
+	slot.stopRTCContext = context.AfterFunc(slot.ctx, func() {
+		a.peersMu.Lock()
+		if slot.rtcDisconnect == timer {
+			slot.stopRTCDisconnectLocked()
+		}
+		a.peersMu.Unlock()
+	})
 }
 
 func (a *Agent) handleRemoteICE(env signalingEnvelope) {

@@ -76,7 +76,7 @@ func doJSON(t *testing.T, method, url, token string, body any) (int, map[string]
 }
 
 func TestAuthDevicesAndSignalingRelay(t *testing.T) {
-	_, ts := setupTestServer(t)
+	srv, ts := setupTestServer(t)
 
 	// 1. Public health check should not leak TURN credentials
 	code, health := doJSON(t, "GET", ts.URL+"/api/health", "", nil)
@@ -417,6 +417,26 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	code, _ = doJSON(t, "DELETE", ts.URL+"/api/admin/users/"+newUID, token, nil)
 	if code != 200 {
 		t.Fatalf("admin delete user failed: %d", code)
+	}
+	adminAudit, err := srv.store.ListAuditLogs(adminUID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		"admin.settings": false, "admin.user_create": false, "admin.user_password_reset": false, "admin.user_delete": false,
+	}
+	for _, row := range adminAudit {
+		if _, ok := want[row.Action]; ok {
+			want[row.Action] = true
+			if strings.Contains(row.Detail, "xpass") || strings.Contains(row.Detail, "initpass123") || strings.Contains(row.Detail, "resetpass456") {
+				t.Fatalf("credential appeared in audit action %s", row.Action)
+			}
+		}
+	}
+	for action, found := range want {
+		if !found {
+			t.Errorf("missing admin audit action %s", action)
+		}
 	}
 }
 

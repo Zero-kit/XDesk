@@ -153,6 +153,22 @@ func TestAV1OverloadIgnoresInactiveAndManual(t *testing.T) {
 	}
 }
 
+func TestAV1DisplayUpdateBeforeDisplayProbe(t *testing.T) {
+	s := NewSession(Config{DeviceOS: "windows", AV1: true, FPSCap: 120}, Callbacks{})
+	s.av1.display.Store(nil)
+	if got := s.av1.blocked(120); got != 0 {
+		t.Fatalf("uninitialized display rejected AV1: %d", got)
+	}
+	s.SetAV1Display(60, 120)
+	if got := s.av1.display.Load(); got == nil || *got != (av1Display{60, 120}) {
+		t.Fatalf("display limits were not initialized: %+v", got)
+	}
+	if got := s.av1.blocked(120); got != av1UnsupportedDisplay {
+		t.Fatalf("display limit was ignored: %d", got)
+	}
+	new(Session).SetAV1Display(60, 120)
+}
+
 func TestAV1DisplayUpdateWithoutHEVC(t *testing.T) {
 	s := NewSession(Config{DeviceOS: "windows", AV1: true, DisableHEVC: true, AV1MaxFPS: -1, FPSCap: 120}, Callbacks{})
 	check := func(want string) {

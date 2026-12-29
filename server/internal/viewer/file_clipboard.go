@@ -37,7 +37,7 @@ func (s *Session) handleFileClipboard(kind string, raw []byte) bool {
 		return true
 	}
 	s.fileClipboardMu.Lock()
-	if kind == fileclipboard.ReadyType && s.fileClipboard == nil && fileclipboard.Available() {
+	if kind == fileclipboard.ReadyType && !s.closing.Load() && s.fileClipboard == nil && fileclipboard.Available() {
 		a := s.attempt.Load()
 		lastUpdate := time.Time{}
 		s.fileClipboard = fileclipboard.Start(s.ctx, func(ctx context.Context, data []byte) bool {

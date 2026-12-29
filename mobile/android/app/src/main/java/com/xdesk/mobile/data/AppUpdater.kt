@@ -291,7 +291,7 @@ class AppUpdater(context: Context) {
                 error(msgText(R.string.update_package_mismatch))
             }
         }
-        confirmCandidate()
+        check(getUpdateChannel(context) == channel) { msgText(R.string.check_failed) }
         file
     }
 

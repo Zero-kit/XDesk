@@ -315,7 +315,7 @@ func runWindowsFFmpegCandidate(
 	}
 	defer func() { cancel(); waitProc() }()
 
-	stats := bufio.NewScanner(stderr)
+	stats := bufio.NewReader(stderr)
 	read := func() ([]byte, error) { return readVideoPacket(stats, stdout) }
 	if cand.isAV1 {
 		// IVF carries post-mux packet lengths on stdout. Drain diagnostics

@@ -111,7 +111,7 @@ func TestWindowsGraphicsCaptureWithoutDuplicateFrameOption(t *testing.T) {
 func TestVideoPacket(t *testing.T) {
 	data := bytes.Repeat([]byte{3}, 131072)
 	src := bytes.NewReader(append(data, 4))
-	stats := bufio.NewScanner(strings.NewReader("warning\nXDESK-131072\r\nXDESK-1\n"))
+	stats := bufio.NewReader(strings.NewReader("warning " + strings.Repeat("x", 256<<10) + "\nXDESK-131072\r\nXDESK-1\n"))
 	for _, want := range [][]byte{data, {4}} {
 		got, err := readVideoPacket(stats, src)
 		if err != nil || !bytes.Equal(got, want) {
@@ -119,20 +119,34 @@ func TestVideoPacket(t *testing.T) {
 		}
 	}
 	for _, size := range []string{"0", "-1", "33554433", "bad", "2"} {
-		if _, err := readVideoPacket(bufio.NewScanner(strings.NewReader(packetPrefix+size)), strings.NewReader("x")); err == nil {
+		if _, err := readVideoPacket(bufio.NewReader(strings.NewReader(packetPrefix+size)), strings.NewReader("x")); err == nil {
 			t.Fatal(size)
 		}
 	}
 }
 
 func TestVideoPacketPreservesFFmpegStartupError(t *testing.T) {
-	stats := bufio.NewScanner(strings.NewReader(
+	stats := bufio.NewReader(strings.NewReader(
 		"[Parsed_gfxcapture_0] Could not create capture session\n" +
 			"[out#0/h264] Nothing was written into output file\n"))
 	_, err := readVideoPacket(stats, strings.NewReader(""))
 	if err == nil || !strings.Contains(err.Error(), "Could not create capture session") {
 		t.Fatalf("missing original FFmpeg error: %v", err)
 	}
+}
+
+func TestAV1QSVDownloadFallback(t *testing.T) {
+	for _, candidate := range buildAV1Candidates("60", "5000k", "10000k", "ddagrab") {
+		if candidate.name == "ddagrab+hwdownload+av1_qsv" {
+			args := strings.Join(candidate.args, " ")
+			if !candidate.isAV1 || !strings.Contains(args, "-filter_complex ddagrab,hwdownload,format=bgra,format=nv12 -c:v av1_qsv") ||
+				strings.Contains(args, "qsv=qs@d3d") {
+				t.Fatalf("unexpected AV1 QSV download path: %s", args)
+			}
+			return
+		}
+	}
+	t.Fatal("missing AV1 QSV download fallback")
 }
 
 func TestFFmpegPacketPipe(t *testing.T) {
@@ -156,7 +170,7 @@ func TestFFmpegPacketPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { cancel(); _ = cmd.Wait() }()
-	s := bufio.NewScanner(stats)
+	s := bufio.NewReader(stats)
 	for i := 0; i < 6; i++ {
 		data, err := readVideoPacket(s, out)
 		if err != nil || !bytes.HasPrefix(data, []byte{0, 0, 0, 1}) {

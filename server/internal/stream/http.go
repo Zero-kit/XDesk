@@ -40,8 +40,13 @@ func newAPIClient() *http.Client {
 			strict:   strict,
 			insecure: insecure,
 		},
-		Timeout: 10 * time.Second,
+		Timeout:       10 * time.Second,
+		CheckRedirect: checkAPIRedirect,
 	}
+}
+
+func checkAPIRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 var APIClient = newAPIClient()
@@ -103,18 +108,18 @@ func remoteAddrIP(r *http.Request) net.IP {
 // IsTrustedProxy reports whether r.RemoteAddr is allowed to supply X-Forwarded-* headers.
 // By default (XDESK_TRUSTED_PROXIES unset), only loopback proxies (127.0.0.1 / ::1) are trusted.
 func IsTrustedProxy(r *http.Request) bool {
-	cfg := loadTrustedProxyConfig()
+	return loadTrustedProxyConfig().trusts(remoteAddrIP(r))
+}
+
+func (cfg trustedProxyConfig) trusts(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
 	switch cfg.mode {
 	case "none":
 		return false
 	case "all":
 		return true
-	}
-	ip := remoteAddrIP(r)
-	if ip == nil {
-		return false
-	}
-	switch cfg.mode {
 	case "loopback":
 		return ip.IsLoopback()
 	case "private":
@@ -146,25 +151,37 @@ func ForwardedHost(r *http.Request) string {
 	return strings.TrimSpace(strings.Split(xfh, ",")[0])
 }
 
-// ClientIP extracts the client's IP address, honoring X-Forwarded-For / X-Real-IP only from trusted proxies.
+// ClientIP returns the nearest untrusted address in the forwarding chain.
 func ClientIP(r *http.Request) string {
+	return clientIP(r, loadTrustedProxyConfig())
+}
+
+func clientIP(r *http.Request, cfg trustedProxyConfig) string {
 	if r == nil {
 		return ""
 	}
-	if IsTrustedProxy(r) {
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-				return first
+	peer := remoteAddrIP(r)
+	if peer == nil {
+		return ""
+	}
+	if !cfg.trusts(peer) {
+		return peer.String()
+	}
+	headers := r.Header.Values("X-Forwarded-For")
+	for i := len(headers) - 1; i >= 0; i-- {
+		hops := strings.Split(headers[i], ",")
+		for j := len(hops) - 1; j >= 0; j-- {
+			ip := net.ParseIP(strings.TrimSpace(hops[j]))
+			if ip == nil {
+				// An invalid hop ends the chain. Values before it cannot be attributed.
+				return peer.String()
+			}
+			if cfg.mode == "all" || !cfg.trusts(ip) {
+				return ip.String()
 			}
 		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			return xri
-		}
 	}
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return peer.String()
 }
 
 // AllowOrigin validates browser Origin headers for CORS and WebSocket upgrades across HTTP, signaling, and relay.

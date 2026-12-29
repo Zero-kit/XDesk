@@ -57,7 +57,7 @@ class SharedConfigTest(unittest.TestCase):
         self.assertEqual(json.loads(self.release.read_text())["androidVersionCode"], old["androidVersionCode"] + 1)
         expected_code = old["androidVersionCode"] + 1
         tauri_cfg = json.loads((self.root / "client/src-tauri/tauri.conf.json").read_text())
-        self.assertEqual(tauri_cfg["bundle"]["windows"]["wix"]["version"], f'{version.split("-")[0]}.{expected_code}')
+        self.assertEqual(tauri_cfg["bundle"]["windows"]["wix"]["version"], f'9.8.{expected_code}')
         lock = json.loads((self.root / "web/package-lock.json").read_text())
         self.assertEqual(lock["version"], version)
         self.assertEqual(lock["packages"][""]["version"], version)
@@ -66,6 +66,25 @@ class SharedConfigTest(unittest.TestCase):
                     "web/src/lib/product.ts", "web/package.json"):
             self.assertIn(f'"{version}"', (self.root / rel).read_text())
         self.assertIn(f'version="{version.split("-")[0]}.0"', (self.root / "server/cmd/xdesk-viewer/windows.manifest").read_text())
+
+    def test_msi_upgrade_uses_numeric_build_in_third_field(self):
+        def product_version():
+            config = json.loads((self.root / "client/src-tauri/tauri.conf.json").read_text())
+            return tuple(map(int, config["bundle"]["windows"]["wix"]["version"].split(".")))
+
+        release = json.loads(self.release.read_text())
+        release.update(version="0.6.4-dev.1", androidVersionCode=46)
+        self.release.write_text(json.dumps(release))
+        self.sync()
+        previous = (0, 6, 4)  # Former MSI encoding compared only the first three fields.
+        for version, code in (("0.6.4-dev.1", 46), ("0.6.4-dev.2", 47), ("0.6.4", 48), ("0.7.0", 49)):
+            self.sync("--version", version)
+            actual = product_version()
+            self.assertEqual(actual, (0, int(version.split(".")[1]), code))
+            self.assertGreater(actual, previous)
+            previous = actual
+        self.sync("--version", "0.256.0", success=False)
+        self.sync("--version", "256.0.0", success=False)
 
     def test_update_importance_belongs_to_one_version(self):
         release = json.loads(self.release.read_text())

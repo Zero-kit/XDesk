@@ -83,7 +83,7 @@ func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool)
 	// Use the same DXGI desktop rectangle as injectMouseOnDisplay, including
 	// outputs to the left of or above the primary display.
 	if cache := outputCache.Load(); cache != nil {
-		if d, ok := (*cache)[displayID]; ok {
+		if d, ok := cache.outputs[displayID]; ok {
 			o.bounds = image.Rect(d.left, d.top, d.left+d.Width, d.top+d.Height)
 		}
 	}
@@ -253,6 +253,8 @@ func InjectText(text string) {
 	defer winTypeTextMu.Unlock()
 	for _, r := range text {
 		switch r {
+		case '\r':
+			continue
 		case '\n':
 			InjectKey(0x0D, true)
 			InjectKey(0x0D, false)

@@ -3,6 +3,7 @@
 package hostagent
 
 import (
+	"math/bits"
 	"os"
 	"strconv"
 	"strings"
@@ -10,10 +11,9 @@ import (
 )
 
 var (
-	linuxCPUMu    sync.Mutex
-	linuxPrevTot  uint64
-	linuxPrevIdle uint64
-	linuxHasPrev  bool
+	linuxCPUMu   sync.Mutex
+	linuxPrevCPU linuxCPUTime
+	linuxHasPrev bool
 )
 
 func linuxMemoryUsage() (memPercent int, availableKiB uint64) {
@@ -78,33 +78,35 @@ func readLinuxCPUTime() (linuxCPUTime, bool) {
 	return sample, true
 }
 
+func linuxCPUUsage(previous, current linuxCPUTime) int {
+	// CPU counters may decrease after a topology change. Linux also
+	// allows iowait to go backwards, so skip that interval.
+	if current.total <= previous.total || current.idle < previous.idle || current.iowait < previous.iowait {
+		return -1
+	}
+	total := current.total - previous.total
+	idle, iowait := current.idle-previous.idle, current.iowait-previous.iowait
+	if idle > total || iowait > total-idle {
+		return -1
+	}
+	high, low := bits.Mul64(total-idle-iowait, 100)
+	percent, _ := bits.Div64(high, low, total)
+	return int(percent)
+}
+
 func CollectSystemMetrics() (cpuPercent, memPercent int) {
 	memPercent, _ = linuxMemoryUsage()
-	sample, ok := readLinuxCPUTime()
+	linuxCPUMu.Lock()
+	defer linuxCPUMu.Unlock()
+	current, ok := readLinuxCPUTime()
 	if !ok {
 		return -1, memPercent
 	}
-	total, idle := sample.total, sample.idle+sample.iowait
-	linuxCPUMu.Lock()
-	defer linuxCPUMu.Unlock()
-	if !linuxHasPrev {
-		linuxPrevTot = total
-		linuxPrevIdle = idle
-		linuxHasPrev = true
-		return -1, memPercent
+	cpuPercent = -1
+	if linuxHasPrev {
+		cpuPercent = linuxCPUUsage(linuxPrevCPU, current)
 	}
-	dt := total - linuxPrevTot
-	di := idle - linuxPrevIdle
-	linuxPrevTot = total
-	linuxPrevIdle = idle
-	if dt == 0 || di > dt {
-		return -1, memPercent
-	}
-	cpuPercent = int(((dt - di) * 100) / dt)
-	if cpuPercent < 0 {
-		cpuPercent = 0
-	} else if cpuPercent > 100 {
-		cpuPercent = 100
-	}
+	linuxPrevCPU = current
+	linuxHasPrev = true
 	return cpuPercent, memPercent
 }

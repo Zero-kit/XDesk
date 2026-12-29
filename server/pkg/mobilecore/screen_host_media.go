@@ -45,7 +45,8 @@ func (h *ScreenHost) PushCodecConfig(codec string, cfg []byte) {
 	norm := normalizeShareCodec(codec)
 	if norm == "av1" {
 		cfg = normalizeShareAV1(cfg, true)
-	} else if len(cfg) == 0 {
+	}
+	if len(cfg) == 0 {
 		return
 	}
 	cp := make([]byte, len(cfg))
@@ -231,7 +232,7 @@ func (h *ScreenHost) sendDirectVideo(ctx context.Context, v *shareViewer, write 
 		case <-ctx.Done():
 			return
 		case frame := <-v.directVideo:
-			if v.paused.Load() != 0 || v.needKey.Load() || ctx.Err() != nil {
+			if v.paused.Load() != 0 || (v.needKey.Load() && !frame.key) || ctx.Err() != nil {
 				continue
 			}
 			if err := write(frame); err != nil && ctx.Err() == nil {

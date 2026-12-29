@@ -9,6 +9,7 @@ Var XDeskRestartHostService
   Pop $XDeskRestartHostService
   ${If} $XDeskRestartHostService != "0"
   ${AndIf} $XDeskRestartHostService != "10"
+  ${AndIf} $XDeskRestartHostService != "11"
     SetErrorLevel 1
     ${If} $LANGUAGE == 2052
       MessageBox MB_ICONSTOP|MB_OK "无法准备更新。请检查系统服务，并以管理员身份重新运行安装程序。" /SD IDOK
@@ -21,7 +22,12 @@ Var XDeskRestartHostService
 
 Function XDeskRestoreHostService
   ${If} $XDeskRestartHostService == "10"
-    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\xdesk-prepare-update.ps1" -Restore'
+  ${OrIf} $XDeskRestartHostService == "11"
+    ${If} $XDeskRestartHostService == "11"
+      nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\xdesk-prepare-update.ps1" -Restore -Paused'
+    ${Else}
+      nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\xdesk-prepare-update.ps1" -Restore'
+    ${EndIf}
     Pop $XDeskRestartHostService
     ${If} $XDeskRestartHostService != "0"
       SetErrorLevel 1

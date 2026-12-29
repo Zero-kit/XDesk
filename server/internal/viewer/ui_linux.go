@@ -530,7 +530,10 @@ func PlayNativePCM(pcm []int16) {
 	C.xdesk_linux_pcm((*C.int16_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)/2))
 }
 
-func RunNativeUI(title string, s *Session) {
+func RunNativeUI(ctx context.Context, title string, s *Session) {
+	if ctx.Err() != nil {
+		return
+	}
 	if s == nil {
 		return
 	}
@@ -548,9 +551,9 @@ func RunNativeUI(title string, s *Session) {
 
 	theme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
 	linuxMenuTheme.Store(int32(theme))
-	ctx, stop := context.WithCancel(context.Background())
+	themeCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go watchViewerTheme(ctx, theme, func(t viewerTheme) { linuxMenuTheme.Store(int32(t)) })
+	go watchViewerTheme(themeCtx, theme, func(t viewerTheme) { linuxMenuTheme.Store(int32(t)) })
 
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
@@ -606,6 +609,7 @@ func RunNativeUI(title string, s *Session) {
 	resumeControl := C.CString(Localized("恢复控制 (Ctrl+Alt+V)", "Resume control (Ctrl+Alt+V)"))
 	defer C.free(unsafe.Pointer(resumeControl))
 	viewPixels := linuxViewButtonPixels()
+	defer context.AfterFunc(ctx, func() { C.xdesk_linux_close() })()
 	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls, viewOnly, viewLabel,
 		enableView, resumeControl, (*C.uint8_t)(unsafe.Pointer(&viewPixels[0])))
 }

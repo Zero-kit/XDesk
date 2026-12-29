@@ -38,8 +38,11 @@ def validate(release, stream):
             or parts.username is not None or parts.query or parts.fragment or url.endswith("/")
             or not url.isascii() or any(c.isspace() or not c.isprintable() for c in url)):
         raise ValueError("Expected a server base URL without credentials, query, fragment or trailing slash")
-    if not TAG.fullmatch("v" + release["version"]):
+    version = TAG.fullmatch("v" + release["version"])
+    if not version:
         raise ValueError("Expected MAJOR.MINOR.PATCH with an optional prerelease suffix")
+    if any(int(field) > 255 for field in version.groups()[:2]):
+        raise ValueError("MSI major and minor version fields must be 0..255")
     code = release["androidVersionCode"]
     if type(code) is not int or not 1 <= code <= 65535:
         raise ValueError("Invalid androidVersionCode (must be 1..65535 for MSI version field)")
@@ -119,7 +122,10 @@ def outputs(release, stream):
     )
     if tauri_matches != 1:
         raise ValueError(f"client/src-tauri/tauri.conf.json: expected 1 package version fields, found {tauri_matches}")
-    wix_version = f'{version.split("-")[0]}.{release["androidVersionCode"]}'
+    # Windows Installer compares only major, minor and build. The release
+    # counter is monotonic across previews and stable releases in both channels.
+    major, minor, _ = version.split("-", 1)[0].split(".")
+    wix_version = f'{major}.{minor}.{release["androidVersionCode"]}'
     tauri_text, wix_matches = re.subn(
         r'("wix":\s*\{\s*"version":\s*")[^"]+(")', lambda m: m[1] + wix_version + m[2],
         tauri_text, flags=re.S,

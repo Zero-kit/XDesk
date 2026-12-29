@@ -292,3 +292,34 @@ func TestCLILimitedHostFallsBackOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestCLISerialRestartKeepsRequestedBitrate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	rates := make(chan int, 1)
+	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{bitrate: rates})
+	opened := make(chan int, 3)
+	done := make(chan error, 1)
+	go func() {
+		done <- refreshableCLI(ctx, 6000, nil, func(child context.Context, kbps int) error {
+			opened <- kbps
+			<-child.Done()
+			return child.Err()
+		})
+	}()
+	for _, want := range []int{6000, 3000} {
+		select {
+		case got := <-opened:
+			if got != want {
+				t.Fatalf("encoder opened at %d kbps, want %d", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("encoder did not open at %d kbps", want)
+		}
+		if want == 6000 {
+			rates <- 3000
+		}
+	}
+	cancel()
+	<-done
+}

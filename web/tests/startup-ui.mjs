@@ -389,7 +389,8 @@ try {
   // A saved transport cannot influence a probe that requires certificate validation.
   const strict = await browser.newPage({ locale: "en-US", reducedMotion: "reduce" });
   const strictOrigin = "https://strict.test";
-  const oldTransport = "http://127.0.0.1:12345";
+  const proxyPath = "/_xdesk_tls/fixture";
+  const oldTransport = `http://127.0.0.1:12345${proxyPath}`;
   await strict.addInitScript(({ origin, transport }) => {
     localStorage.setItem("xdesk_custom_server_url", origin);
     window.serverWrites = 0;
@@ -408,8 +409,13 @@ try {
     };
   }, { origin: strictOrigin, transport: oldTransport });
   const attempted = [];
+  let reachedBridge = false;
   await strict.route("**/*", async route => {
     const { origin, pathname } = new URL(route.request().url());
+    if (origin === new URL(oldTransport).origin && pathname === `${proxyPath}/api/health`) {
+      reachedBridge = true;
+      return route.fulfill({ json: api["/api/health"] });
+    }
     if (pathname === "/api/health") {
       attempted.push(origin);
       if (origin === strictOrigin) return route.abort("failed");
@@ -419,6 +425,7 @@ try {
   });
   await strict.goto("http://localhost/");
   await strict.getByText(/^Online ·/).waitFor();
+  assert.equal(reachedBridge, true);
   await strict.getByRole("button", { name: "Custom server address" }).click();
   const certificateOption = strict.getByRole("switch", { name: "Skip HTTPS certificate verification" });
   assert.equal(await certificateOption.getAttribute("aria-checked"), "true");
@@ -446,6 +453,45 @@ try {
   await strict.getByRole("alert").filter({ hasText: /valid XDesk response/ }).waitFor();
   assert.equal(await strict.evaluate(() => window.serverWrites), 0);
   await strict.close();
+
+  const privatePage = await browser.newPage({ locale: "en-US" });
+  privatePage.setDefaultTimeout(5000);
+  const privateErrors = [];
+  privatePage.on("pageerror", error => privateErrors.push(error.message));
+  await privatePage.addInitScript(() => {
+    for (const key of ["localStorage", "sessionStorage"]) {
+      Object.defineProperty(window, key, {
+        get() { throw new DOMException("Storage blocked", "SecurityError"); },
+      });
+    }
+  });
+  await privatePage.route("**/*", async route => {
+    const { origin, pathname, searchParams } = new URL(route.request().url());
+    if (origin !== "http://localhost") return route.abort();
+    if (pathname === "/api/auth/login") return route.fulfill({ json: {
+      token: "memory-token", session_id: "memory-session", user: api["/api/auth/me"].user,
+    } });
+    if (pathname === "/api/devices") return route.fulfill({ json: { devices: [{
+      id: "work", name: "Work", os: "darwin", group_name: "ALL", online: true,
+      allow_remote_control: true, privacy_active: false, codecs: "h264", resolution: "1920x1080", version: APP_VERSION,
+    }] } });
+    if (pathname === "/api/devices/work/preview") {
+      return route.fulfill(searchParams.has("refresh") ? { status: 401, json: {} } : { status: 204 });
+    }
+    if (pathname.startsWith("/api/")) return route.fulfill({ json: api[pathname] ?? {} });
+    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+  });
+  await privatePage.goto("http://localhost/");
+  await privatePage.getByLabel("Username", { exact: true }).fill("demo");
+  await privatePage.getByLabel("Password", { exact: true }).fill("fixture-password");
+  const privateDevices = privatePage.waitForRequest("**/api/devices", { timeout: 5000 });
+  await privatePage.getByRole("button", { name: "Sign in", exact: true }).click();
+  assert.equal((await privateDevices).headers().authorization, "Bearer memory-token");
+  await privatePage.locator("nav").waitFor();
+  await privatePage.getByRole("button", { name: "Refresh preview" }).click();
+  await privatePage.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  assert.deepEqual(privateErrors, []);
+  await privatePage.close();
 
   console.log("First connection, setup address sharing, certificate diagnostics, Windows host startup and server changes passed.");
 } finally {

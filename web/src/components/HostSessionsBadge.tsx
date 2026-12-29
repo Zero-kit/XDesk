@@ -75,7 +75,7 @@ export function HostSessionsBadge() {
         }}
       >
         <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${error ? "bg-hud-danger" : "bg-online"}`} />
-        <span className={`truncate ${error ? "text-error-text dark:text-hud-danger" : ""}`} role={error ? "alert" : undefined}>{tr(error || "hostSessionControlling")}</span>
+        <span className={`truncate ${error ? "text-error-text" : ""}`} role={error ? "alert" : undefined}>{tr(error || "hostSessionControlling")}</span>
         {sessions.length > 1 && <span className="shrink-0 tabular-nums">· {sessions.length}</span>}
       </button>
       <button type="button" aria-label={tr("hostSessionDismiss")} disabled={busy}
@@ -93,6 +93,7 @@ export function HostSessionsBadge() {
         <Button size="xs" variant="ghost" aria-expanded onClick={async () => {
           try {
             await invokeTauriStrict("resize_host_session_badge", { collapsed: true });
+            setError("");
             setCollapsed(true);
           } catch {
             setError("hostSessionActionFailed");
@@ -106,7 +107,7 @@ export function HostSessionsBadge() {
             onClick={() => void act("disconnect_host_session", { peer: item.peer, session: item.session })}>{tr("disconnectLabel")}</Button>
         </li>)}
       </ul>
-      {error && <p role="alert" className="flex h-7 shrink-0 items-center text-xs text-error-text dark:text-hud-danger">{tr(error)}</p>}
+      {error && <p role="alert" className="flex min-h-7 shrink-0 items-center py-0.5 text-xs text-error-text [overflow-wrap:anywhere]">{tr(error)}</p>}
       <footer className="flex h-10 shrink-0 items-center justify-between gap-2">
         <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("dismiss_host_session_badge")}>{tr("hostSessionDismiss")}</Button>
         <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("disable_host_session_badge")}>{tr("hostSessionDisable")}</Button>

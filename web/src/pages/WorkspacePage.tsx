@@ -159,7 +159,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
               <div
                 className="sticky top-0 z-10 flex items-center gap-2 py-3 border-b border-border bg-background text-xs break-words"
               >
-                <span role={status === "error" || notice?.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${status === "error" || notice?.tone === "error" ? "text-error-text dark:text-hud-danger" : notice?.tone === "success" ? "text-emerald-text dark:text-online" : "text-muted-foreground "}`}>
+                <span role={status === "error" || notice?.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${status === "error" || notice?.tone === "error" ? "text-error-text" : notice?.tone === "success" ? "text-emerald-text" : "text-muted-foreground "}`}>
                   {status === "error"
                     ? error || tr("connectionLost")
                     : status === "connecting"

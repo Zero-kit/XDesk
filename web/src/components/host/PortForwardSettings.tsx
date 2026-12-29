@@ -94,11 +94,11 @@ export function PortForwardSettings({ settings, onApplied }: {
       {(pending || saved || state === "pending" || state === "failed" || (state === "inactive" && settings.enabled) || error) && (
         <div className="space-y-1 pb-4">
           {pending && <p role="status" className="text-xs">{tr("forwardApplying")}</p>}
-          {saved && <p role="status" className="text-xs text-emerald-text dark:text-online">{tr("forwardApplied")}</p>}
-          {!pending && state === "pending" && <p role="status" className="text-xs text-warning-text dark:text-warning">{tr("forwardApplyTimeout")}</p>}
-          {!pending && state === "failed" && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{tr("forwardPolicyRejected")}</p>}
-          {!pending && state === "inactive" && settings.enabled && <p role="status" className="text-xs text-warning-text dark:text-warning">{tr("forwardPolicyInactive")}</p>}
-          {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
+          {saved && <p role="status" className="text-xs text-emerald-text">{tr("forwardApplied")}</p>}
+          {!pending && state === "pending" && <p role="status" className="text-xs text-warning-text">{tr("forwardApplyTimeout")}</p>}
+          {!pending && state === "failed" && <p role="alert" className="text-xs text-error-text">{tr("forwardPolicyRejected")}</p>}
+          {!pending && state === "inactive" && settings.enabled && <p role="status" className="text-xs text-warning-text">{tr("forwardPolicyInactive")}</p>}
+          {error && <p role="alert" className="text-xs text-error-text">{error}</p>}
         </div>
       )}
     </section>

@@ -8,10 +8,44 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+type serviceLogWriter struct {
+	file    *os.File
+	retryAt time.Time
+}
+
+// The standard logger serializes calls to Write. Check the file size during
+// service operation, as the parent and worker can both append to this log.
+func (w *serviceLogWriter) Write(p []byte) (int, error) {
+	if w.file != nil {
+		if info, err := w.file.Stat(); err == nil && info.Size() < serviceLogLimit {
+			return w.file.Write(p)
+		}
+		_ = w.file.Close()
+		w.file = nil
+	}
+	now := time.Now()
+	if now.Before(w.retryAt) {
+		return os.Stderr.Write(p)
+	}
+	file, err := openServiceLog()
+	if err != nil {
+		delay := time.Minute
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			delay = time.Second
+		}
+		w.retryAt = now.Add(delay)
+		fmt.Fprintf(os.Stderr, "[service] secure log unavailable: %v\n", err)
+		return os.Stderr.Write(p)
+	}
+	w.file = file
+	return w.file.Write(p)
+}
 
 const (
 	serviceLogDirectory = "XDesk-Service-Logs"
@@ -52,25 +86,25 @@ func verifyServiceLogACL(handle windows.Handle, expected string) error {
 	return nil
 }
 
-func openServiceLog() (*os.File, error) {
+func openServiceDirectory(subdir string) (string, windows.Handle, error) {
 	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	if err != nil {
-		return nil, err
+		return "", 0, err
 	}
 	if !filepath.IsAbs(base) {
-		return nil, errors.New("ProgramData path is not absolute")
+		return "", 0, errors.New("ProgramData path is not absolute")
 	}
-	dir := filepath.Join(base, serviceLogDirectory)
+	dir := filepath.Join(base, subdir)
 	dirPath, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
-		return nil, err
+		return "", 0, err
 	}
 	dirSecurity, err := windowsFileSecurity(serviceDirectoryACL)
 	if err != nil {
-		return nil, err
+		return "", 0, err
 	}
 	if err := windows.CreateDirectory(dirPath, dirSecurity); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return nil, err
+		return "", 0, err
 	}
 
 	// Hold the verified directory without delete sharing while opening or
@@ -79,36 +113,73 @@ func openServiceLog() (*os.File, error) {
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
+		return "", 0, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(dirHandle, &info); err != nil {
+		windows.CloseHandle(dirHandle)
+		return "", 0, err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		windows.CloseHandle(dirHandle)
+		return "", 0, errors.New("service path is not a regular directory")
+	}
+	if err := verifyServiceLogACL(dirHandle, serviceDirectoryACL); err != nil {
+		windows.CloseHandle(dirHandle)
+		return "", 0, err
+	}
+	return dir, dirHandle, nil
+}
+
+func openServiceLog() (*os.File, error) {
+	dir, dirHandle, err := openServiceDirectory(serviceLogDirectory)
+	if err != nil {
 		return nil, err
 	}
 	defer windows.CloseHandle(dirHandle)
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(dirHandle, &info); err != nil {
-		return nil, err
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return nil, errors.New("service log path is not a regular directory")
-	}
-	if err := verifyServiceLogACL(dirHandle, serviceDirectoryACL); err != nil {
-		return nil, err
-	}
-
 	name := filepath.Join(dir, "service.log")
 	file, size, err := openServiceLogFile(name)
-	if err != nil || size <= serviceLogLimit {
+	if err != nil || size < serviceLogLimit {
 		return file, err
 	}
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	// Another service process may hold the file open without delete sharing.
-	// If rotation is busy, continue to append to the verified current file.
-	_ = os.Rename(name, name+".old")
+	lock, _, err := openVerifiedServiceLogFile(name+".rotate", windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	var offset windows.Overlapped
+	handle := windows.Handle(lock.Fd())
+	if err := windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &offset); err != nil {
+		return nil, fmt.Errorf("lock service log rotation: %w", err)
+	}
+	defer windows.UnlockFileEx(handle, 0, 1, 0, &offset)
+
+	// The peer process may have rotated the first file while we closed it.
+	file, size, err = openServiceLogFile(name)
+	if err != nil || size < serviceLogLimit {
+		return file, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	if err := rotateServiceLog(name, time.Now(), os.Rename); err != nil {
+		return nil, fmt.Errorf("rotate service log: %w", err)
+	}
 	file, _, err = openServiceLogFile(name)
 	return file, err
 }
 
 func openServiceLogFile(name string) (*os.File, uint64, error) {
+	return openVerifiedServiceLogFile(name,
+		windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.FILE_APPEND_DATA|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+}
+
+func openVerifiedServiceLogFile(name string, access, sharing uint32) (*os.File, uint64, error) {
 	path, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, 0, err
@@ -117,8 +188,7 @@ func openServiceLogFile(name string) (*os.File, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	handle, err := windows.CreateFile(path, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.FILE_APPEND_DATA|windows.SYNCHRONIZE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, attributes, windows.OPEN_ALWAYS,
+	handle, err := windows.CreateFile(path, access, sharing, attributes, windows.OPEN_ALWAYS,
 		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, 0, err

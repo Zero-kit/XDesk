@@ -20,6 +20,7 @@
 @property (atomic, strong) SCStream *stream;
 @property (nonatomic, strong) SCStreamConfiguration *configuration;
 @property (atomic, assign) BOOL audioEnabled;
+@property (atomic, assign) BOOL captureReady;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
 @property (nonatomic, strong) dispatch_source_t idleTimer;
 @property (nonatomic, strong) id lastImage;
@@ -405,13 +406,12 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
             self.audioEnabled = xdeskAudioWanted(self.handle) != 0;
             // Keep the output for muted sessions, skip it for video-only sessions.
             cfg.capturesAudio = xdeskHasAudioTrack(self.handle) != 0;
-            self.configuration = cfg;
             cfg.excludesCurrentProcessAudio = YES;
             cfg.sampleRate = 48000;
             cfg.channelCount = 2;
         }
 
-        self.sampleQueue = dispatch_queue_create("io.xdesk.capture.mac", DISPATCH_QUEUE_SERIAL);
+        self.configuration = cfg;
         self.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
 
         NSError *addErr = nil;
@@ -478,6 +478,7 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
             [self stop];
             return -4;
         }
+        self.captureReady = YES;
         return 0;
     }
     return -5;
@@ -539,19 +540,19 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
             }
         }
     } else if (isInt16 && abl->mNumberBuffers == 1 && abl->mBuffers[0].mData != NULL && abl->mBuffers[0].mDataByteSize > 0) {
-        if (asbd && asbd->mChannelsPerFrame == 1) {
-            const int16_t *src = (const int16_t *)abl->mBuffers[0].mData;
-            UInt32 frames = abl->mBuffers[0].mDataByteSize / sizeof(int16_t);
-            if (frames > 0) {
-                pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
-                int16_t *dst = (int16_t *)pcm16.mutableBytes;
-                for (UInt32 i = 0; i < frames; i++) {
-                    dst[i * 2] = src[i];
-                    dst[i * 2 + 1] = src[i];
-                }
+        const AudioBuffer audio = abl->mBuffers[0];
+        UInt32 channels = audio.mNumberChannels != 0 ? audio.mNumberChannels : asbd->mChannelsPerFrame;
+        const int16_t *src = (const int16_t *)audio.mData;
+        size_t frames = channels ? (audio.mDataByteSize / sizeof(int16_t)) / channels : 0;
+        if (frames > 0 && channels == 2) {
+            pcm16 = [NSMutableData dataWithBytes:src length:frames * 2 * sizeof(int16_t)];
+        } else if (frames > 0) {
+            pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
+            int16_t *dst = (int16_t *)pcm16.mutableBytes;
+            for (size_t i = 0; i < frames; i++) {
+                dst[i * 2] = src[i * channels];
+                dst[i * 2 + 1] = src[i * channels + (channels > 1 ? 1 : 0)];
             }
-        } else {
-            pcm16 = [NSMutableData dataWithBytes:abl->mBuffers[0].mData length:abl->mBuffers[0].mDataByteSize];
         }
     } else if (abl->mNumberBuffers >= 2 && abl->mBuffers[0].mData != NULL && abl->mBuffers[1].mData != NULL) {
         const float *left = (const float *)abl->mBuffers[0].mData;
@@ -697,6 +698,7 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
 }
 
 - (void)stop {
+    self.captureReady = NO;
     SCStream *stream = self.stream;
     self.stream = nil;
     if (stream != nil) {
@@ -753,6 +755,7 @@ int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int b
     initCapturerRegistry();
     XDeskMacCapturer *capturer = [XDeskMacCapturer new];
     capturer.handle = handle;
+    capturer.sampleQueue = dispatch_queue_create("io.xdesk.capture.mac", DISPATCH_QUEUE_SERIAL);
 
     [gCapturersLock lock];
     gCapturers[@(handle)] = capturer;
@@ -840,18 +843,23 @@ void xdesk_mac_cursor_toggle(uint64_t handle, int show) {
         [gCapturersLock lock];
         XDeskMacCapturer *c = gCapturers[@(handle)];
         [gCapturersLock unlock];
-        if (!c.stream || !c.configuration) return;
-        c.configuration.showsCursor = (show != 0);
-        [c.stream updateConfiguration:c.configuration completionHandler:^(NSError *error) {
-            if (error) {
-                NSLog(@"[xdesk-mac] cursor toggle configuration failed: %@", error);
-            }
-        }];
+        if (!c) return;
+        dispatch_async(c.sampleQueue, ^{
+            SCStream *stream = c.stream;
+            if (!c.captureReady || !stream || !c.configuration) return;
+            c.configuration.showsCursor = (show != 0);
+            [stream updateConfiguration:c.configuration completionHandler:^(NSError *error) {
+                if (error) {
+                    NSLog(@"[xdesk-mac] cursor toggle configuration failed: %@", error);
+                }
+            }];
+        });
     }
 }
 
 void xdesk_mac_audio_toggle(uint64_t handle, int enabled) {
     if (@available(macOS 13.0, *)) {
+        initCapturerRegistry();
         [gCapturersLock lock];
         XDeskMacCapturer *c = gCapturers[@(handle)];
         [gCapturersLock unlock];

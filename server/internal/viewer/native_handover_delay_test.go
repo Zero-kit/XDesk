@@ -88,7 +88,12 @@ func TestWarmDirectRTTRequiresSustainedRegressionAndLiveRelay(t *testing.T) {
 func TestFeedbackConsumesEachPongOnlyOnce(t *testing.T) {
 	s := NewSession(Config{}, Callbacks{})
 	s.pingAt = time.Now().Add(-50 * time.Millisecond)
-	reply := []byte(fmt.Sprintf(`{"type":"relay.pong","ts":%d}`, s.pingAt.UnixMilli()))
+	s.pingSequence = 42
+	s.handleControlText([]byte(`{"type":"relay.pong","ts":41}`))
+	if !s.lastPongAt.IsZero() {
+		t.Fatal("accepted a stale pong")
+	}
+	reply := []byte(fmt.Sprintf(`{"type":"relay.pong","ts":%d}`, s.pingSequence))
 	s.handleControlText(reply)
 	var last time.Time
 	if rtt := s.nextRTT(time.Now(), &last); rtt < 50 {

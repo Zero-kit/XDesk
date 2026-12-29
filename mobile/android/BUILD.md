@@ -10,8 +10,10 @@ cd mobile/android
 gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
+使用 `gradle :app:assembleRelease` 验证 R8 和资源裁剪。Release 构建会读取 `xdeskcore.aar` 自带的 JNI 保留规则。未提供发布签名配置时会生成未签名 APK。
+
 ## 自建服务器
 
-登录页输入无协议的地址时使用 HTTPS。「测试并保存」在服务端检测通过后切换地址。默认校验 Android 系统信任的证书链；连接自签名证书 HTTPS 服务时，可在地址编辑区按需开启「忽略 HTTPS 证书校验」，开关仅对当前保存的服务端生效。HTTP 支持公网和局域网地址。填入完整的 `http://` 地址后选择「测试并保存」。HTTP 会明文传输密码与会话数据。
+登录页输入无协议的地址时使用 HTTPS。「测试并保存」在服务端检测通过后切换地址。默认校验 Android 系统信任的证书链。连接自签名证书 HTTPS 服务时，可在地址编辑区开启「忽略 HTTPS 证书校验」，开关仅对当前保存的服务端生效。使用 HTTP 时，填入完整的 `http://` 地址并选择「测试并保存」。通过测试并保存的地址才允许通过 HTTP 发送密码与会话数据。
 
 Android 17 及以上需要用户授权才能访问局域网。连接内网服务器时可在登录页授权。使用公网服务器时，也可在账号设置的传输方式下启用局域网直连。拒绝授权后仍可连接公网服务器。

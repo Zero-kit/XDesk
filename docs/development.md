@@ -13,7 +13,9 @@
 | 发布版本、Android 构建号、GitHub 更新仓库、桌面及 Android 默认服务地址 | [config/release.json](../config/release.json) |
 | 文件传输上限、直连与中继码率（kbps）、本机视频码率上限选项、采集初始码率、桌面主机和虚拟屏默认值 | [config/stream.json](../config/stream.json) |
 
-应用图标以 `client/src-tauri/icons/icon.png` 为源图。换图后安装 Pillow，执行 `bash scripts/sync-icons.sh`，将各端生成的图标与 `config/icons.sha256` 一起提交。日常构建只校验已提交的资源。
+应用图标以 `client/src-tauri/icons/icon.png` 为源图。换图后安装 `Pillow==12.2.0` 和 `zopfli==0.4.3`。macOS 和 Linux 使用同一套 Pillow LANCZOS 缩图、PNG 滤波和编码步骤。执行 `bash scripts/sync-icons.sh`，将各端生成的图标与 `config/icons.sha256` 一起提交。日常构建只校验已提交的资源。
+
+Windows MSI 的 `ProductVersion` 为 `主版本.次版本.Android 构建号`，预览版和正式版共用递增构建号。应用内仍显示发布 SemVer。Windows 发布构建会读取成品 MSI，核对版本、停服、移除旧包、安装文件以及提交和回滚动作。
 
 调整默认值后，在仓库根目录运行 `python3 scripts/sync-config.py`，将生成的源码、包清单及锁文件一起提交。已保存的用户设置优先。命令行 Host 的授权选项和移动端触控偏好由各端独立管理。
 
@@ -21,7 +23,7 @@
 
 ### 桌面安装包
 
-在 `web` 目录运行 `npm ci` 后，从 `client` 目录运行 `npx @tauri-apps/cli@2 build`。Tauri 调用 [build-desktop.mjs](../scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。CI 会校验 FFmpeg，桌面构建直接复用同一提交的 Web 产物。
+分别在 `web` 和 `client` 目录运行 `npm ci`，再从 `client` 运行 `npx --no-install tauri build`。Tauri 调用 [build-desktop.mjs](../scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。CI 从 [config/windows-ffmpeg.json](../config/windows-ffmpeg.json) 读取月度归档和 SHA-256，校验后解压。上游月度归档保留两年。桌面构建复用同一提交的 Web 产物。
 
 ### macOS 客户端构建
 
@@ -33,6 +35,8 @@ bash scripts/build-macos-app.sh
 ```
 
 脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。脚本会自动查找本地签名证书，找不到时使用临时签名。
+
+本地打包会先清理暂存应用的扩展属性，再依次签名 Host、Viewer、客户端主程序和外层应用。重新签名时保留各可执行文件已有的 entitlements，签名验证通过后替换 `bin/XDesk.app`。受限虚拟 HID 权限通过下方专用流程签发。参见 [Apple 签名指南](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)和[扩展属性清理说明](https://developer.apple.com/library/archive/qa/qa1940/_index.html)。
 
 **可选的 Mac 虚拟手柄发行构建**
 
@@ -62,12 +66,15 @@ ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash scripts/build-android-aa
 
 ### 回归测试
 
-在仓库根目录执行。Go 竞态检测需要启用 CGO 和本机编译工具链，Linux 原生 Viewer 还需 SDL2、FFmpeg 开发库和 pkg-config。启用 CGO 编译 Linux 被控端时需要 PipeWire 和 SPA 头文件，在 Ubuntu / Debian 上可安装 `libpipewire-0.3-dev`。各平台依赖可参考 [CI 工作流](../.github/workflows/ci.yml)。
+在仓库根目录执行。Go 竞态检测需要启用 CGO 和本机编译工具链，Linux 原生 Viewer 还需 SDL2、FFmpeg 开发库和 pkg-config。启用 CGO 编译 Linux 被控端时需要 PipeWire 和 SPA 头文件，在 Ubuntu / Debian 上可安装 `libpipewire-0.3-dev`。各平台依赖可参考 [CI 工作流](../.github/workflows/ci.yml)。Go 交叉编译检查覆盖服务端发布的 Linux amd64、Linux arm64、macOS arm64 和 Windows amd64，也检查现有无 CGO sidecar 和 Windows GPU 诊断工具。Tauri Rust 在 Linux 运行单元测试，在 Windows 和 macOS 执行 `cargo check --locked`。
+
+Linux 下的 Portal 与 GStreamer 控制握手测试使用本地 Unix 套接字，无需真实桌面授权。Windows 服务日志父进程与工作进程使用文件区域锁协调轮转。服务身份匹配和归档逻辑的回归可在非 Windows 环境运行，原生确认框和服务文件共享仍需 Windows 验证。参见 [Microsoft 文件区域锁文档](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)。
 
 ```bash
 python3 scripts/sync-config.py --check
 bash scripts/sync-icons.sh --check
 python3 scripts/test-sync-config.py
+python3 scripts/test-upload-release-assets.py
 python3 scripts/sync-motion.py --check
 python3 scripts/check-i18n.py
 (cd web && npm ci && npm run typecheck && npm test && npm run build)
@@ -89,7 +96,9 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](../.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](engineering-standards.md#4-运维升级与构建产物红线)。
+推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](../.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。准备正式版时必须查到标签提交在 `main` 上的 CI 运行记录。CI 运行期间可以构建草稿，只有 CI 成功后才能公开。若推送标签时 CI 记录尚未出现，可在记录出现后重跑发布工作流。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](engineering-standards.md#4-运维升级与构建产物红线)。
+
+发布资产逐件上传，单件失败后按 5、10、20 秒退避，最多尝试四次。每次上传前再次确认 Release 仍为草稿，避免对公开版本执行覆盖上传。上传重试可用 `python3 scripts/test-upload-release-assets.py` 本地验证。
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
 

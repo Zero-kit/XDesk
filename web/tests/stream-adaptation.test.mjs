@@ -162,9 +162,10 @@ test("relay only reports painted frames and closes retired frames", t => {
   assert.deepEqual(events, ["presented", "codec.failed", "keyframe.req"]);
   video.push(key(1));
   decoders[2].output(frame(5));
+  assert.deepEqual(closed, [1, 3, 4], "the last presented frame is retained for screenshots");
   video.close();
   assert.equal(raf, null);
-  assert.deepEqual(closed, [1, 2, 3, 4, 5]);
+  assert.deepEqual(closed, [1, 3, 4, 5, 2]);
 });
 
 test("an unusable AV1 decoder falls back to H.264 and tries hardware again", t => {

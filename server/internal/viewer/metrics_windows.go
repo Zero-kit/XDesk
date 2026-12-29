@@ -155,7 +155,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	sepRC := winRect{Left: sc(1), Top: hdrH, Right: w - sc(1), Bottom: hdrH + 1}
 	fillWinChromeRect(memDC, sepRC, pal.Sep)
 
-	// --- 2x3 Structured Metric Grid ---
+	// --- 3x3 Structured Metric Grid ---
 	gridTop := hdrH + sc(10)
 	colW := (w - pad*2) / 3
 	rowH := sc(42)
@@ -306,7 +306,7 @@ func ensureWinMetricsHUD(ownerHwnd uintptr) uintptr {
 
 	dpi := winDPI(ownerHwnd)
 	w := scaleDPI(326, dpi)
-	h := scaleDPI(238, dpi)
+	h := scaleDPI(284, dpi)
 	hwnd, _, _ := procCreateWindowExW.Call(
 		wsExLayered|wsExTransparent|wsExToolWindow|wsExNoActivate,
 		uintptr(unsafe.Pointer(className)),
@@ -348,7 +348,13 @@ func positionWinMetricsHUD() {
 	x := rc.Left + scaleDPI(14, dpi)
 	y := rc.Top + scaleDPI(14, dpi) + winToolbarLayout(true, revealed, dpi).barHeight
 	w := scaleDPI(326, dpi)
-	h := scaleDPI(238, dpi)
+	winMetricsMu.Lock()
+	hasFallback := winMetricsSnap.FallbackReason != ""
+	winMetricsMu.Unlock()
+	h := scaleDPI(284, dpi)
+	if hasFallback {
+		h += scaleDPI(16, dpi)
+	}
 	procSetWindowPos.Call(mh, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0010|0x0040) // SWP_NOACTIVATE|SWP_SHOWWINDOW
 }
 

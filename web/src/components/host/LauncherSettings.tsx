@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { Button, Checkbox, InlineFeedback, Input, Select } from "../ui";
 import { invokeTauriStrict } from "../../lib/platform";
 import type { LocalHostConfig } from "../../lib/prefs";
+import { useSubmitLock } from "../../hooks/useSubmitLock";
 
 type Feedback = { text: string; tone: "info" | "success" | "error" };
 
@@ -27,6 +28,7 @@ export function LauncherSettings({
   const [games, setGames] = useState<typeof items>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
+  const launch = useSubmitLock();
   const existing = useMemo(() => new Set(items.filter(item => item.kind === "steam").map(item => item.target)), [items]);
   const chosen = useMemo(() => new Set(selected.filter(id => !existing.has(id))), [existing, selected]);
   const atLimit = items.length + chosen.size >= 32;
@@ -70,6 +72,15 @@ export function LauncherSettings({
     [copy[i], copy[i + by]] = [copy[i + by], copy[i]];
     onChange(copy);
   };
+  const test = (index: number, itemName: string) => launch.run(async signal => {
+    setFeedback(undefined);
+    try {
+      await invokeTauriStrict("test_launcher", { index });
+      if (!signal.aborted) setFeedback({ text: tr("launchPrefix") + itemName, tone: "success" });
+    } catch (e) {
+      if (!signal.aborted) setFeedback({ text: String(e), tone: "error" });
+    }
+  });
   const path = target.trim();
   const valid =
     kind === "steam"
@@ -90,7 +101,7 @@ export function LauncherSettings({
       <p className="secondary-text">{tr("launcherHelp")}</p>
       {items.map((item, i) => (
         <div
-          key={i}
+          key={`${item.kind}:${item.target}`}
           className="flex flex-wrap items-center gap-2 border-b border-border  pb-3"
         >
           {item.icon && <img className="shrink-0" width={20} height={20} alt="" src={"data:image/png;base64," + item.icon} />}
@@ -117,12 +128,8 @@ export function LauncherSettings({
             </Button>
             <Button
               size="xs"
-              disabled={pending}
-              onClick={() =>
-                void invokeTauriStrict("test_launcher", { index: i })
-                  .then(() => setFeedback({ text: tr("launchPrefix") + item.name, tone: "success" }))
-                  .catch((e) => setFeedback({ text: String(e), tone: "error" }))
-              }
+              disabled={pending || launch.pending}
+              onClick={() => void test(i, item.name)}
             >
               {tr("test")}
             </Button>
@@ -232,7 +239,7 @@ export function LauncherSettings({
         </div>
       )}
       {path && (!valid || duplicate) && (
-        <p className="text-xs text-warning-text dark:text-warning">{duplicate ? tr("alreadyAdded") : tr("checkThePathOrGameId")}</p>
+        <p className="text-xs text-warning-text">{duplicate ? tr("alreadyAdded") : tr("checkThePathOrGameId")}</p>
       )}
     </section>
   );

@@ -43,16 +43,19 @@ type winRenderer struct {
 	doneCh   chan struct{}
 	stopOnce sync.Once
 
-	resizeMu sync.Mutex
-	wantW    uint32
-	wantH    uint32
-	resized  bool
+	screenshots chan chan winScreenshot
+	resizeWake  chan struct{}
+	resizeMu    sync.Mutex
+	wantW       uint32
+	wantH       uint32
+	resized     bool
 
 	rotation atomic.Int32
 	videoW   atomic.Int32
 	videoH   atomic.Int32
 
 	// D3D11 resources (owned by render goroutine)
+	gpuLost      bool
 	dev          *comObj
 	dc           *comObj
 	swapChain    *comObj
@@ -77,13 +80,16 @@ type winRenderer struct {
 	ayuvH   uint32
 	useAYUV bool
 
-	swTexY  *comObj
-	swTexUV *comObj
-	swSrvY  *comObj
-	swSrvUV *comObj
-	swW     uint32
-	swH     uint32
-	useSW   bool
+	swTexY   *comObj
+	swTexUV  *comObj
+	swSrvY   *comObj
+	swSrvUV  *comObj
+	swW      uint32
+	swH      uint32
+	useSW    bool
+	swNV12   bool
+	swStride int32
+	swCopy   []byte
 
 	codedW    uint32
 	codedH    uint32
@@ -104,6 +110,7 @@ type winRenderer struct {
 	mftHDR10          bool
 	mftOutputFailed   bool
 	asyncNeedInput    int
+	asyncPollUntil    time.Time
 	mftOutInfo        mftOutputStreamInfo
 	awaitingIDR       bool
 	framePTS          int64
@@ -124,6 +131,8 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 		sess:        sess,
 		queue:       decoderQueue{frames: make(chan encodedFrame, 3)},
 		stopCh:      make(chan struct{}),
+		resizeWake:  make(chan struct{}, 1),
+		screenshots: make(chan chan winScreenshot, 1),
 		doneCh:      make(chan struct{}),
 		wantW:       initW,
 		wantH:       initH,
@@ -154,6 +163,14 @@ func (r *winRenderer) setSize(w, h uint32) {
 	r.wantH = h
 	r.resized = true
 	r.resizeMu.Unlock()
+	r.wakeRender()
+}
+
+func (r *winRenderer) wakeRender() {
+	select {
+	case r.resizeWake <- struct{}{}:
+	default:
+	}
 }
 
 func (r *winRenderer) setRotation(deg int) {
@@ -194,30 +211,46 @@ func (r *winRenderer) run() {
 	}
 	defer procMFShutdown.Call()
 
+	defer r.releaseAll()
 	if err := r.initD3D11(); err != nil {
 		log.Printf("[viewer/win] D3D11 init failed: %v", err)
 		return
 	}
-	defer r.releaseAll()
 
 	r.clearBlack()
 
-	resizeTick := time.NewTicker(12 * time.Millisecond)
-	defer resizeTick.Stop()
+	asyncTimer := time.NewTimer(time.Hour)
+	asyncTimer.Stop()
+	defer asyncTimer.Stop()
+	var asyncWake <-chan time.Time
 
 	for {
+		if r.gpuLost && !r.recoverVideoDevice() {
+			return
+		}
+		pollAsync := r.mftIsAsync && time.Now().Before(r.asyncPollUntil)
+		if pollAsync && asyncWake == nil {
+			asyncTimer.Reset(12 * time.Millisecond)
+			asyncWake = asyncTimer.C
+		} else if !pollAsync && asyncWake != nil {
+			asyncTimer.Stop()
+			asyncWake = nil
+		}
 		select {
 		case <-r.stopCh:
 			return
-		case <-resizeTick.C:
-			if r.mftIsAsync {
-				r.pumpAsyncEvents(false, false)
+		case req := <-r.screenshots:
+			req <- r.snapshotBackBuffer()
+		case <-asyncWake:
+			asyncWake = nil
+			r.pumpAsyncEvents(false, false)
+			if r.mftOutputFailed {
+				r.recoverDecoder(r.mftCodec)
 			}
+		case <-r.resizeWake:
 			if r.applyPendingResize() && r.presentedCount > 0 && !r.mftOutputFailed {
 				r.drawNV12()
 			}
-			// Moving a static desktop to a different monitor can invalidate
-			// HDR output even when no more decoded frames arrive.
 			if r.mftOutputFailed {
 				r.recoverDecoder(r.mftCodec)
 			}
@@ -227,6 +260,9 @@ func (r *winRenderer) run() {
 				continue
 			}
 			r.applyPendingResize()
+			if r.gpuLost {
+				continue
+			}
 			if r.mftOutputFailed {
 				r.recoverDecoder(r.mftCodec)
 			}
@@ -301,9 +337,13 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 	if r.mftIsAsync {
 		// Wait briefly for the GPU to finish decoding this frame so interactive desktop frames
 		// (especially from on-demand macOS ScreenCaptureKit) present immediately instead of stalling.
+		r.asyncPollUntil = time.Now().Add(time.Second)
 		r.pumpAsyncEvents(false, true)
 	} else {
 		r.drainMFT()
+	}
+	if r.gpuLost {
+		return
 	}
 	if r.mftOutputFailed {
 		r.recoverDecoder(f.codec)
@@ -320,7 +360,43 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 	}
 }
 
+func (r *winRenderer) recoverVideoDevice() bool {
+	log.Print("[viewer/win] D3D11 device lost, rebuilding the renderer")
+	r.releaseAll()
+	r.awaitingIDR = true
+	r.mftOutputFailed = false
+	r.swapPQ = false
+	for {
+		select {
+		case <-r.stopCh:
+			return false
+		default:
+		}
+		if err := r.initD3D11(); err == nil {
+			r.gpuLost = false
+			r.clearBlack()
+			if !r.gpuLost {
+				r.sess.requestDecoderKeyframe()
+				return true
+			}
+		} else {
+			log.Printf("[viewer/win] D3D11 rebuild failed: %v", err)
+		}
+		r.releaseAll()
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-r.stopCh:
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+}
+
 func (r *winRenderer) recoverDecoder(codec string) {
+	if r.checkDeviceRemoved() {
+		return
+	}
 	r.releaseMFT()
 	r.mftOutputFailed = false
 	r.awaitingIDR = true
@@ -700,11 +776,19 @@ func selectDecoderOutput(mft *comObj, want444, hdr10 bool) error {
 }
 
 func (r *winRenderer) updateOutputDimensions(mft *comObj) {
+	r.swNV12, r.swStride = false, 0
 	mt, err := mft.object("GetOutputCurrentType", 18, uint32(0))
 	if err != nil {
 		return
 	}
 	defer mt.release()
+
+	var subtype guid
+	r.swNV12 = int32(mt.call(10, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))) >= 0 && subtype == mfVideoFormatNV12
+	var stride uint32
+	if int32(mt.call(7, unsafe.Pointer(&mfMtDefaultStride), unsafe.Pointer(&stride))) >= 0 {
+		r.swStride = int32(stride)
+	}
 
 	var packed uint64
 	if int32(mt.call(8, unsafe.Pointer(&mfMtFrameSize), unsafe.Pointer(&packed))) >= 0 && packed != 0 {
@@ -790,6 +874,9 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 			if r.drainMFTOnce() {
 				gotOutput = true
 			}
+			if r.gpuLost || r.mftOutputFailed {
+				return
+			}
 		}
 	}
 }
@@ -848,7 +935,33 @@ func (r *winRenderer) drainMFT() {
 	}
 }
 
+type mftDrainResult uint8
+
+const (
+	mftNoOutput mftDrainResult = iota
+	mftSampleReady
+	mftStreamChanged
+)
+
 func (r *winRenderer) drainMFTOnce() bool {
+	const maxStreamChanges = 8
+	for range maxStreamChanges {
+		switch r.drainMFTOutput() {
+		case mftSampleReady:
+			return true
+		case mftNoOutput:
+			return false
+		}
+	}
+	log.Print("[viewer/win] repeated MFT stream changes without a sample")
+	r.mftOutputFailed = true
+	return false
+}
+
+func (r *winRenderer) drainMFTOutput() mftDrainResult {
+	if r.gpuLost {
+		return mftNoOutput
+	}
 	var out mftOutputDataBuffer
 	var allocSample *comObj
 	if r.mftOutInfo.DwFlags&0x300 == 0 {
@@ -858,11 +971,11 @@ func (r *winRenderer) drainMFTOnce() bool {
 		}
 		var s, b *comObj
 		if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&s))); int32(hr) < 0 || s == nil {
-			return false
+			return mftNoOutput
 		}
 		if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(size), uintptr(unsafe.Pointer(&b))); int32(hr) < 0 || b == nil {
 			s.release()
-			return false
+			return mftNoOutput
 		}
 		s.call(42, b)
 		b.release()
@@ -875,53 +988,44 @@ func (r *winRenderer) drainMFTOnce() bool {
 	if out.PEvents != nil {
 		out.PEvents.release()
 	}
+	if allocSample != nil {
+		defer allocSample.release()
+	}
+	if out.PSample != nil && out.PSample != allocSample {
+		defer out.PSample.release()
+	}
 
 	switch uint32(hr) {
 	case 0xc00d6d72: // MF_E_TRANSFORM_NEED_MORE_INPUT
-		if allocSample != nil {
-			allocSample.release()
-		}
-		return false
+		return mftNoOutput
 	case 0xc00d6d61: // MF_E_TRANSFORM_STREAM_CHANGE
-		if allocSample != nil {
-			allocSample.release()
-		}
 		if err := selectDecoderOutput(r.mft, r.mftChroma444, r.mftHDR10); err != nil {
 			log.Printf("[viewer/win] STREAM_CHANGE output selection failed: %v", err)
 			r.mftOutputFailed = true
-			return false
+			return mftNoOutput
 		}
 		if err := r.getMFTOutputInfo(r.mft, r.mftHDR10); err != nil {
 			log.Printf("[viewer/win] STREAM_CHANGE output info failed: %v", err)
 			r.mftOutputFailed = true
-			return false
+			return mftNoOutput
 		}
 		r.updateOutputDimensions(r.mft)
-		// For async MFT, a single METransformHaveOutput can signal stream change before the actual sample.
-		if r.mftIsAsync {
-			return r.drainMFTOnce()
-		}
-		return true
+		// An async output notification can cover a format change and the sample.
+		return mftStreamChanged
 	}
 
 	if int32(hr) < 0 {
-		if allocSample != nil {
-			allocSample.release()
-		}
 		if r.decodeErrCount < 8 {
 			r.decodeErrCount++
 			log.Printf("[viewer/win] ProcessOutput failed: HRESULT=0x%08x", uint32(hr))
 		}
 		r.mftOutputFailed = true
-		return false
+		return mftNoOutput
 	}
 	if out.PSample != nil {
 		r.presentSample(out.PSample)
-		out.PSample.release()
-	} else if allocSample != nil {
-		allocSample.release()
 	}
-	return true
+	return mftSampleReady
 }
 
 // Count both DXVA textures and system-memory output. Otherwise the startup
@@ -1004,66 +1108,104 @@ func (r *winRenderer) presentSample(sample *comObj) {
 		return
 	}
 
-	// Software / system-memory NV12 fallback path using dynamic R8 + R8G8 textures (pitch-safe).
 	w, h := r.codedW, r.codedH
 	if w == 0 || h == 0 {
 		w, h = r.visW, r.visH
 	}
-	if w == 0 || h == 0 {
+	if !r.swNV12 || w == 0 || h == 0 || w > 16384 || h > 16384 || w%2 != 0 || h%2 != 0 {
+		r.mftOutputFailed = true
 		return
 	}
+	if !r.presentSystemNV12(buf, w, h) {
+		r.mftOutputFailed = true
+	}
+}
+
+func (r *winRenderer) presentSystemNV12(buf *comObj, w, h uint32) bool {
+	if plane, err := buf.queryInterface(&iidIMF2DBuffer2); err == nil {
+		defer plane.release()
+		var start, row0 *byte
+		var pitch int32
+		var length uint32
+		if err := plane.invoke("Lock2DSize", 10, uint32(1), unsafe.Pointer(&row0), unsafe.Pointer(&pitch),
+			unsafe.Pointer(&start), unsafe.Pointer(&length)); err == nil {
+			first, base := uintptr(unsafe.Pointer(row0)), uintptr(unsafe.Pointer(start))
+			uploaded := false
+			if start != nil && row0 != nil && first >= base && first-base < uintptr(length) {
+				data := unsafe.Slice(start, int(length))[first-base:]
+				uploaded = r.uploadNV12(data, w, h, int(pitch))
+			}
+			plane.call(4) // Unlock2D before trying a contiguous copy.
+			if uploaded {
+				return true
+			}
+		}
+	}
+	if plane, err := buf.queryInterface(&iidIMF2DBuffer); err == nil {
+		defer plane.release()
+		var length uint32
+		if int32(plane.call(7, unsafe.Pointer(&length))) >= 0 && length == w*h*3/2 {
+			if cap(r.swCopy) < int(length) {
+				r.swCopy = make([]byte, int(length))
+			}
+			data := r.swCopy[:length]
+			if int32(plane.call(8, unsafe.Pointer(&data[0]), length)) >= 0 {
+				return r.uploadNV12(data, w, h, int(w))
+			}
+		}
+		return false
+	}
+
 	var ptr *byte
-	var curLen uint32
-	if err := buf.invoke("Lock", 3, unsafe.Pointer(&ptr), 0, unsafe.Pointer(&curLen)); err != nil {
-		return
+	var length uint32
+	if err := buf.invoke("Lock", 3, unsafe.Pointer(&ptr), 0, unsafe.Pointer(&length)); err != nil {
+		return false
 	}
 	defer buf.call(4)
-	if ptr == nil || curLen < w*h*3/2 {
-		return
+	if ptr == nil {
+		return false
 	}
-	if r.ensureSWTextures(w, h) != nil {
-		return
+	pitch := r.swStride
+	if pitch == 0 && length == w*h*3/2 {
+		pitch = int32(w)
 	}
-	src := unsafe.Slice(ptr, curLen)
-	type mappedSubresource struct {
-		Data       *byte
-		RowPitch   uint32
-		DepthPitch uint32
+	return r.uploadNV12(unsafe.Slice(ptr, int(length)), w, h, int(pitch))
+}
+
+func (r *winRenderer) uploadNV12(src []byte, w, h uint32, pitch int) bool {
+	y, uv, ok := winvideo.NV12Planes(src, int(w), int(h), pitch)
+	if !ok || r.ensureSWTextures(w, h) != nil {
+		return false
 	}
-	var mp mappedSubresource
-	// Map Y plane (D3D11_MAP_WRITE_DISCARD = 4)
-	if int32(r.dc.call(14, r.swTexY, uint32(0), uint32(4), uint32(0), unsafe.Pointer(&mp))) >= 0 && mp.Data != nil {
-		dst := unsafe.Slice(mp.Data, uint64(mp.RowPitch)*uint64(h))
-		if mp.RowPitch == w {
-			copy(dst[:uint64(w)*uint64(h)], src[:uint64(w)*uint64(h)])
-		} else {
-			for row := uint32(0); row < h; row++ {
-				copy(dst[row*mp.RowPitch:row*mp.RowPitch+w], src[row*w:(row+1)*w])
-			}
-		}
-		r.dc.call(15, r.swTexY, uint32(0))
-	} else {
-		return
-	}
-	// Map UV plane
-	uvH := h / 2
-	uvOff := w * h
-	if int32(r.dc.call(14, r.swTexUV, uint32(0), uint32(4), uint32(0), unsafe.Pointer(&mp))) >= 0 && mp.Data != nil {
-		dst := unsafe.Slice(mp.Data, uint64(mp.RowPitch)*uint64(uvH))
-		if mp.RowPitch == w {
-			copy(dst[:uint64(w)*uint64(uvH)], src[uvOff:uvOff+w*uvH])
-		} else {
-			for row := uint32(0); row < uvH; row++ {
-				copy(dst[row*mp.RowPitch:row*mp.RowPitch+w], src[uvOff+row*w:uvOff+(row+1)*w])
-			}
-		}
-		r.dc.call(15, r.swTexUV, uint32(0))
-	} else {
-		return
+	if !r.uploadNV12Plane(r.swTexY, y, int(w), int(h), pitch) ||
+		!r.uploadNV12Plane(r.swTexUV, uv, int(w), int(h/2), pitch) {
+		return false
 	}
 	r.useSW = true
 	r.useAYUV = false
 	r.presentDecoded("system-memory NV12", w, h)
+	return true
+}
+
+func (r *winRenderer) uploadNV12Plane(texture *comObj, src []byte, width, height, pitch int) bool {
+	var mapped struct {
+		Data       *byte
+		RowPitch   uint32
+		DepthPitch uint32
+	}
+	if int32(r.dc.call(14, texture, uint32(0), uint32(4), uint32(0), unsafe.Pointer(&mapped))) < 0 {
+		return false
+	}
+	defer r.dc.call(15, texture, uint32(0))
+	dstPitch := int(mapped.RowPitch)
+	if mapped.Data == nil || dstPitch < width {
+		return false
+	}
+	dst := unsafe.Slice(mapped.Data, dstPitch*(height-1)+width)
+	for row := 0; row < height; row++ {
+		copy(dst[row*dstPitch:row*dstPitch+width], src[row*pitch:row*pitch+width])
+	}
+	return true
 }
 
 func (r *winRenderer) releaseMFT() {
@@ -1076,6 +1218,9 @@ func (r *winRenderer) releaseMFT() {
 		r.mft = nil
 	}
 	r.mftIsAsync = false
+	r.asyncPollUntil = time.Time{}
+	r.swNV12, r.swStride = false, 0
+	r.swCopy = nil
 	r.presentedCount = 0
 	r.asyncNeedInput = 0
 }

@@ -107,6 +107,7 @@ type ScreenHost struct {
 	cancel  context.CancelFunc
 	started bool
 	closed  bool
+	stopped chan struct{}
 	ws      *websocket.Conn
 	wsMu    sync.Mutex
 
@@ -211,21 +212,26 @@ func (h *ScreenHost) Start() {
 	h.started = true
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	ctx := h.ctx
+	registered := h.queueRegistration(ctx, true)
 	h.mu.Unlock()
 
 	if h.audioPCM != nil {
 		go h.runAudio(ctx)
 	}
-	go h.run(ctx)
+	go h.run(ctx, registered)
 }
 
 func (h *ScreenHost) Stop() {
 	h.mu.Lock()
 	if h.closed {
+		stopped := h.stopped
 		h.mu.Unlock()
+		<-stopped
 		return
 	}
 	h.closed = true
+	h.stopped = make(chan struct{})
+	stopped := h.stopped
 	cancel := h.cancel
 	h.mu.Unlock()
 
@@ -249,9 +255,8 @@ func (h *ScreenHost) Stop() {
 	}
 	h.wsMu.Unlock()
 
-	bg, bgCancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer bgCancel()
-	_ = h.registerDevice(bg, false)
+	h.queueRegistration(context.Background(), false)
+	close(stopped)
 	h.notifyStatus("stopped")
 	h.notifyViewerCount(0)
 }
@@ -314,6 +319,9 @@ func (h *ScreenHost) shareCodec() string {
 }
 
 func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	body, _ := json.Marshal(map[string]any{
 		"id":                   h.cfg.DeviceID,
 		"name":                 h.cfg.DeviceName,
@@ -358,11 +366,17 @@ func (h *ScreenHost) getICEServers() []webrtc.ICEServer {
 	return cp
 }
 
-func (h *ScreenHost) run(ctx context.Context) {
-	if err := h.registerDevice(ctx, true); err != nil {
-		if ctx.Err() != nil {
-			return
-		}
+func (h *ScreenHost) run(ctx context.Context, registered <-chan error) {
+	var err error
+	select {
+	case <-ctx.Done():
+		return
+	case err = <-registered:
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
 		h.notifyError(viewer.Localized("注册共享设备失败: ", "Could not register shared device: ") + err.Error())
 		h.notifyStatus("stopped")
 		return
@@ -396,6 +410,11 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 		return err
 	}
 	h.wsMu.Lock()
+	if err := ctx.Err(); err != nil {
+		h.wsMu.Unlock()
+		_ = conn.Close()
+		return err
+	}
 	h.ws = conn
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -467,14 +486,21 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 }
 
 func (h *ScreenHost) sendWS(env hostEnvelope) {
+	h.sendWSContext(context.Background(), env)
+}
+
+func (h *ScreenHost) sendWSContext(ctx context.Context, env hostEnvelope) bool {
 	h.wsMu.Lock()
 	defer h.wsMu.Unlock()
-	if h.ws != nil {
-		_ = h.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if err := h.ws.WriteJSON(env); err != nil {
-			_ = h.ws.Close()
-		}
+	if h.ws == nil || ctx.Err() != nil {
+		return false
 	}
+	_ = h.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := h.ws.WriteJSON(env); err != nil {
+		_ = h.ws.Close()
+		return false
+	}
+	return true
 }
 
 func (h *ScreenHost) reserveViewerOffer(parent context.Context, env hostEnvelope) (context.Context, *shareOffer) {

@@ -71,10 +71,37 @@ fn service_command(params: &HostLaunchParams) -> Result<Command, String> {
     Ok(cmd)
 }
 
+#[cfg(windows)]
+fn sync_service(params: &HostLaunchParams, mode: &str) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let mut process = service_command(params)?
+        .args(["-service-sync", mode])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn().map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match process.try_wait() {
+            Ok(Some(status)) => return if status.success() { Ok(()) } else { Err("service_sync_failed".into()) },
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => break,
+        }
+    }
+    if process.kill().is_ok() || matches!(process.try_wait(), Ok(Some(_))) {
+        let _ = process.wait();
+    }
+    Err("service_sync_failed".into())
+}
+
 #[derive(Default)]
 pub struct HostProcessManager {
     child: Mutex<Option<Child>>,
     last_params: Mutex<Option<HostLaunchParams>>,
+    #[cfg(windows)]
+    service_change: Mutex<()>,
+    #[cfg(windows)]
+    stop_generation: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(target_os = "macos")]
@@ -88,6 +115,13 @@ pub(crate) fn bundled_host(contents: &std::path::Path) -> PathBuf {
 }
 
 impl HostProcessManager {
+    #[cfg(windows)]
+    fn begin_service_change(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        self.service_change.try_lock().map_err(|_| {
+            crate::i18n::text("正在处理另一项 Windows 服务操作", "Another Windows service operation is in progress").into()
+        })
+    }
+
     fn resolve_binary(resource_dir: Option<PathBuf>) -> Option<PathBuf> {
         crate::system_ops::find_sidecar_binary(
             "xdesk-host",
@@ -201,6 +235,7 @@ impl HostProcessManager {
         }
         #[cfg(target_os = "windows")]
         {
+            let _service = self.begin_service_change()?;
             let mut child = self.child.lock().map_err(|e| e.to_string())?;
             let saved = crate::config::load_host_config();
             let mut params = self
@@ -225,6 +260,7 @@ impl HostProcessManager {
             let mut cmd = service_command(&params)?;
             Self::stop_locked(&mut child)?;
             Self::kill_stale_pid();
+            drop(child);
             cmd.arg("-service-install").arg("-name").arg(&params.device_name);
             cmd.arg("-launchers").arg(&params.launchers);
             if params.allow_terminal {
@@ -251,7 +287,11 @@ impl HostProcessManager {
                     detail
                 });
             }
-            *self.last_params.lock().map_err(|e| e.to_string())? = Some(params);
+            let mut last = self.last_params.lock().map_err(|e| e.to_string())?;
+            if last.as_ref().is_some_and(|current| _session.matches(current)) {
+                *last = Some(params);
+            }
+            drop(last);
             Ok(Self::query_windows_service_status())
         }
     }
@@ -263,6 +303,7 @@ impl HostProcessManager {
         }
         #[cfg(target_os = "windows")]
         {
+            let service = self.begin_service_change()?;
             let res_dir = self
                 .last_params
                 .lock()
@@ -286,6 +327,7 @@ impl HostProcessManager {
             }
             let status = Self::query_windows_service_status();
             let restore = self.last_params.lock().ok().and_then(|g| g.clone());
+            drop(service);
             if let Some(params) = restore {
                 let _ = self.start(params, None);
             }
@@ -298,24 +340,32 @@ impl HostProcessManager {
         params: HostLaunchParams,
         _service_sync: Option<&str>,
     ) -> Result<bool, String> {
+        #[cfg(windows)]
+        let _service = self.begin_service_change()?;
+        #[cfg(windows)]
+        let generation = self.stop_generation.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(windows)]
+        let service_running = Self::query_windows_service_status().running;
         // Keep the whole check / stop / spawn / publish transaction atomic.
         let mut child = self.child.lock().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if generation != self.stop_generation.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(false);
+        }
         let mut last = self.last_params.lock().map_err(|e| e.to_string())?;
         let unchanged = last.as_ref() == Some(&params);
-        let _current = last.insert(params.clone());
+        *last = Some(params.clone());
         #[cfg(target_os = "windows")]
         {
-            if Self::query_windows_service_status().running {
+            if service_running {
                 Self::stop_locked(&mut child)?;
+                // SCM reconciliation does not own the child or launch-parameter locks.
+                drop(last);
+                drop(child);
                 // Only a completed device registration requests reconciliation.
                 // Normal settings changes and process polling never restart SCM.
                 if let Some(mode) = _service_sync {
-                    let result = service_command(_current)?
-                        .args(["-service-sync", mode])
-                        .output().map_err(|e| e.to_string())?;
-                    if !result.status.success() {
-                        return Err("service_sync_failed".to_string());
-                    }
+                    sync_service(&params, mode)?;
                 }
                 return Ok(true);
             }
@@ -425,6 +475,8 @@ impl HostProcessManager {
 
     pub fn stop(&self) {
         if let Ok(mut child) = self.child.lock() {
+            #[cfg(windows)]
+            self.stop_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Ok(mut params) = self.last_params.lock() {
                 *params = None;
             }

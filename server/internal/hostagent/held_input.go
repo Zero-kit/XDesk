@@ -1,6 +1,9 @@
 package hostagent
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
 // A zero virtual key denotes a mouse button, including button zero.
 type heldControl struct {
@@ -68,6 +71,52 @@ func (h *heldInputs) releaseLocked(ps *peerSession, control heldControl) {
 		delete(h.owners, control)
 		h.send(control, false)
 	}
+}
+
+// Serialize the entire chord with regular presses and portal teardown.
+// Release only keys introduced by the chord, in reverse press order.
+func (h *heldInputs) shortcut(ps *peerSession, keys ...uint16) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ps.rootCtx == nil || ps.rootCtx.Err() != nil || ps.standby.Load() || ps.probing.Load() || ps.headless {
+		return
+	}
+	portal := ps.portal.Load()
+	if portal == blockedPortalInput {
+		return
+	}
+	pressed := make([]heldControl, 0, len(keys))
+	for _, vk := range keys {
+		control := heldControl{vk: vk, portal: portal}
+		if h.shortcutKeyHeld(control) {
+			continue
+		}
+		h.send(control, true)
+		pressed = append(pressed, control)
+	}
+	for _, control := range slices.Backward(pressed) {
+		h.send(control, false)
+	}
+}
+
+// Chords use generic Shift, Ctrl and Alt codes. Regular input may report
+// either side explicitly. Win, Super and Command share the Win key codes.
+func (h *heldInputs) shortcutKeyHeld(c heldControl) bool {
+	if len(h.owners[c]) > 0 {
+		return true
+	}
+	switch c.vk {
+	case 0x10, 0x11, 0x12:
+		c.vk = 0xa0 + 2*(c.vk-0x10)
+	case 0x5b:
+		c.vk = 0x5c
+		return len(h.owners[c]) > 0
+	default:
+		return false
+	}
+	left := len(h.owners[c]) > 0
+	c.vk++
+	return left || len(h.owners[c]) > 0
 }
 
 // The returning relay inherits releases for a warm direct route that

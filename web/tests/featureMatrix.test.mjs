@@ -38,6 +38,8 @@ test("documented controller entries cover every platform", () => {
   assert(ipc.includes("crate::tool_window::open_native_tool("));
   const shell = read("client/src-tauri/src/tool_window.rs");
   const card = read("web/src/components/devices/DeviceCard.tsx");
+  const cardMenu = read("web/src/components/devices/DeviceActionMenu.tsx");
+  assert(card.includes("onOpenTool={tool => onOpenTool(d, tool)}"));
   for (const [mode, label, key] of [
     ["files", "独立文件管理", 4],
     ["terminal", "独立远程终端", 5],
@@ -45,7 +47,8 @@ test("documented controller entries cover every platform", () => {
   ]) {
     const row = rows.find((x) => x[0] === label);
     assert(row && row[3].includes("操作") && row[4].includes("Alt + " + key));
-    assert(card.includes('onOpenTool(d, "' + mode + '")'));
+    assert(mode === "workspace" ? cardMenu.includes('onOpenTool("workspace")') :
+      card.includes('onOpenTool(d, "' + mode + '")'));
     assert(win.includes("cmdTool" + mode[0].toUpperCase() + mode.slice(1)));
     for (const src of [mac, linux, shell])
       assert(src.includes('"' + mode + '"'), mode);
@@ -54,7 +57,7 @@ test("documented controller entries cover every platform", () => {
   assert(forwarding && forwarding[1].includes("设备工具"));
   assert.deepEqual(forwarding.slice(2, 5), ["桌面设备墙", "桌面设备墙", "桌面设备墙"]);
   assert.equal(forwarding[5], "暂不支持");
-  assert(card.includes('onOpenTool(d, "port_forward")'));
+  assert(cardMenu.includes('onOpenTool("port_forward")'));
   assert(shell.includes('"port_forward"'));
 });
 

@@ -79,6 +79,20 @@ type peer struct {
 	conn           *websocket.Conn
 	sendCh         chan []byte
 	done           chan struct{}
+	stopOnce       sync.Once
+}
+
+func (p *peer) stop() {
+	p.stopOnce.Do(func() {
+		if p.done != nil {
+			close(p.done)
+		}
+		if p.conn != nil {
+			// A TLS shutdown can write to the socket. Never wait for it
+			// while a caller holds the room lock.
+			go func() { _ = p.conn.Close() }()
+		}
+	})
 }
 
 func wsClientIP(r *http.Request) string {
@@ -457,8 +471,7 @@ func (h *Hub) unregisterPeer(p *peer) {
 	h.mu.Unlock()
 
 	h.removeForwardRoutes(p)
-	close(p.done)
-	_ = p.conn.Close()
+	p.stop()
 
 	if p.role == "host" {
 		if removedHost {
@@ -578,7 +591,7 @@ func (h *Hub) readLoop(p *peer) {
 			h.relaySignaling(p, msg)
 		case "ping":
 			pong, _ := json.Marshal(Message{Type: "pong"})
-			h.trySend(p, pong)
+			p.enqueue(pong)
 		}
 	}
 }
@@ -685,7 +698,12 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		log.Printf("marshal relay error: %v", err)
 		return
 	}
-	h.trySend(target, out)
+	if !h.trySend(target, out) {
+		switch msg.Type {
+		case "rtc.offer", "rtc.answer", "relay.request", "quic.offer", "quic.answer":
+			h.sendError(sender, msg.SessionID, "target_offline")
+		}
+	}
 }
 
 func (h *Hub) sendError(p *peer, sessionID, code string) {
@@ -719,14 +737,26 @@ func (h *Hub) broadcastToRoom(userID string, msg Message) {
 	}
 }
 
-func (h *Hub) trySend(p *peer, payload []byte) {
+func (h *Hub) trySend(p *peer, payload []byte) bool {
+	if p.enqueue(payload) {
+		return true
+	}
+	// Closing the socket releases its reader even if the writer is stalled.
+	// The existing unregister path retires the peer and its routes.
+	p.stop()
+	return false
+}
+
+func (p *peer) enqueue(payload []byte) bool {
 	select {
 	case <-p.done:
-		return
+		return false
 	default:
 	}
 	select {
 	case p.sendCh <- payload:
+		return true
 	default:
+		return false
 	}
 }

@@ -158,7 +158,7 @@ export function DisplaysMenu({
                   onSelectDisplay(d.id);
                   onClose();
                 }}
-                className={`min-w-0 flex-1 px-2 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-left text-[12px] ${
+                className={`min-w-0 flex-1 rounded-sm px-2 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-left text-[12px] outline-none data-[highlighted]:bg-muted data-[highlighted]:text-card-foreground ${
                   isActive
                     ? "text-card-foreground  font-semibold"
                     : "text-muted-foreground "
@@ -195,7 +195,7 @@ export function DisplaysMenu({
                     onOpenDisplayWindow(d.id);
                     onClose();
                   }}
-                  className="p-1.5 mr-0.5 rounded-sm hover:bg-muted text-muted-foreground hover:text-card-foreground"
+                  className="p-1.5 mr-0.5 rounded-sm outline-none text-muted-foreground hover:bg-muted hover:text-card-foreground data-[highlighted]:bg-muted data-[highlighted]:text-card-foreground"
                 >
                   <ExternalLink className="size-3.5" aria-hidden />
                 </button>
@@ -271,7 +271,7 @@ function DisplayModePicker({ modes, presets, current, allowDefault, onApply }: {
         <DropdownMenuSeparator />
         <DropdownMenuAction asChild onSelect={event => event.preventDefault()}>
           <button type="button" aria-expanded={showMore} onClick={() => setShowMore(!showMore)}
-            className="w-full rounded-sm px-2 py-1.5 text-left text-xs hover:bg-muted">
+            className="w-full rounded-sm px-2 py-1.5 text-left text-xs outline-none hover:bg-muted data-[highlighted]:bg-muted">
             {tr("moreDisplayResolutions")} <span aria-hidden="true">{showMore ? "▴" : "▾"}</span>
           </button>
         </DropdownMenuAction>

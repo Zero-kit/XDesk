@@ -263,7 +263,7 @@ export function DevicesPage({
   return (
     <div className="flex flex-col gap-5">
       {local && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
           <span className={`size-2 rounded-full ${local.online ? "bg-online" : "bg-muted-foreground"}`} aria-hidden />
           <strong className="min-w-0 truncate font-medium" data-tip={local.name} data-tip-truncate>{tr("thisDevice")} · {local.name}</strong>
           <span className="secondary-text">{tr(hostSessions > 0 ? "hostSessionControlling" : local.online ? local.allow_remote_control ? "hostReadyForConnections" : "hostingDisabled" : "offline")}</span>
@@ -291,9 +291,10 @@ export function DevicesPage({
             <span className="tabular-nums max-sm:mr-auto">{tr("deviceCounts", remoteCount, onlineCount)}</span>
             <Button
               size="xs"
+              variant={onlineOnly ? "primary" : "secondary"}
               aria-pressed={onlineOnly}
               onClick={() => setOnlineOnly((v) => !v)}
-              className={`${filterButtonClass} aria-pressed:border-emerald-border dark:aria-pressed:border-online/30 aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online`}
+              className={filterButtonClass}
             >
               {tr("onlineOnly")}
             </Button>

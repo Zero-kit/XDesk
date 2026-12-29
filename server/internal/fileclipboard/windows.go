@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,32 +18,36 @@ const (
 	cfDrop             = 15
 	wmRenderFormat     = 0x0305
 	wmDestroyClipboard = 0x0307
+	wmClipboardWork    = 0x8001
 )
 
 var (
-	userDLL    = windows.NewLazySystemDLL("user32.dll")
-	kernelDLL  = windows.NewLazySystemDLL("kernel32.dll")
-	shellDLL   = windows.NewLazySystemDLL("shell32.dll")
-	open       = userDLL.NewProc("OpenClipboard")
-	closeBoard = userDLL.NewProc("CloseClipboard")
-	empty      = userDLL.NewProc("EmptyClipboard")
-	hasFormat  = userDLL.NewProc("IsClipboardFormatAvailable")
-	getData    = userDLL.NewProc("GetClipboardData")
-	setData    = userDLL.NewProc("SetClipboardData")
-	register   = userDLL.NewProc("RegisterClipboardFormatW")
-	sequence   = userDLL.NewProc("GetClipboardSequenceNumber")
-	dragQuery  = shellDLL.NewProc("DragQueryFileW")
-	alloc      = kernelDLL.NewProc("GlobalAlloc")
-	free       = kernelDLL.NewProc("GlobalFree")
-	lock       = kernelDLL.NewProc("GlobalLock")
-	unlock     = kernelDLL.NewProc("GlobalUnlock")
-	markerOnce sync.Once
-	marker     uintptr
-	ownerOnce  sync.Once
-	ownerJobs  latestOffer[func(uintptr)]
-	ownerReady chan struct{}
-	ownerOK    bool
-	resolve    func() ([]string, error) // accessed only on the clipboard window thread
+	userDLL        = windows.NewLazySystemDLL("user32.dll")
+	kernelDLL      = windows.NewLazySystemDLL("kernel32.dll")
+	shellDLL       = windows.NewLazySystemDLL("shell32.dll")
+	open           = userDLL.NewProc("OpenClipboard")
+	closeBoard     = userDLL.NewProc("CloseClipboard")
+	empty          = userDLL.NewProc("EmptyClipboard")
+	hasFormat      = userDLL.NewProc("IsClipboardFormatAvailable")
+	getData        = userDLL.NewProc("GetClipboardData")
+	setData        = userDLL.NewProc("SetClipboardData")
+	register       = userDLL.NewProc("RegisterClipboardFormatW")
+	sequence       = userDLL.NewProc("GetClipboardSequenceNumber")
+	dragQuery      = shellDLL.NewProc("DragQueryFileW")
+	alloc          = kernelDLL.NewProc("GlobalAlloc")
+	free           = kernelDLL.NewProc("GlobalFree")
+	lock           = kernelDLL.NewProc("GlobalLock")
+	unlock         = kernelDLL.NewProc("GlobalUnlock")
+	markerOnce     sync.Once
+	marker         uintptr
+	ownerOnce      sync.Once
+	ownerJobs      latestOffer[func(uintptr)]
+	ownerReady     chan struct{}
+	ownerOK        bool
+	ownerWindow    atomic.Uintptr
+	postMessage    = userDLL.NewProc("PostMessageW")
+	clipboardOwner = userDLL.NewProc("GetClipboardOwner")
+	currentOffer   *windowsOffer // accessed only on the clipboard window thread
 )
 
 type point struct{ x, y int32 }
@@ -61,6 +66,23 @@ type wndClass struct {
 	module, icon, cursor, background uintptr
 	menuName, name                   *uint16
 }
+
+type windowsOffer struct {
+	active     func() bool
+	load       func() ([]string, error)
+	result     chan []string
+	files      []string
+	retryUntil time.Time
+	retryAt    time.Time
+}
+
+func wakeClipboardOwner() {
+	if hwnd := ownerWindow.Load(); hwnd != 0 {
+		postMessage.Call(hwnd, wmClipboardWork, 0, 0)
+	}
+}
+
+func invalidateInactiveOffer() { wakeClipboardOwner() }
 
 func Available() bool { return true }
 
@@ -150,10 +172,11 @@ func Offer(_ []string, active func() bool, load func() ([]string, error)) {
 				free.Call(h)
 				return
 			}
-			resolve = load
+			currentOffer = &windowsOffer{active: active, load: load}
 			setData.Call(cfDrop, 0)
 		}
 	})
+	wakeClipboardOwner()
 }
 
 func runOwner() {
@@ -168,51 +191,125 @@ func runOwner() {
 	}
 	hwnd, _, _ := userDLL.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, ^uintptr(2), 0, module, 0)
 	ownerOK = hwnd != 0
+	ownerWindow.Store(hwnd)
 	close(ownerReady)
 	if hwnd == 0 {
 		return
 	}
-	peek := userDLL.NewProc("PeekMessageW")
+	defer ownerWindow.Store(0)
+	getMessage := userDLL.NewProc("GetMessageW")
 	dispatch := userDLL.NewProc("DispatchMessageW")
-	ticker := time.NewTicker(15 * time.Millisecond)
-	defer ticker.Stop()
 	for {
-		select {
-		case job := <-ownerJobs.ready:
-			job(hwnd)
-		case <-ticker.C:
-			var message windowMessage
-			for {
-				pending, _, _ := peek.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0, 1)
-				if pending == 0 {
-					break
-				}
-				dispatch.Call(uintptr(unsafe.Pointer(&message)))
-			}
+		var message windowMessage
+		result, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
+		if int32(result) <= 0 {
+			return
 		}
+		dispatch.Call(uintptr(unsafe.Pointer(&message)))
 	}
 }
 
 func ownerProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	switch msg {
-	case wmRenderFormat:
-		if wParam == cfDrop && resolve != nil {
-			files, err := resolve()
-			if err == nil {
-				if h, err := dropFiles(files); err == nil {
-					if wrote, _, _ := setData.Call(cfDrop, h); wrote == 0 {
-						free.Call(h)
-					}
-				}
+	case wmClipboardWork:
+		select {
+		case job := <-ownerJobs.ready:
+			job(hwnd)
+		default:
+		}
+		if offer := currentOffer; offer != nil {
+			if offer.active() {
+				offer.publishWhenReady(hwnd)
+			} else {
+				currentOffer = nil
 			}
 		}
 		return 0
+	case wmRenderFormat:
+		if offer := currentOffer; wParam == cfDrop && offer != nil && offer.active() {
+			offer.render()
+		}
+		return 0
 	case wmDestroyClipboard:
-		resolve = nil
+		currentOffer = nil
 		return 0
 	}
 	result, _, _ := userDLL.NewProc("DefWindowProcW").Call(hwnd, msg, wParam, lParam)
 	return result
+}
+
+func (offer *windowsOffer) render() {
+	if len(offer.files) == 0 {
+		if offer.result == nil {
+			result, load := make(chan []string, 1), offer.load
+			offer.result = result
+			go func() {
+				files, err := load()
+				if err != nil {
+					files = nil
+				}
+				result <- files
+				wakeClipboardOwner()
+			}()
+		}
+		// Windows expects immediate rendering while the requesting app holds
+		// the clipboard open. Bound the wait and publish slow transfers later.
+		timer := time.NewTimer(200 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case files := <-offer.result:
+			offer.acceptResult(files)
+		case <-timer.C:
+			return
+		}
+	}
+	if offer.active() && setDropFiles(offer.files) {
+		offer.files = nil
+	}
+}
+
+func (offer *windowsOffer) acceptResult(files []string) {
+	offer.result = nil
+	offer.files = files
+	offer.retryUntil = time.Now().Add(2 * time.Second)
+}
+
+func (offer *windowsOffer) publishWhenReady(hwnd uintptr) {
+	select {
+	case files := <-offer.result:
+		offer.acceptResult(files)
+	default:
+	}
+	if len(offer.files) == 0 {
+		return
+	}
+	if owner, _, _ := clipboardOwner.Call(); owner != hwnd {
+		return
+	}
+	if ok, _, _ := open.Call(hwnd); ok == 0 {
+		now := time.Now()
+		if !now.Before(offer.retryAt) && now.Before(offer.retryUntil) {
+			offer.retryAt = now.Add(50 * time.Millisecond)
+			time.AfterFunc(50*time.Millisecond, wakeClipboardOwner)
+		}
+		return
+	}
+	defer closeBoard.Call()
+	if owner, _, _ := clipboardOwner.Call(); owner == hwnd && offer.active() && setDropFiles(offer.files) {
+		offer.files = nil
+	}
+}
+
+func setDropFiles(files []string) bool {
+	h, err := dropFiles(files)
+	if err != nil {
+		return false
+	}
+	if wrote, _, _ := setData.Call(cfDrop, h); wrote == 0 {
+		free.Call(h)
+		return false
+	}
+	return true
 }
 
 func clipboardMemory(data []byte) uintptr {

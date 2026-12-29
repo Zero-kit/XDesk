@@ -69,7 +69,7 @@ type SmartMouseDetector struct {
 
 func (d *SmartMouseDetector) observe(o cursorObservation, nowMs int64) (CursorLockState, bool) {
 	if o.bounds != d.bounds {
-		*d = SmartMouseDetector{locked: d.locked, bounds: o.bounds}
+		*d = SmartMouseDetector{locked: d.locked, bounds: o.bounds, lastX: d.lastX, lastY: d.lastY}
 	}
 	if !o.bounds.Empty() && !image.Pt(o.X, o.Y).In(o.bounds) {
 		// Another monitor's game must not capture this viewer's mouse.

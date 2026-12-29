@@ -11,6 +11,7 @@ long xdesk_file_clip_sequence(void);
 char *xdesk_file_clip_read(void);
 int xdesk_file_clip_offer(uint64_t generation, int count);
 void xdesk_file_clip_service(void);
+void xdesk_file_clip_clear(void);
 */
 import "C"
 
@@ -29,6 +30,7 @@ var macClipboard struct {
 	query      chan func()
 	generation uint64
 	load       func() ([]string, error)
+	active     func() bool
 }
 
 type macOffer struct {
@@ -38,6 +40,8 @@ type macOffer struct {
 }
 
 func Available() bool { return true }
+
+func invalidateInactiveOffer() {} // checked on the AppKit clipboard thread
 
 func startMacClipboard() {
 	macClipboard.once.Do(func() {
@@ -111,20 +115,35 @@ func runMacClipboard() {
 			macClipboard.Lock()
 			macClipboard.generation++
 			generation := macClipboard.generation
-			macClipboard.load = offer.load
+			macClipboard.load, macClipboard.active = offer.load, offer.active
 			macClipboard.Unlock()
-			C.xdesk_file_clip_offer(C.uint64_t(generation), C.int(offer.count))
+			if C.xdesk_file_clip_offer(C.uint64_t(generation), C.int(offer.count)) == 0 {
+				clearMacOffer()
+			}
 		case <-timer.C:
+			macClipboard.Lock()
+			active := macClipboard.active
+			macClipboard.Unlock()
+			if active != nil && !active() {
+				clearMacOffer()
+			}
 			C.xdesk_file_clip_service()
 		}
 	}
+}
+
+func clearMacOffer() {
+	macClipboard.Lock()
+	macClipboard.load, macClipboard.active = nil, nil
+	macClipboard.Unlock()
+	C.xdesk_file_clip_clear()
 }
 
 //export xdeskFileClipResolve
 func xdeskFileClipResolve(generation C.uint64_t, index C.int) *C.char {
 	macClipboard.Lock()
 	load := macClipboard.load
-	if macClipboard.generation != uint64(generation) {
+	if macClipboard.generation != uint64(generation) || macClipboard.active == nil || !macClipboard.active() {
 		load = nil
 	}
 	macClipboard.Unlock()

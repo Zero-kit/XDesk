@@ -66,11 +66,32 @@ func (a *Agent) seedRelayMedia(ps *peerSession, payload json.RawMessage) {
 // use the same codec, frame-rate and bitrate validation.
 func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) bool {
 	ps.capLock.Lock()
-	defer ps.capLock.Unlock()
 	newFPS := ps.targetFPS
 	if pkt.FPSCap > 0 {
-		newFPS = pkt.FPSCap
-		newFPS = min(144, max(15, newFPS))
+		newFPS = min(144, max(15, pkt.FPSCap))
+	}
+	// Resolve the refresh rate before changing any preferences. A display
+	// switch can replace the capture while a system query is in flight.
+	fpsEffectivelyChanged := newFPS != ps.targetFPS
+	var queried bool
+	var displayID uint32
+	var generation chan struct{}
+	var hz int
+	for fpsEffectivelyChanged && ps.applied.FPS > 0 {
+		if ps.background {
+			fpsEffectivelyChanged = ps.applied.FPS != backgroundFPS
+			break
+		}
+		if queried && displayID == ps.activeDisplayID && generation == ps.capDone {
+			fpsEffectivelyChanged = captureFPS(newFPS, hz) != ps.applied.FPS
+			break
+		}
+		displayID, generation = ps.activeDisplayID, ps.capDone
+		ps.capLock.Unlock()
+		hz = displayRefreshRate(displayID)
+		queried = true
+		ps.capLock.Lock()
+		fpsEffectivelyChanged = newFPS != ps.targetFPS
 	}
 	preset := pkt.Quality
 	firstDirectPrefs := ps.handoverFrom != nil && ps.requestedKbps == 0 && pkt.BitrateKbps > 0
@@ -156,27 +177,6 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 			_, restoreBitrate = ps.abr.SetEnabled(*pkt.ABREnabled)
 		}
 	}
-	// Cursor-only changes must not wait on display enumeration. Linux
-	// can require an external xrandr round trip to read the refresh rate.
-	fpsEffectivelyChanged := newFPS != ps.targetFPS
-	if fpsEffectivelyChanged && ps.applied.FPS > 0 {
-		activeHz := 0
-		if ps.activeDisplayID == 0 {
-			activeHz = PrimaryRefreshRate()
-		} else {
-			for _, d := range ListDisplays() {
-				if d.ID == ps.activeDisplayID {
-					activeHz = d.RefreshRate
-					break
-				}
-			}
-		}
-		effFPS := captureFPS(newFPS, activeHz)
-		if ps.background {
-			effFPS = min(effFPS, backgroundFPS)
-		}
-		fpsEffectivelyChanged = effFPS != ps.applied.FPS
-	}
 	if !fpsEffectivelyChanged {
 		ps.targetFPS = newFPS
 	}
@@ -195,7 +195,8 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 			ps.applied.Bitrate = ps.abr.Current()
 		}
 		sendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)
-		a.sendCaptureState(ps, ps.applied)
+		ps.capLock.Unlock()
+		a.publishCaptureState(ps, nil)
 		return false
 	}
 	if fpsEffectivelyChanged || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || codecChanged || cursorChanged || newChroma444 != ps.chroma444 || hdr10 != ps.hdr10 || hevcChanged {
@@ -208,8 +209,22 @@ func (a *Agent) applyVideoPreferences(ps *peerSession, pkt videoPreferences) boo
 		ps.cursorOverlay = newOverlay
 		ps.chroma444 = newChroma444
 		ps.hdr10 = hdr10
+		ps.capLock.Unlock()
 		return true
 	}
-	a.sendCaptureState(ps, ps.applied)
+	ps.capLock.Unlock()
+	a.publishCaptureState(ps, nil)
 	return false
+}
+
+func displayRefreshRate(id uint32) int {
+	if id == 0 {
+		return PrimaryRefreshRate()
+	}
+	for _, display := range ListDisplays() {
+		if display.ID == id {
+			return display.RefreshRate
+		}
+	}
+	return 0
 }

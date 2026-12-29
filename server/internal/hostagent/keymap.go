@@ -75,7 +75,7 @@ func (p *portalInput) press(vk uint16, button int, down bool) {
 }
 
 func (ps *peerSession) injectText(text string, p *portalInput) {
-	if p == blockedPortalInput {
+	if p == blockedPortalInput || ps.rootCtx.Err() != nil || ps.portal.Load() != p || ps.probing.Load() || ps.standby.Load() {
 		return
 	}
 	if p == nil {

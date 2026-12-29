@@ -10,6 +10,7 @@ export type UploadFile = Pick<File, "name" | "size"> & {
 };
 type SaveDownload = (chunks: readonly Uint8Array[], signal: AbortSignal) => Promise<void>;
 type Source = { release?: () => void } & ({ file: UploadFile; dir?: string } | { path: string; name: string; save?: SaveDownload });
+type PartialDownload = { source: Source; digest: string; chunks: Uint8Array[]; expires: number };
 export type Task = {
   id: string;
   source: Source;
@@ -22,6 +23,8 @@ export type Task = {
 };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MiB = 1024 ** 2;
+const transferIdleMs = 90_000;
+const partialLifetimeMs = 5 * 60_000;
 export const FILE_READ_BYTES = 384 * 1024;
 
 export class Transfers {
@@ -48,7 +51,7 @@ export class Transfers {
     if (!automatic) this.changed();
   }
   clearFinished() {
-    this.partial = undefined;
+    this.cachePartial();
     this.tasks.filter(t => this.finished(t)).forEach(t => this.release(t));
     this.tasks = this.tasks.filter((t) => !this.finished(t));
     this.changed();
@@ -66,13 +69,28 @@ export class Transfers {
   private resumed = 0;
   // Retain only the latest interrupted download. Reuse requires the same
   // task source, contiguous chunks and the same host checksum.
-  private partial?: { source: Source; digest: string; chunks: Uint8Array[] };
+  private partial?: PartialDownload;
+  private partialTimer?: ReturnType<typeof setTimeout>;
+  private resumeCandidate?: PartialDownload;
+
+  private cachePartial(partial?: PartialDownload) {
+    clearTimeout(this.partialTimer);
+    this.partial = undefined;
+    if (!partial || partial.expires <= Date.now()) return;
+    this.partial = partial;
+    this.partialTimer = setTimeout(() => this.cachePartial(), partial.expires - Date.now());
+  }
 
   private rememberDownload() {
-    if (!this.current || !("path" in this.current.source) || !this.digest || this.parts.size === this.count) return;
+    if (!this.current || !("path" in this.current.source)) return;
+    if (!this.digest) {
+      if (this.resumeCandidate) this.cachePartial(this.resumeCandidate);
+      return;
+    }
+    if (this.parts.size === this.count) return;
     const chunks: Uint8Array[] = [];
     while (this.parts.has(chunks.length)) chunks.push(this.parts.get(chunks.length)!);
-    if (chunks.length) this.partial = { source: this.current.source, digest: this.digest, chunks };
+    if (chunks.length) this.cachePartial({ source: this.current.source, digest: this.digest, chunks, expires: Date.now() + partialLifetimeMs });
   }
   private started = 0;
   private last = 0;
@@ -96,6 +114,7 @@ export class Transfers {
   }
   reset() {
     this.rememberDownload();
+    this.resumeCandidate = undefined;
     clearTimeout(this.timer);
     this.parts.clear();
     this.probe?.(0);
@@ -111,6 +130,7 @@ export class Transfers {
   }
   dispose() {
     this.reset();
+    this.cachePartial();
     this.tasks.forEach(t => this.release(t));
     this.tasks = [];
   }
@@ -127,8 +147,8 @@ export class Transfers {
     this.add([t.source]);
   }
   remove(t: Task) {
-    if (this.partial?.source === t.source) this.partial = undefined;
     if (!this.finished(t)) return;
+    if (this.partial?.source === t.source) this.cachePartial();
     this.release(t);
     this.tasks = this.tasks.filter((other) => other !== t);
     this.changed();
@@ -143,7 +163,8 @@ export class Transfers {
   private finish(t: Task, state: Task["state"], error?: string) {
     if (this.current !== t) return;
     if (state === "failed") this.rememberDownload();
-    else if (this.partial?.source === t.source) this.partial = undefined;
+    else if (this.partial?.source === t.source) this.cachePartial();
+    this.resumeCandidate = undefined;
     this.probe?.(0);
     this.saving?.abort();
     this.saving = undefined;
@@ -173,16 +194,23 @@ export class Transfers {
     t.bytes += n;
     if (now - this.last < 120 && t.bytes !== t.total && n) return;
     this.last = now;
+    this.armTimeout(t);
     t.speed = ((t.bytes - this.resumed) * 1000) / Math.max(now - this.started, 1);
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.finish(t, "failed", tr("transferTimedOut")), 90000);
     this.changed();
+  }
+  private armTimeout(t: Task, message: "transferTimedOut" | "uploadReadFailed" = "transferTimedOut") {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.finish(t, "failed", tr(message)), transferIdleMs);
   }
   private next() {
     if (this.current) return;
     const t = this.tasks.find((t) => t.state === "queued");
     if (!t) return;
     this.current = t;
+    if (this.partial?.source === t.source) {
+      if (this.partial.expires > Date.now()) this.resumeCandidate = this.partial;
+      this.cachePartial();
+    }
     this.started = performance.now();
     this.count = 0;
     this.resumed = 0;
@@ -197,7 +225,7 @@ export class Transfers {
           type: "fs.get",
           id: t.id,
           path: t.source.path,
-          offset: this.partial?.source === t.source ? this.partial.chunks.length * CHUNK : 0,
+          offset: (this.resumeCandidate?.chunks.length ?? 0) * CHUNK,
           rate: this.rate * MiB,
         }),
       )
@@ -220,12 +248,16 @@ export class Transfers {
     if (!size || size > MAX_TRANSFER_FILE_BYTES) return this.finish(t, "failed", tr("invalidFileSize", MAX_TRANSFER_FILE_MB));
     const hash = sha256.create();
     for (let pos = 0; pos < size; pos += FILE_READ_BYTES) {
+      if (this.current !== t) return;
+      // Bound a stalled read while allowing preparation to continue as long as it makes progress.
+      this.armTimeout(t, "uploadReadFailed");
       const end = Math.min(size, pos + FILE_READ_BYTES);
       const data = new Uint8Array(await file.slice(pos, end).arrayBuffer());
       if (this.current !== t) return;
       if (data.length !== end - pos) throw new Error("File length changed while reading");
       hash.update(data);
     }
+    this.progress(t, 0);
     const meta = { id: t.id, name: file.name, size, dir, sha256: bytesToHex(hash.digest()) };
     let offset = 0;
     if (size > CHUNK) {
@@ -270,8 +302,8 @@ export class Transfers {
     try {
       if (pkt.type === "fs.file.start") {
         if (this.parts.size || this.count || !pkt.sha256 || !/^[0-9a-f]{64}$/.test(pkt.sha256)) throw Error();
-        const saved = this.partial?.source === t.source ? this.partial : undefined;
-        if (saved) this.partial = undefined;
+        const saved = this.resumeCandidate;
+        this.resumeCandidate = undefined;
         const offset = pkt.offset ?? 0;
         if (offset) {
           if (
@@ -319,10 +351,11 @@ export class Transfers {
       }
       const blob = new Blob(chunks as BlobPart[]);
       const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(blob);
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      link.href = url;
       link.download = t.name;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
       this.finish(t, "completed");
     } catch {
       this.finish(t, "failed", tr("invalidFileData"));

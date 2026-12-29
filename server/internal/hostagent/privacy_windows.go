@@ -6,6 +6,7 @@ import (
 	"log"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -32,6 +33,8 @@ var (
 	procPrivacyCreateWindow   = privacyUser32.NewProc("CreateWindowExW")
 	procPrivacyDestroyWindow  = privacyUser32.NewProc("DestroyWindow")
 	procPrivacyDefWindowProc  = privacyUser32.NewProc("DefWindowProcW")
+	procPrivacyPostMessage    = privacyUser32.NewProc("PostMessageW")
+	procPrivacySetThreadDPI   = privacyUser32.NewProc("SetThreadDpiAwarenessContext")
 	procPrivacyPeekMessage    = privacyUser32.NewProc("PeekMessageW")
 	procPrivacyWaitForMessage = privacyUser32.NewProc("MsgWaitForMultipleObjectsEx")
 	procPrivacyTranslateMsg   = privacyUser32.NewProc("TranslateMessage")
@@ -77,7 +80,9 @@ const (
 	privacySWPShowWindow   = 0x0040
 	privacySWPNoMove       = 0x0002
 	privacySWPNoSize       = 0x0001
-	privacyTopmostTimerID  = 1
+	privacyWMDisplayChange = 0x007E
+	privacyWMDPIChanged    = 0x02E0
+	privacyWMRescan        = 0x8001
 	privacyWHKeyboardLL    = 13
 	privacyWHMouseLL       = 14
 	privacyLLKHFInjected   = 0x10
@@ -87,13 +92,6 @@ const (
 	privacyQSAllInput      = 0x04ff
 	privacyMWMOInputAvail  = 0x0004
 )
-
-type privacyRect struct {
-	Left   int32
-	Top    int32
-	Right  int32
-	Bottom int32
-}
 
 type privacyPaintStruct struct {
 	HDC      uintptr
@@ -131,9 +129,10 @@ type privacyMsg struct {
 }
 
 type windowsPrivacyWorker struct {
-	stop  windows.Handle
-	ready chan struct{}
-	done  chan struct{}
+	stop    windows.Handle
+	covered atomic.Bool
+	ready   chan struct{}
+	done    chan struct{}
 }
 
 type privacyKbdLLHookStruct struct {
@@ -173,7 +172,7 @@ func privacyDisplayState() (bool, bool) {
 	}
 	select {
 	case <-privacyWorker.ready:
-		return true, privacyActive
+		return true, privacyActive && privacyWorker.covered.Load()
 	default:
 		return false, false
 	}
@@ -301,14 +300,12 @@ func privacyOverlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			procPrivacyEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		}
 		return 0
-	case privacyWMTimer:
-		if wParam == privacyTopmostTimerID {
-			hwndTopmost := ^uintptr(0) // HWND_TOPMOST (-1)
-			procPrivacySetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, privacySWPNoMove|privacySWPNoSize|privacySWPNoActivate|privacySWPShowWindow)
-		}
+	case privacyWMDisplayChange, privacyWMDPIChanged:
+		// Reconcile from the pump. Creating or moving an overlay directly
+		// in this callback can reenter it during a DPI transition.
+		procPrivacyPostMessage.Call(hwnd, privacyWMRescan, 0, 0)
 		return 0
 	case privacyWMClose:
-		procPrivacyKillTimer.Call(hwnd, privacyTopmostTimerID)
 		procPrivacyDestroyWindow.Call(hwnd)
 		return 0
 	}
@@ -381,8 +378,12 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	if procSetProcessDPIAware.Find() == nil {
-		procSetProcessDPIAware.Call()
+	var previousDPI uintptr
+	if procPrivacySetThreadDPI.Find() == nil {
+		previousDPI, _, _ = procPrivacySetThreadDPI.Call(^uintptr(3)) // PER_MONITOR_AWARE_V2
+	}
+	if previousDPI != 0 {
+		defer procPrivacySetThreadDPI.Call(previousDPI)
 	}
 
 	withInputDesktop(func() {
@@ -408,47 +409,44 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 			procPrivacyRegisterClass.Call(uintptr(unsafe.Pointer(&wc)))
 		})
 
-		rects := enumeratePrivacyMonitorRects()
-		exStyle := uintptr(privacyWSExTopmost | privacyWSExTransparent | privacyWSExToolWindow | privacyWSExLayered | privacyWSExNoActivate)
-		var created []uintptr
+		overlays := make(map[privacyRect]uintptr)
+		destroy := func(hwnd uintptr) { procPrivacyDestroyWindow.Call(hwnd) }
 		defer func() {
-			for _, hwnd := range created {
-				procPrivacyKillTimer.Call(hwnd, privacyTopmostTimerID)
-				procPrivacyDestroyWindow.Call(hwnd)
+			for _, hwnd := range overlays {
+				destroy(hwnd)
 			}
 		}()
 
-		for _, rc := range rects {
-			w := rc.Right - rc.Left
-			h := rc.Bottom - rc.Top
-			hwnd, _, createErr := procPrivacyCreateWindow.Call(
-				exStyle,
-				uintptr(unsafe.Pointer(clsName)),
-				0,
-				uintptr(privacyWSPopup),
-				uintptr(rc.Left), uintptr(rc.Top), uintptr(w), uintptr(h),
-				0, 0, hInst, 0,
-			)
-			if hwnd == 0 {
-				log.Printf("[privacy] failed to create blackout overlay window: %v", createErr)
-				return
-			}
-			if ok, _, _ := procPrivacySetLayered.Call(hwnd, 0, 255, privacyLWAAlpha); ok == 0 || procPrivacySetAffinity.Find() != nil {
-				procPrivacyDestroyWindow.Call(hwnd)
-				return
-			}
-			{
-				r, _, affErr := procPrivacySetAffinity.Call(hwnd, privacyWDAExcludeCap)
-				if r == 0 {
-					log.Printf("[privacy] SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed (%v); aborting overlay to avoid black stream", affErr)
-					procPrivacyDestroyWindow.Call(hwnd)
-					return
+		refresh := func() bool {
+			rects := enumeratePrivacyMonitorRects()
+			complete := reconcilePrivacyCover(overlays, rects, func(hwnd uintptr, rect privacyRect) uintptr {
+				if hwnd != 0 && showPrivacyOverlay(hwnd, rect, false) {
+					return hwnd
+				}
+				return createPrivacyOverlay(clsName, hInst, rect)
+			}, destroy)
+			if !complete && len(overlays) != 0 {
+				// Continue covering the desktop with an existing capture-excluded
+				// window if creating all of the new per-monitor windows failed.
+				bounds := privacyCoverBounds(rects)
+				for previous, hwnd := range overlays {
+					if showPrivacyOverlay(hwnd, bounds, true) {
+						delete(overlays, previous)
+						if displaced := overlays[bounds]; displaced != 0 && displaced != hwnd {
+							destroy(displaced)
+						}
+						overlays[bounds] = hwnd
+						complete = true
+						break
+					}
 				}
 			}
-			created = append(created, hwnd)
+			if worker.covered.Swap(complete) != complete {
+				go reportPrivacyChange()
+			}
+			return complete
 		}
-
-		if len(created) == 0 || !IsPrivacyBlackoutActive() {
+		if !refresh() || !IsPrivacyBlackoutActive() {
 			return
 		}
 
@@ -464,23 +462,56 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 			}
 		}()
 
-		hwndTopmost := ^uintptr(0) // HWND_TOPMOST (-1)
-		for _, hwnd := range created {
-			if ok, _, _ := procPrivacySetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, privacySWPNoMove|privacySWPNoSize|privacySWPNoActivate|privacySWPShowWindow); ok == 0 {
-				return
-			}
-			procPrivacyInvalidateRect.Call(hwnd, 0, 1)
-			procPrivacyUpdateWindow.Call(hwnd)
-			procPrivacySetTimer.Call(hwnd, privacyTopmostTimerID, 1000, 0)
+		timer, _, _ := procPrivacySetTimer.Call(0, 0, 1000, 0)
+		if timer == 0 {
+			log.Print("[privacy] could not start blackout topology checks")
+			return
 		}
+		defer procPrivacyKillTimer.Call(0, timer)
 		close(worker.ready)
-		log.Printf("[privacy] Windows per-monitor blackout enabled (%d monitor(s), local input blocked; Ctrl+Alt+Shift+P to exit)", len(created))
-
-		pumpWindowsPrivacyMessages(worker.stop)
+		log.Printf("[privacy] Windows blackout enabled (%d overlay(s), Ctrl+Alt+Shift+P to exit)", len(overlays))
+		pumpWindowsPrivacyMessages(worker.stop, timer, func() { refresh() })
 	})
 }
 
-func pumpWindowsPrivacyMessages(stop windows.Handle) {
+func createPrivacyOverlay(class *uint16, instance uintptr, rect privacyRect) uintptr {
+	exStyle := uintptr(privacyWSExTopmost | privacyWSExTransparent | privacyWSExToolWindow | privacyWSExLayered | privacyWSExNoActivate)
+	hwnd, _, createErr := procPrivacyCreateWindow.Call(
+		exStyle, uintptr(unsafe.Pointer(class)), 0, privacyWSPopup,
+		uintptr(rect.Left), uintptr(rect.Top), uintptr(rect.Right-rect.Left), uintptr(rect.Bottom-rect.Top),
+		0, 0, instance, 0,
+	)
+	if hwnd == 0 {
+		log.Printf("[privacy] failed to create blackout overlay window: %v", createErr)
+		return 0
+	}
+	layered, _, _ := procPrivacySetLayered.Call(hwnd, 0, 255, privacyLWAAlpha)
+	if layered != 0 && procPrivacySetAffinity.Find() == nil {
+		excluded, _, affErr := procPrivacySetAffinity.Call(hwnd, privacyWDAExcludeCap)
+		if excluded != 0 && showPrivacyOverlay(hwnd, rect, true) {
+			return hwnd
+		}
+		log.Printf("[privacy] could not show a capture-excluded overlay: %v", affErr)
+	}
+	procPrivacyDestroyWindow.Call(hwnd)
+	return 0
+}
+
+func showPrivacyOverlay(hwnd uintptr, rect privacyRect, move bool) bool {
+	flags := uintptr(privacySWPNoActivate | privacySWPShowWindow)
+	if !move {
+		flags |= privacySWPNoMove | privacySWPNoSize
+	}
+	ok, _, _ := procPrivacySetWindowPos.Call(hwnd, ^uintptr(0), uintptr(rect.Left), uintptr(rect.Top),
+		uintptr(rect.Right-rect.Left), uintptr(rect.Bottom-rect.Top), flags)
+	if ok != 0 && move {
+		procPrivacyInvalidateRect.Call(hwnd, 0, 1)
+		procPrivacyUpdateWindow.Call(hwnd)
+	}
+	return ok != 0
+}
+
+func pumpWindowsPrivacyMessages(stop windows.Handle, timer uintptr, refresh func()) {
 	var m privacyMsg
 	for {
 		result, _, err := procPrivacyWaitForMessage.Call(1, uintptr(unsafe.Pointer(&stop)),
@@ -495,6 +526,10 @@ func pumpWindowsPrivacyMessages(stop windows.Handle) {
 			}
 			if m.Message == privacyWMQuit {
 				return
+			}
+			if m.Message == privacyWMRescan || (m.Message == privacyWMTimer && m.Hwnd == 0 && m.WParam == timer) {
+				refresh()
+				continue
 			}
 			procPrivacyTranslateMsg.Call(uintptr(unsafe.Pointer(&m)))
 			procPrivacyDispatchMsg.Call(uintptr(unsafe.Pointer(&m)))

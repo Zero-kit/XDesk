@@ -320,7 +320,22 @@ static void trackChromeHover(NSView *view) {
 @end
 
 @implementation XDeskChromeButton
-- (void)mouseEntered:(NSEvent *)event { if (self.enabled) chromeHover(self, YES); }
+- (void)resetChromeHover {
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0;
+        self.animator.alphaValue = 1.0;
+    } completionHandler:nil];
+    self.alphaValue = 1.0;
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    if (!enabled) [self resetChromeHover];
+}
+- (void)setHidden:(BOOL)hidden {
+    [super setHidden:hidden];
+    if (hidden) [self resetChromeHover];
+}
+- (void)mouseEntered:(NSEvent *)event { if (self.enabled && !self.hidden) chromeHover(self, YES); }
 - (void)mouseExited:(NSEvent *)event { chromeHover(self, NO); }
 - (void)mouseDown:(NSEvent *)event {
     if (self.enabled) xdeskAnimatePress(self);

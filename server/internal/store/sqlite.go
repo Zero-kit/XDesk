@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,13 +84,28 @@ func Open(dbPath string) (*Store, error) {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath
+	if dbPath != ":memory:" {
+		absolute, err := filepath.Abs(dbPath)
+		if err != nil {
+			return nil, err
+		}
+		path := filepath.ToSlash(absolute)
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		dsn = (&url.URL{Scheme: "file", Path: path}).String()
+	}
+	params := url.Values{"_pragma": {
+		"busy_timeout(5000)", "foreign_keys(1)", "synchronous(NORMAL)", "temp_store(MEMORY)", "cache_size(-16000)",
+	}}
+	db, err := sql.Open("sqlite", dsn+"?"+params.Encode())
 	if err != nil {
 		return nil, err
 	}
 	// Single connection + busy_timeout avoids SQLITE_BUSY under concurrent writes or external backups.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;`); err != nil {
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -112,11 +128,15 @@ func (s *Store) CountUsers() (int, error) {
 }
 
 func (s *Store) CreateUser(u User) error {
+	return createUser(s.db, u)
+}
+
+func createUser(db mutationExecutor, u User) error {
 	adminInt := 0
 	if u.IsAdmin {
 		adminInt = 1
 	}
-	_, err := s.db.Exec(
+	_, err := db.Exec(
 		`INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?)`,
 		u.ID, strings.ToLower(strings.TrimSpace(u.Username)), u.PasswordHash, adminInt, u.CreatedAt,
 	)
@@ -203,7 +223,11 @@ func (s *Store) GetUserByID(id string) (User, error) {
 }
 
 func (s *Store) UpdateUserPassword(userID, passwordHash string) error {
-	res, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
+	return updateUserPassword(s.db, userID, passwordHash)
+}
+
+func updateUserPassword(db mutationExecutor, userID, passwordHash string) error {
+	res, err := db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
 	if err != nil {
 		return err
 	}
@@ -234,7 +258,11 @@ func (s *Store) ListUsers() ([]User, error) {
 }
 
 func (s *Store) DeleteUser(userID string) error {
-	res, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, userID)
+	return deleteUser(s.db, userID)
+}
+
+func deleteUser(db mutationExecutor, userID string) error {
+	res, err := db.Exec(`DELETE FROM users WHERE id = ?`, userID)
 	if err != nil {
 		return err
 	}
@@ -509,6 +537,10 @@ func (s *Store) SetSetting(key, value string) error {
 
 // SetSettings commits one validated settings form in a single SQLite statement.
 func (s *Store) SetSettings(changes map[string]string) error {
+	return setSettings(s.db, changes)
+}
+
+func setSettings(db mutationExecutor, changes map[string]string) error {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -517,7 +549,7 @@ func (s *Store) SetSettings(changes map[string]string) error {
 		args = append(args, key, value)
 	}
 	values := strings.Repeat("(?, ?),", len(changes)-1) + "(?, ?)"
-	_, err := s.db.Exec("INSERT INTO settings (key, value) VALUES "+values+
+	_, err := db.Exec("INSERT INTO settings (key, value) VALUES "+values+
 		" ON CONFLICT(key) DO UPDATE SET value = excluded.value", args...)
 	return err
 }
@@ -526,9 +558,11 @@ func (s *Store) AddAuditLog(entry AuditLog) error {
 	return insertAuditLog(s.db, entry)
 }
 
-func insertAuditLog(db interface {
+type mutationExecutor interface {
 	Exec(string, ...any) (sql.Result, error)
-}, entry AuditLog) error {
+}
+
+func insertAuditLog(db mutationExecutor, entry AuditLog) error {
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = time.Now().Unix()
 	}

@@ -44,19 +44,21 @@ type ClipboardLink struct {
 	cancelOut  context.CancelFunc
 	outID      string
 	cache      *clipboardIncoming
+	cacheTimer *time.Timer
 }
 
 type clipboardIncoming struct {
-	offer    ClipboardFileOffer
-	dir      string
-	done     chan struct{}
-	err      error
-	paths    []string
-	index    int
-	received int64
-	total    int64
-	file     *os.File
-	digest   hash.Hash
+	offer     ClipboardFileOffer
+	dir       string
+	done      chan struct{}
+	err       error
+	paths     []string
+	index     int
+	received  int64
+	total     int64
+	file      *os.File
+	digest    hash.Hash
+	keepUntil time.Time // paths already handed to an app may still be in use
 }
 
 func (in *clipboardIncoming) openFile(entry ClipboardFile) error {
@@ -81,7 +83,34 @@ type clipboardPiece struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
+var reapClipboardStagingOnce sync.Once
+
+func reapClipboardStaging() {
+	base := os.TempDir()
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	deadline := time.Now().Add(-24 * time.Hour)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !strings.HasPrefix(name, "xdesk-clipboard-") {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, "xdesk-clipboard-")
+		// Only names issued by os.MkdirTemp or newClipboardID belong to us.
+		if _, err := hex.DecodeString(suffix); (len(suffix) != 32 || err != nil) &&
+			(len(suffix) == 0 || strings.Trim(suffix, "0123456789") != "") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.ModTime().Before(deadline) {
+			_ = os.RemoveAll(filepath.Join(base, name))
+		}
+	}
+}
+
 func NewClipboardLink(parent context.Context, send func(context.Context, []byte) bool, onOffer func(ClipboardFileOffer), onProgress func(int64, int64)) *ClipboardLink {
+	reapClipboardStagingOnce.Do(func() { go reapClipboardStaging() })
 	ctx, cancel := context.WithCancel(parent)
 	link := &ClipboardLink{ctx: ctx, cancel: cancel, send: send, onOffer: onOffer, onProgress: onProgress}
 	context.AfterFunc(ctx, link.Close)
@@ -130,12 +159,13 @@ func (l *ClipboardLink) Publish(paths []string) bool {
 // Pull blocks only the paste callback. Transport callbacks keep reading packets.
 func (l *ClipboardLink) Pull(ctx context.Context, id string) ([]string, error) {
 	l.mu.Lock()
-	if l.ctx.Err() != nil || l.remote.ID != id || !time.Now().Before(l.expires) {
+	if id == "" || ctx.Err() != nil || l.ctx.Err() != nil ||
+		l.remote.ID != id || len(l.remote.Files) == 0 || !time.Now().Before(l.expires) {
 		l.mu.Unlock()
 		return nil, errClipboardTransfer
 	}
 	if l.cache != nil && l.cache.offer.ID == id {
-		paths := append([]string(nil), l.cache.paths...)
+		paths := l.deliverPathsLocked(l.cache)
 		l.mu.Unlock()
 		return paths, nil
 	}
@@ -167,7 +197,15 @@ func (l *ClipboardLink) waitPull(ctx context.Context, in *clipboardIncoming, own
 	defer timer.Stop()
 	select {
 	case <-in.done:
-		return append([]string(nil), in.paths...), in.err
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if in.err != nil {
+			return nil, in.err
+		}
+		if l.cache != in || ctx.Err() != nil || l.ctx.Err() != nil {
+			return nil, errClipboardTransfer
+		}
+		return l.deliverPathsLocked(in), nil
 	case <-l.ctx.Done():
 	case <-ctx.Done():
 	case <-timer.C:
@@ -199,19 +237,43 @@ func (l *ClipboardLink) finishPull(err error) {
 		in.paths = nil
 		_ = os.RemoveAll(in.dir)
 	} else {
+		l.dropCacheLocked()
 		l.cache = in
-		time.AfterFunc(clipboardOfferLifetime, func() { l.expireCache(in) })
+		l.cacheTimer = time.AfterFunc(clipboardOfferLifetime, func() { l.expireCache(in) })
 	}
 	close(in.done)
 }
 
+func (l *ClipboardLink) deliverPathsLocked(in *clipboardIncoming) []string {
+	in.keepUntil = time.Now().Add(clipboardOfferLifetime)
+	return append([]string(nil), in.paths...)
+}
+
+func (l *ClipboardLink) dropCacheLocked() {
+	if l.cacheTimer != nil {
+		l.cacheTimer.Stop()
+		l.cacheTimer = nil
+	}
+	in := l.cache
+	l.cache = nil
+	if in == nil {
+		return
+	}
+	if delay := time.Until(in.keepUntil); delay > 0 {
+		// Native file managers read the returned paths after the paste callback.
+		dir := in.dir
+		time.AfterFunc(delay, func() { _ = os.RemoveAll(dir) })
+	} else {
+		_ = os.RemoveAll(in.dir)
+	}
+}
+
 func (l *ClipboardLink) expireCache(in *clipboardIncoming) {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.cache == in {
-		l.cache = nil
+		l.dropCacheLocked()
 	}
-	l.mu.Unlock()
-	_ = os.RemoveAll(in.dir)
 }
 
 func (l *ClipboardLink) Handle(kind string, raw []byte) bool {
@@ -228,11 +290,18 @@ func (l *ClipboardLink) Handle(kind string, raw []byte) bool {
 			return true
 		}
 		l.mu.Lock()
+		if l.ctx.Err() != nil {
+			l.mu.Unlock()
+			return true
+		}
 		if l.in != nil {
 			l.finishPull(errClipboardTransfer)
 		}
-		l.remote, l.expires = offer, time.Now().Add(clipboardOfferLifetime)
-		l.cache = nil
+		l.dropCacheLocked()
+		l.remote, l.expires = offer, time.Time{}
+		if offer.ID != "" {
+			l.expires = time.Now().Add(clipboardOfferLifetime)
+		}
 		l.mu.Unlock()
 		if l.onOffer != nil {
 			l.onOffer(offer)
@@ -346,8 +415,12 @@ func (l *ClipboardLink) receive(piece clipboardPiece) {
 	if in == nil || in.offer.ID != piece.Offer {
 		return
 	}
+	if piece.Type == clipboardFilesCancel || in.index < 0 || in.index >= len(in.offer.Files) {
+		l.finishPull(errClipboardTransfer)
+		return
+	}
 	entry := in.offer.Files[in.index]
-	if piece.Type == clipboardFilesCancel || piece.File != entry.ID {
+	if piece.File != entry.ID {
 		l.finishPull(errClipboardTransfer)
 		return
 	}
@@ -413,6 +486,8 @@ func (l *ClipboardLink) Close() {
 	if l.in != nil {
 		l.finishPull(errClipboardTransfer)
 	}
+	l.dropCacheLocked()
+	l.remote, l.expires = ClipboardFileOffer{}, time.Time{}
 }
 
 func (l *ClipboardLink) Busy() bool {

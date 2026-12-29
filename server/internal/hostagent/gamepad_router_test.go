@@ -11,11 +11,12 @@ import (
 type fakeHostPad struct {
 	reports []stream.GamepadState
 	closed  bool
+	failure string
 }
 
 func (p *fakeHostPad) write(s stream.GamepadState) string {
 	p.reports = append(p.reports, s)
-	return ""
+	return p.failure
 }
 func (p *fakeHostPad) close() { p.closed = true }
 
@@ -93,6 +94,36 @@ func TestGamepadOpenFailureNoProbeLoop(t *testing.T) {
 		t.Fatalf("attempts=%d notices=%d", attempts, len(ps.relayCtrlCh))
 	}
 	ps.resetGamepads()
+}
+
+func TestGamepadFirstWriteFailureReleasesSlot(t *testing.T) {
+	owner := &peerSession{rootCtx: t.Context()}
+	other := &peerSession{rootCtx: t.Context()}
+	failed := &fakeHostPad{failure: "gamepad_mac_hid"}
+	attempts := 0
+	r := padRouter{open: func(ps *peerSession, slot int) (hostPad, string) {
+		attempts++
+		if attempts == 1 {
+			return failed, ""
+		}
+		return &fakeHostPad{}, ""
+	}}
+	defer r.closeAll()
+	owner.pads, other.pads = &r, &r
+	state := stream.GamepadState{Buttons: 1}
+	if got := r.write(owner, state); got != failed.failure || !failed.closed || r.slots[0].Load() != nil {
+		t.Fatalf("failed write left a device or slot occupied, result=%q", got)
+	}
+	if got := r.write(owner, state); got != failed.failure || attempts != 1 {
+		t.Fatalf("failed controller retried without reset, result=%q attempts=%d", got, attempts)
+	}
+	if got := r.write(other, state); got != "" || r.slots[0].Load() == nil || r.slots[0].Load().peer != other {
+		t.Fatalf("released slot was not reused, result=%q", got)
+	}
+	owner.resetGamepads()
+	if got := r.write(owner, state); got != "" || r.slots[1].Load() == nil || r.slots[1].Load().peer != owner {
+		t.Fatalf("controller could not retry after reset, result=%q", got)
+	}
 }
 
 func TestGamepadNoticeAndRetryScopedToController(t *testing.T) {

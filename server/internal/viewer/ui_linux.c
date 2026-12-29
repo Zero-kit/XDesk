@@ -13,7 +13,39 @@
 #include <stdlib.h>
 #include <string.h>
 
-LinuxViewerState g_state;
+// Network callbacks can arrive before SDL starts or while it shuts down.
+LinuxViewerState g_state = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .q_mu = PTHREAD_MUTEX_INITIALIZER,
+    .q_cond = PTHREAD_COND_INITIALIZER,
+    .audio_mu = PTHREAD_MUTEX_INITIALIZER,
+};
+static pthread_mutex_t wake_mu = PTHREAD_MUTEX_INITIALIZER;
+static Uint32 wake_event;
+static int wake_pending;
+static int close_requested; // guarded by g_state.mu
+
+void xdesk_linux_wake(void) {
+    pthread_mutex_lock(&wake_mu);
+    if (wake_event && !wake_pending) {
+        SDL_Event event = {0};
+        event.type = wake_event;
+        wake_pending = SDL_PushEvent(&event) == 1;
+    }
+    pthread_mutex_unlock(&wake_mu);
+}
+
+void xdesk_linux_close(void) {
+    pthread_mutex_lock(&g_state.mu);
+    close_requested = 1;
+    g_state.running = 0;
+    pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
+}
+
+static void limit_wait(int *timeout, int delay) {
+    if (*timeout < 0 || delay < *timeout) *timeout = delay;
+}
 static pthread_t g_decode_thread;
 static int g_decode_started = 0;
 static uint8_t *g_icon_rgba = NULL;
@@ -44,13 +76,14 @@ void xdesk_linux_set_stream_hint(const uint8_t *rgba) {
     memcpy(g_state.stream_hint_rgba, rgba, sizeof(g_state.stream_hint_rgba));
     g_state.stream_hint_dirty = 1;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_metrics_rgba(const uint8_t *rgba, int w, int h) {
     if (!rgba || w <= 0 || h <= 0) return;
     size_t sz = (size_t)w * (size_t)h * 4;
     pthread_mutex_lock(&g_state.mu);
-    uint8_t *buf = (uint8_t *)realloc(g_state.metrics_rgba, sz);
+    uint8_t *buf = g_state.closed ? NULL : (uint8_t *)realloc(g_state.metrics_rgba, sz);
     if (buf) {
         memcpy(buf, rgba, sz);
         g_state.metrics_rgba = buf;
@@ -59,6 +92,7 @@ void xdesk_linux_set_metrics_rgba(const uint8_t *rgba, int w, int h) {
         g_state.metrics_dirty = 1;
     }
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_icon(const uint8_t *rgba, int w, int h) {
@@ -124,6 +158,7 @@ static void sync_local_clipboard(void) {
 static SDL_atomic_t restore_pointer;
 void xdesk_linux_restore_pointer(void) {
     SDL_AtomicSet(&restore_pointer, 1);
+    xdesk_linux_wake();
 }
 
 static void set_mouse_lock(SDL_Window *win, int *locked, int want) {
@@ -282,6 +317,7 @@ void xdesk_linux_gamepad_rumble(int index, uint8_t large, uint8_t small) {
     g_state.rumble_small[index] = small;
     g_state.rumble_dirty[index] = 1;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 typedef struct {
@@ -372,11 +408,25 @@ static void start_viewer_audio(void) {
     }
 }
 
-static void process_window_events(SDL_Window *win, LinuxGamepadSlot *gamepads, int fixed_share,
+static int process_window_events(SDL_Window *win, LinuxGamepadSlot *gamepads, int fixed_share,
     const LinuxEventTargets *targets, LinuxInteraction *interaction,
-    const char *enable_view_hint, const char *resume_hint) {
+    const char *enable_view_hint, const char *resume_hint, const SDL_Event *pending) {
     SDL_Event ev;
-    while (SDL_PollEvent(&ev)) {
+    int handled = 0;
+    for (;;) {
+        if (pending) {
+            ev = *pending;
+            pending = NULL;
+        } else if (!SDL_PollEvent(&ev)) {
+            break;
+        }
+        handled = 1;
+        if (ev.type == wake_event) {
+            pthread_mutex_lock(&wake_mu);
+            wake_pending = 0;
+            pthread_mutex_unlock(&wake_mu);
+            continue;
+        }
         if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) interaction->tab_pressed = 0;
         if (ev.type == SDL_QUIT) {
             pthread_mutex_lock(&g_state.mu);
@@ -620,6 +670,7 @@ static void process_window_events(SDL_Window *win, LinuxGamepadSlot *gamepads, i
             }
         }
     }
+    return handled;
 }
 
 // The caller holds g_state.mu while reading the decoder's video planes.
@@ -681,13 +732,11 @@ static int draw_video_frame(SDL_Renderer *ren, const LinuxVideoTexture *video, i
 }
 
 void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels) {
-    memset(&g_state, 0, sizeof(g_state));
-    atomic_init(&g_state.q_owner, 0);
-    pthread_mutex_init(&g_state.mu, NULL);
-    pthread_mutex_init(&g_state.q_mu, NULL);
-    pthread_cond_init(&g_state.q_cond, NULL);
-    pthread_mutex_init(&g_state.audio_mu, NULL);
-
+    pthread_mutex_lock(&g_state.mu);
+    if (close_requested) {
+        pthread_mutex_unlock(&g_state.mu);
+        return;
+    }
     g_state.running = 1;
     const int fixed_share = view_only == 2;
     g_state.view_only = view_only != 0;
@@ -704,6 +753,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     } else if (transport_mode && strcmp(transport_mode, "ws-relay") == 0) {
         g_state.transport_idx = 2;
     }
+
+    pthread_mutex_unlock(&g_state.mu);
 
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_MODE_WARP, "0");
@@ -741,6 +792,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         return;
     }
 
+    Uint32 event_type = SDL_RegisterEvents(1);
+    pthread_mutex_lock(&wake_mu);
+    wake_event = event_type == (Uint32)-1 ? 0 : event_type;
+    pthread_mutex_unlock(&wake_mu);
     start_viewer_audio();
 
     g_decode_started = (pthread_create(&g_decode_thread, NULL, xdesk_linux_decode_worker, NULL) == 0);
@@ -782,9 +837,13 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     // One pass after the first presentation. Connection messages always take priority.
     const char *hints[] = {tools_hint, controls_hint, NULL};
     int presented = 0;
+    int hint_was_active = 0;
     uint32_t hint_elapsed = 0, last_tick = 0;
     const int reduce_motion = SDL_GetHintBoolean("XDESK_REDUCE_MOTION", SDL_FALSE);
 
+    SDL_Event pending_event;
+    int has_pending_event = 0;
+    int last_rotation = 0;
     xdeskLinuxDisplaysReady();
     while (1) {
         pthread_mutex_lock(&g_state.mu);
@@ -862,9 +921,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             free(c_rgba);
             break;
         }
+        int hint_active = presented && hints[interaction.hint_index] &&
+            !has_status && !g_state.fullscreen && !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED);
         if (presented && hints[interaction.hint_index]) {
             uint32_t tick = SDL_GetTicks();
-            if (!has_status && !g_state.fullscreen && !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) {
+            if (hint_active && hint_was_active) {
                 hint_elapsed += tick - last_tick;
                 if (hint_elapsed >= 6000) {
                     ++interaction.hint_index;
@@ -874,6 +935,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             }
             last_tick = tick;
         }
+        hint_was_active = hint_active;
         if (dirty_clip && g_state.clipboard_enabled && !g_state.view_only) {
             SDL_SetClipboardText(clip_buf);
         }
@@ -990,12 +1052,17 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             .local_controls = local_controls,
             .want_lock = want_lock,
         };
-        process_window_events(win, gp_ready ? gp_slots : NULL, fixed_share,
-            &targets, &interaction, enable_view_hint, resume_hint);
-
+        int handled = process_window_events(win, gp_ready ? gp_slots : NULL, fixed_share,
+            &targets, &interaction, enable_view_hint, resume_hint,
+            has_pending_event ? &pending_event : NULL);
+        has_pending_event = 0;
+        int gamepad_polling = 0;
         if (gp_ready) {
             uint32_t now_ms = SDL_GetTicks();
             int gamepad_active = !g_state.view_only && SDL_GetKeyboardFocus() == win;
+            for (int i = 0; i < 4; ++i) {
+                if (gamepad_active && gp_slots[i].ctrl) gamepad_polling = 1;
+            }
             if (!gamepad_active) {
                 for (int i = 0; i < 4; i++) gp_slots[i].has_last = 0;
             } else if (now_ms - last_gp_poll_ms >= 8) {
@@ -1026,6 +1093,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         pthread_mutex_lock(&g_state.mu);
         uint64_t frame_owner = upload_video_frame(ren, &video);
         int rot = g_state.rotation;
+        if (rot != last_rotation) {
+            last_rotation = rot;
+            interaction.needs_redraw = 1;
+        }
         int cur_win_w = g_state.win_w;
         int cur_win_h = g_state.win_h;
         int show_metrics = g_state.show_metrics;
@@ -1108,15 +1179,36 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 xdeskLinuxPresented(frame_owner);
                 if (!presented) {
                     presented = 1;
+                    hint_was_active = !has_status && !g_state.fullscreen &&
+                        !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED);
                     last_tick = SDL_GetTicks();
                     refresh_window_title(win, view_hover ? (g_state.view_only ? resume_hint : enable_view_hint) : hints[interaction.hint_index]);
                 }
             }
-        } else {
-            SDL_Delay(2);
         }
+        // A processed event may have changed input policy or queued UI work.
+        if (handled || frame_owner) continue;
+        int timeout = wake_event ? -1 : 32;
+        if (gamepad_polling) limit_wait(&timeout, 8);
+        if (metrics_visible && metrics_motion.running) limit_wait(&timeout, 16);
+        if (tab_edge_since && !tabs_visible) {
+            uint32_t elapsed = SDL_GetTicks() - tab_edge_since;
+            limit_wait(&timeout, elapsed < 150 ? 150 - elapsed : 0);
+        }
+        if (hint_active && hints[interaction.hint_index]) limit_wait(&timeout, 6000 - hint_elapsed);
+        if (interaction.stream_hint_visible) {
+            uint32_t elapsed = SDL_GetTicks() - stream_hint_started;
+            if (elapsed >= 8000) limit_wait(&timeout, 0);
+            else if (reduce_motion) limit_wait(&timeout, 8000 - elapsed);
+            else limit_wait(&timeout, elapsed < 7800 ? 7800 - elapsed : 16);
+        }
+        has_pending_event = timeout < 0 ? SDL_WaitEvent(&pending_event)
+            : SDL_WaitEventTimeout(&pending_event, timeout);
     }
 
+    pthread_mutex_lock(&wake_mu);
+    wake_event = 0;
+    pthread_mutex_unlock(&wake_mu);
     if (!g_state.fullscreen) {
         int sx = 0, sy = 0, sw = 0, sh = 0;
         SDL_GetWindowPosition(win, &sx, &sy);
@@ -1141,11 +1233,14 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         free(g_state.q[i].data);
         g_state.q[i].data = NULL;
     }
+    pthread_mutex_lock(&g_state.mu);
+    g_state.closed = 1;
     free(g_state.plane_y);
     free(g_state.plane_u);
     free(g_state.plane_v);
     free(g_state.metrics_rgba);
     free(g_state.cursor_rgba);
+    pthread_mutex_unlock(&g_state.mu);
 
     pthread_mutex_lock(&g_state.audio_mu);
     if (g_state.audio_dev != 0) {
@@ -1201,6 +1296,7 @@ void xdesk_linux_set_status(const char *status_text, const char *stats_text) {
         g_state.title_dirty = 1;
     }
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 int xdesk_linux_pick_display_menu(const char *title, const char *message, const char *const *labels, int count, const char *cancel, int dark) {
@@ -1243,6 +1339,7 @@ void xdesk_linux_tabs(const uint8_t *pixels, const uint32_t *ids, int count, int
     }
     g_state.tabs_dirty = 1;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_display(const char *name) {
@@ -1250,14 +1347,16 @@ void xdesk_linux_set_display(const char *name) {
     snprintf(g_state.display_name, sizeof(g_state.display_name), "%s", name ? name : "");
     g_state.title_dirty = 1;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_clipboard(const char *text) {
     if (!text || !text[0]) return;
     pthread_mutex_lock(&g_state.mu);
-    snprintf(g_state.pending_clip, sizeof(g_state.pending_clip), "%s", text);
+    SDL_utf8strlcpy(g_state.pending_clip, text, sizeof(g_state.pending_clip));
     g_state.has_pending_clip = 1;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_cursor_shape(const char *shape) {
@@ -1265,13 +1364,14 @@ void xdesk_linux_set_cursor_shape(const char *shape) {
     snprintf(g_state.cursor_shape, sizeof(g_state.cursor_shape), "%s", shape ? shape : "default");
     g_state.cursor_dirty = 1;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_cursor_image(const uint8_t *rgba, int w, int h, int hot_x, int hot_y) {
     if (!rgba || w <= 0 || h <= 0 || w > 128 || h > 128) return;
     size_t sz = (size_t)w * (size_t)h * 4;
     pthread_mutex_lock(&g_state.mu);
-    uint8_t *buf = (uint8_t *)realloc(g_state.cursor_rgba, sz);
+    uint8_t *buf = g_state.closed ? NULL : (uint8_t *)realloc(g_state.cursor_rgba, sz);
     if (buf) {
         memcpy(buf, rgba, sz);
         g_state.cursor_rgba = buf;
@@ -1282,6 +1382,7 @@ void xdesk_linux_set_cursor_image(const uint8_t *rgba, int w, int h, int hot_x, 
         g_state.cursor_img_dirty = 1;
     }
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_cursor_lock(int locked, int x, int y) {
@@ -1291,6 +1392,7 @@ void xdesk_linux_set_cursor_lock(int locked, int x, int y) {
     g_state.unlock_y = y;
     g_state.lock_dirty = 1;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 void xdesk_linux_set_rotation(int degrees) {
@@ -1299,6 +1401,7 @@ void xdesk_linux_set_rotation(int degrees) {
     pthread_mutex_lock(&g_state.mu);
     g_state.rotation = norm;
     pthread_mutex_unlock(&g_state.mu);
+    xdesk_linux_wake();
 }
 
 #endif

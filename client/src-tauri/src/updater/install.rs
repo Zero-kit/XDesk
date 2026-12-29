@@ -21,13 +21,13 @@ fn store_script(installer: &Path, suffix: &str, contents: &str) -> Result<PathBu
 pub fn launch_silent_installer(installer: &Path, current_exe: &Path) -> Result<(), String> {
     use std::process::Stdio;
 
-    let install_dir = current_exe.parent().unwrap_or_else(|| Path::new(""));
     let is_msi = installer.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
-
+    // The elevated installer owns service preparation and restoration. The
+    // launcher stays in the interactive user's session to restart the UI.
     let install_line = if is_msi {
         r#"powershell -NoProfile -NonInteractive -Command "try { $quote = [char]34; $argsLine = '/i ' + $quote + $env:XDESK_UPDATE_INSTALLER + $quote + ' /qn /norestart'; $p = Start-Process -FilePath ((Get-Item ($env:SystemRoot + '\System32\msiexec.exe')).FullName) -ArgumentList $argsLine -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } catch { Write-Error $_; exit 1 }" >> "%XDESK_UPDATE_LOG%" 2>&1"#
     } else {
-        r#"start /wait "" "%XDESK_UPDATE_INSTALLER%" /S /UPDATE"#
+        r#"powershell -NoProfile -NonInteractive -Command "try { $p = Start-Process -FilePath $env:XDESK_UPDATE_INSTALLER -ArgumentList '/S /UPDATE' -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } catch { Write-Error $_; exit 1 }" >> "%XDESK_UPDATE_LOG%" 2>&1"#
     };
 
     let log_path = installer.with_file_name("xdesk-update.log");
@@ -37,21 +37,12 @@ setlocal DisableDelayedExpansion\r\n\
 chcp 65001 >nul\r\n\
 echo [%date% %time%] update started >> \"%XDESK_UPDATE_LOG%\"\r\n\
 ping -n 3 127.0.0.1 >nul\r\n\
-powershell -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create($env:XDESK_UPDATE_PREPARE))\" >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-set \"PREP_RC=%ERRORLEVEL%\"\r\n\
-echo [%date% %time%] preparation exit code=%PREP_RC% >> \"%XDESK_UPDATE_LOG%\"\r\n\
-if not \"%PREP_RC%\"==\"0\" if not \"%PREP_RC%\"==\"10\" goto relaunch\r\n\
-ping -n 2 127.0.0.1 >nul\r\n\
 {install_line}\r\n\
 set \"INSTALL_RC=%ERRORLEVEL%\"\r\n\
 echo [%date% %time%] installer exit code=%INSTALL_RC% >> \"%XDESK_UPDATE_LOG%\"\r\n\
 if \"%INSTALL_RC%\"==\"0\" (\r\n\
   del /f /q \"%XDESK_UPDATE_INSTALLER%\" >nul 2>&1\r\n\
 )\r\n\
-if not \"%PREP_RC%\"==\"10\" goto relaunch\r\n\
-powershell -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create($env:XDESK_UPDATE_PREPARE)) -Restore\" >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-echo [%date% %time%] service restore exit code=%ERRORLEVEL% >> \"%XDESK_UPDATE_LOG%\"\r\n\
-:relaunch\r\n\
 start \"\" \"%XDESK_UPDATE_EXE%\"\r\n\
 del /f /q \"%~f0\" >nul 2>&1\r\n"
     );
@@ -64,8 +55,6 @@ del /f /q \"%~f0\" >nul 2>&1\r\n"
         .env("XDESK_UPDATE_LOG", &log_path)
         .env("XDESK_UPDATE_INSTALLER", installer)
         .env("XDESK_UPDATE_EXE", current_exe)
-        .env("XDESK_INSTDIR", install_dir)
-        .env("XDESK_UPDATE_PREPARE", include_str!("../prepare_windows_update.ps1"))
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

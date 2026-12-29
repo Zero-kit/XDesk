@@ -117,7 +117,7 @@ static void releaseAV1Data(void *ref, void *block, size_t size) {
 @implementation XDeskDecodeRoute
 @end
 
-static const char hdrFrameKey, avc444FrameKey, otherFrameKey;
+static const char hdrFrameKey, avc444FrameKey, hevcFrameKey, av1FrameKey;
 
 // A failed High 4:4:4 Predictive or CAVLC 4:4:4 decoder can still decode
 // ordinary AVC. Never infer a stream's profile from a pending menu change.
@@ -148,6 +148,7 @@ static void xdeskVTDecodeCallback(
     if (status != noErr || imageBuffer == NULL) {
         if (status != noErr && sourceFrameRefCon) {
             int format = sourceFrameRefCon == &hdrFrameKey ? XDeskHDR10
+                : sourceFrameRefCon == &av1FrameKey ? XDeskAV1
                 : sourceFrameRefCon == &avc444FrameKey ? XDeskAVC : XDeskHEVC;
             xdeskViewerOnDecoderUnavailable(route.owner, format);
         }
@@ -470,7 +471,8 @@ static CFTimeInterval nextVTOutput(int32_t queuedBehind, BOOL hasIDR, CFTimeInte
         VTDecodeFrameFlags flags = next == 0 ? kVTDecodeFrame_DoNotOutputFrame : kVTDecodeFrame_1xRealTimePlayback;
         VTDecodeInfoFlags flagsOut = 0;
         void *tag = format == XDeskHDR10 ? (void *)&hdrFrameKey
-            : (av1 || isHEVC) ? (void *)&otherFrameKey
+            : av1 ? (void *)&av1FrameKey
+            : isHEVC ? (void *)&hevcFrameKey
             : isAVC444Profile(self.cachedSPS) ? (void *)&avc444FrameKey : NULL;
         OSStatus dSt = VTDecompressionSessionDecodeFrame(self.vtSession, sampleBuf, flags, tag, &flagsOut);
         CFRelease(sampleBuf);

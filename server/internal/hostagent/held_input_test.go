@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -137,5 +138,44 @@ func TestHeldInputNoTransferToClosedRoute(t *testing.T) {
 	h.transfer(from, to)
 	if balance != 0 || len(h.owners) > 0 {
 		t.Fatal("closed relay inherited input")
+	}
+}
+
+func TestShortcutPreservesHeldModifiersAndPortalPermission(t *testing.T) {
+	type event struct {
+		vk   uint16
+		down bool
+	}
+	a := NewAgent(Config{})
+	var events []event
+	a.inputs.send = func(c heldControl, down bool) {
+		events = append(events, event{c.vk, down})
+	}
+	remote := &peerSession{rootCtx: t.Context()}
+	other := &peerSession{rootCtx: t.Context()}
+	remote.portal.Store(blockedPortalInput)
+	const shortcut = `{"type":"shortcut","combo":"Ctrl+Shift+Esc"}`
+	a.handleControlPacket(remote, []byte(shortcut))
+	if len(events) != 0 {
+		t.Fatalf("ungranted portal emitted shortcut events: %v", events)
+	}
+	portal := &portalInput{desktopGranted: true}
+	remote.portal.Store(portal)
+	other.portal.Store(portal)
+	a.inputs.set(remote, heldControl{vk: 0xA3}, true) // right Ctrl
+	a.inputs.set(other, heldControl{vk: 0x10}, true)  // generic Shift
+	a.handleControlPacket(remote, []byte(shortcut))
+	a.inputs.release(remote)
+	a.inputs.release(other)
+	want := []event{{0xA3, true}, {0x10, true}, {0x1B, true}, {0x1B, false}, {0xA3, false}, {0x10, false}}
+	if !slices.Equal(events, want) {
+		t.Fatalf("shortcut changed an already-held key: got %v want %v", events, want)
+	}
+
+	events = nil
+	a.handleControlPacket(remote, []byte(shortcut))
+	want = []event{{0x11, true}, {0x10, true}, {0x1B, true}, {0x1B, false}, {0x10, false}, {0x11, false}}
+	if !slices.Equal(events, want) {
+		t.Fatalf("shortcut emitted incorrectly ordered events: got %v want %v", events, want)
 	}
 }

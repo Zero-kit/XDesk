@@ -7,6 +7,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,17 @@ static inline uint8_t clamp_u8(int v) {
     return (uint8_t)v;
 }
 
+static int plane_has_rows(const AVFrame *f, int index, int row_bytes, int rows) {
+    if (!f->data[index]) return 0;
+    int64_t stride = f->linesize[index];
+    if (stride < 0) stride = -stride;
+    return stride >= row_bytes && stride * (rows - 1) <= PTRDIFF_MAX - row_bytes;
+}
+
+static const uint8_t *frame_row(const AVFrame *f, int index, int row) {
+    return f->data[index] + (ptrdiff_t)row * f->linesize[index];
+}
+
 static int publish_avframe(AVFrame *f, uint64_t owner) {
     if (owner != atomic_load(&g_state.q_owner)) return 0;
     if (!f || f->width <= 0 || f->height <= 0) return AVERROR_INVALIDDATA;
@@ -38,8 +50,13 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
 
     int w = f->width;
     int h = f->height;
+    if (av_image_check_size((unsigned)w, (unsigned)h, 0, NULL) < 0) return AVERROR_INVALIDDATA;
     int ch_h = (h + 1) / 2;
     int ch_w = (w + 1) / 2;
+    int uv_rows = is_yuv444 ? h : ch_h;
+    int uv_stride = is_yuv444 ? w : (is_nv12 ? 2 * ch_w : ch_w);
+    if (!plane_has_rows(f, 0, w, h) || !plane_has_rows(f, 1, uv_stride, uv_rows) ||
+        (!is_nv12 && !plane_has_rows(f, 2, uv_stride, uv_rows))) return AVERROR_INVALIDDATA;
 
     pthread_mutex_lock(&g_state.mu);
     if (is_yuv444) {
@@ -48,9 +65,9 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
         if (allocated) {
             int full_range = (f->format == AV_PIX_FMT_YUVJ444P || f->color_range == AVCOL_RANGE_JPEG);
             for (int y = 0; y < h; y++) {
-                const uint8_t *py = f->data[0] + (size_t)y * (size_t)f->linesize[0];
-                const uint8_t *pu = f->data[1] + (size_t)y * (size_t)f->linesize[1];
-                const uint8_t *pv = f->data[2] + (size_t)y * (size_t)f->linesize[2];
+                const uint8_t *py = frame_row(f, 0, y);
+                const uint8_t *pu = frame_row(f, 1, y);
+                const uint8_t *pv = frame_row(f, 2, y);
                 uint8_t *dst = g_state.plane_y + (size_t)y * (size_t)w * 4;
                 for (int x = 0; x < w; x++) {
                     int Y = full_range ? ((int)py[x] << 8) : (298 * ((int)py[x] - 16));
@@ -74,27 +91,28 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
             g_state.frame_ready = 1;
         }
         pthread_mutex_unlock(&g_state.mu);
+        if (allocated) xdesk_linux_wake();
         return allocated ? 0 : AVERROR(ENOMEM);
     }
-    const size_t uv_size = (size_t)(is_nv12 ? w : ch_w) * (size_t)ch_h;
+    const size_t uv_size = (size_t)uv_stride * (size_t)ch_h;
     int allocated = ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h)
         && ensure_plane_buf(&g_state.plane_u, &g_state.buf_u_cap, uv_size)
         && (is_nv12 || ensure_plane_buf(&g_state.plane_v, &g_state.buf_v_cap, uv_size));
     if (allocated) {
         for (int y = 0; y < h; y++) {
-            memcpy(g_state.plane_y + (size_t)y * (size_t)w, f->data[0] + (size_t)y * (size_t)f->linesize[0], (size_t)w);
+            memcpy(g_state.plane_y + (size_t)y * (size_t)w, frame_row(f, 0, y), (size_t)w);
         }
         if (is_nv12) {
             for (int y = 0; y < ch_h; y++) {
-                memcpy(g_state.plane_u + (size_t)y * (size_t)w, f->data[1] + (size_t)y * (size_t)f->linesize[1], (size_t)w);
+                memcpy(g_state.plane_u + (size_t)y * (size_t)uv_stride, frame_row(f, 1, y), (size_t)uv_stride);
             }
             g_state.stride_y = w;
-            g_state.stride_u = w;
+            g_state.stride_u = uv_stride;
             g_state.stride_v = 0;
         } else {
             for (int y = 0; y < ch_h; y++) {
-                memcpy(g_state.plane_u + (size_t)y * (size_t)ch_w, f->data[1] + (size_t)y * (size_t)f->linesize[1], (size_t)ch_w);
-                memcpy(g_state.plane_v + (size_t)y * (size_t)ch_w, f->data[2] + (size_t)y * (size_t)f->linesize[2], (size_t)ch_w);
+                memcpy(g_state.plane_u + (size_t)y * (size_t)ch_w, frame_row(f, 1, y), (size_t)ch_w);
+                memcpy(g_state.plane_v + (size_t)y * (size_t)ch_w, frame_row(f, 2, y), (size_t)ch_w);
             }
             g_state.stride_y = w;
             g_state.stride_u = ch_w;
@@ -109,7 +127,18 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
         g_state.frame_ready = 1;
     }
     pthread_mutex_unlock(&g_state.mu);
+    if (allocated) xdesk_linux_wake();
     return allocated ? 0 : AVERROR(ENOMEM);
+}
+
+static AVCodecContext *new_decoder_context(const AVCodec *codec) {
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    if (!ctx) return NULL;
+    ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+    ctx->thread_count = 4;
+    ctx->thread_type = FF_THREAD_SLICE;
+    return ctx;
 }
 
 static AVCodecContext *open_decoder(int format, AVBufferRef **hw_dev_out, int software_only) {
@@ -123,13 +152,8 @@ static AVCodecContext *open_decoder(int format, AVBufferRef **hw_dev_out, int so
         codec = avcodec_find_decoder(format == XD_CODEC_HEVC ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
     }
     if (!codec) return NULL;
-    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    AVCodecContext *ctx = new_decoder_context(codec);
     if (!ctx) return NULL;
-
-    ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-    ctx->flags2 |= AV_CODEC_FLAG2_FAST;
-    ctx->thread_count = 4;
-    ctx->thread_type = FF_THREAD_SLICE;
 
     if (format == XD_CODEC_AV1) {
         AVDictionary *options = NULL;
@@ -144,28 +168,23 @@ static AVCodecContext *open_decoder(int format, AVBufferRef **hw_dev_out, int so
     // Try VA-API first, then CUDA (NVDEC), falling back to CPU automatically.
     AVBufferRef *hw = NULL;
     if (!software_only && av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_VAAPI, NULL, NULL, 0) < 0) {
+        av_buffer_unref(&hw);
         if (av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_CUDA, NULL, NULL, 0) < 0) {
-            hw = NULL;
+            av_buffer_unref(&hw);
         }
     }
     if (hw) {
         ctx->hw_device_ctx = av_buffer_ref(hw);
-        *hw_dev_out = hw;
-    }
-
-    if (avcodec_open2(ctx, codec, NULL) < 0) {
-        if (hw) {
-            av_buffer_unref(&ctx->hw_device_ctx);
-            av_buffer_unref(hw_dev_out);
-            if (avcodec_open2(ctx, codec, NULL) < 0) {
-                avcodec_free_context(&ctx);
-                return NULL;
-            }
-        } else {
-            avcodec_free_context(&ctx);
-            return NULL;
+        if (ctx->hw_device_ctx && avcodec_open2(ctx, codec, NULL) >= 0) {
+            *hw_dev_out = hw;
+            return ctx;
         }
+        avcodec_free_context(&ctx);
+        av_buffer_unref(&hw);
+        ctx = new_decoder_context(codec);
+        if (!ctx) return NULL;
     }
+    if (avcodec_open2(ctx, codec, NULL) < 0) avcodec_free_context(&ctx);
     return ctx;
 }
 
@@ -210,9 +229,9 @@ void *xdesk_linux_decode_worker(void *arg) {
     (void)arg;
     AVCodecContext *ctx = NULL;
     AVBufferRef *hw_dev = NULL;
-    AVPacket *pkt = av_packet_alloc();
-    AVFrame *frame = av_frame_alloc();
-    AVFrame *sw_frame = av_frame_alloc();
+    AVPacket *pkt = NULL;
+    AVFrame *frame = NULL;
+    AVFrame *sw_frame = NULL;
     int cur_format = -1;
     uint64_t cur_owner = 0;
     int awaiting_idr = 1, software_only = 0, failures = 0;
@@ -236,6 +255,21 @@ void *xdesk_linux_decode_worker(void *arg) {
         if (!node.data || node.len <= 0) {
             free(node.data);
             continue;
+        }
+
+        if (!pkt) {
+            pkt = av_packet_alloc();
+            frame = av_frame_alloc();
+            sw_frame = av_frame_alloc();
+            if (!pkt || !frame || !sw_frame) {
+                fprintf(stderr, "[viewer/linux] could not allocate FFmpeg decode buffers\n");
+                pthread_mutex_lock(&g_state.q_mu);
+                g_state.q_stop = 1;
+                pthread_mutex_unlock(&g_state.q_mu);
+                xdeskLinuxOnDecoderUnavailable(node.owner, node.format == XD_CODEC_H264);
+                free(node.data);
+                break;
+            }
         }
 
         if (cur_owner != node.owner || cur_format != node.format) {

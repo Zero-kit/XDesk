@@ -40,6 +40,11 @@
 static NSLock *gDisplayLock = nil;
 static id gVirtualDisplay = nil;
 static uint32_t gVirtualDisplayID = 0;
+static BOOL gVirtualDisplayCreating = NO;
+static _Atomic(uint64_t) gDisplayGeneration;
+static _Atomic(uint64_t) displayEpoch;
+static NSDictionary<NSNumber *, NSNumber *> *gScreenRefreshRates;
+static uint64_t gRefreshEpoch; // Main thread only.
 
 static void initDisplayLock(void) {
     static dispatch_once_t once;
@@ -57,18 +62,29 @@ static int displayRefreshRateForID(CGDirectDisplayID did) {
             return (int)llround(hz);
         }
     }
+    initDisplayLock();
+    [gDisplayLock lock];
+    int cached = gScreenRefreshRates[@(did)].intValue;
+    [gDisplayLock unlock];
+    return cached;
+}
+
+static void refreshScreenRates(void) {
+    if (![NSThread isMainThread]) return;
     if (@available(macOS 12.0, *)) {
+        uint64_t epoch = atomic_load(&displayEpoch);
+        NSMutableDictionary<NSNumber *, NSNumber *> *rates = [NSMutableDictionary dictionary];
         for (NSScreen *screen in [NSScreen screens]) {
-            NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
-            if (num != nil && (CGDirectDisplayID)num.unsignedIntValue == did) {
-                NSInteger maxFps = screen.maximumFramesPerSecond;
-                if (maxFps > 0) {
-                    return (int)maxFps;
-                }
-            }
+            NSNumber *display = screen.deviceDescription[@"NSScreenNumber"];
+            NSInteger hz = screen.maximumFramesPerSecond;
+            if (display && hz > 0) rates[display] = @(hz);
         }
+        initDisplayLock();
+        [gDisplayLock lock];
+        gScreenRefreshRates = rates;
+        [gDisplayLock unlock];
+        gRefreshEpoch = epoch;
     }
-    return 0;
 }
 
 void xdesk_mac_gpu(char *buf, int size) {
@@ -84,11 +100,13 @@ int xdesk_mac_primary_refresh_rate(void) {
 
 // WindowServer can initially choose 1080p even when the descriptor only
 // advertises 4K. Select and verify the owned mode before starting capture.
-static BOOL activateVirtualMode(CGDirectDisplayID did, int width, int height, int hz) {
+static BOOL activateVirtualMode(CGDirectDisplayID did, int width, int height, int hz, uint64_t generation) {
     if (did == 0) return NO;
     int stable = 0;
     for (int i = 0; i < 32; i++) {
+        if (atomic_load(&gDisplayGeneration) != generation) return NO;
         usleep(100000);
+        if (atomic_load(&gDisplayGeneration) != generation) return NO;
         if (!CGDisplayIsActive(did) || CGDisplayVendorNumber(did) != 0x5844) continue;
         CGDisplayModeRef current = CGDisplayCopyDisplayMode(did);
         if (current == NULL) continue;
@@ -115,35 +133,16 @@ static BOOL activateVirtualMode(CGDirectDisplayID did, int width, int height, in
     return NO;
 }
 
-uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int refresh_hz) {
-    @autoreleasepool {
-    initDisplayLock();
-    [gDisplayLock lock];
-    if (!enabled) {
-        gVirtualDisplay = nil;
-        gVirtualDisplayID = 0;
-        [gDisplayLock unlock];
-        return 0;
-    }
-    if (gVirtualDisplay != nil && gVirtualDisplayID != 0) {
-        uint32_t existing = gVirtualDisplayID;
-        [gDisplayLock unlock];
-        return existing;
-    }
-
+static id<XDeskVirtualDisplay> createVirtualDisplay(int width, int height, int *refresh, uint64_t generation) {
+    int refresh_hz = *refresh;
     Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
     Class modeCls = NSClassFromString(@"CGVirtualDisplayMode");
     Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
     Class vdCls = NSClassFromString(@"CGVirtualDisplay");
     if (!descCls || !modeCls || !settingsCls || !vdCls) {
-        [gDisplayLock unlock];
         NSLog(@"[xdesk-mac] CGVirtualDisplay classes unavailable on this macOS version");
-        return 0;
+        return nil;
     }
-
-    if (width <= 0) width = 2560;
-    if (height <= 0) height = 1440;
-    if (refresh_hz <= 0) refresh_hz = 60;
 
     // WindowServer may choose the largest advertised mode regardless of
     // array order. Give each temporary display exactly one pixel mode.
@@ -152,6 +151,7 @@ uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int r
 
     id<XDeskVirtualDisplay> vd = nil;
     for (int attempt = 0; attempt < 3; attempt++) {
+        if (atomic_load(&gDisplayGeneration) != generation) return nil;
         id<XDeskVirtualDisplayDesc> desc = (id<XDeskVirtualDisplayDesc>)[[descCls alloc] init];
         [desc setName:@"XDesk Virtual Display"];
         [desc setMaxPixelsWide:(unsigned int)maxW];
@@ -173,13 +173,13 @@ uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int r
         usleep(300000);
     }
     if (vd == nil) {
-        [gDisplayLock unlock];
         NSLog(@"[xdesk-mac] CGVirtualDisplay initWithDescriptor failed after retries");
-        return 0;
+        return nil;
     }
 
     BOOL applied = NO;
     for (int attempt = 0; attempt < 2; attempt++) {
+        if (atomic_load(&gDisplayGeneration) != generation) return nil;
         if (attempt == 1) {
             if (refresh_hz == 60) break;
             refresh_hz = 60;
@@ -189,21 +189,61 @@ uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int r
         id<XDeskVirtualDisplaySettings> settings = (id<XDeskVirtualDisplaySettings>)[[settingsCls alloc] init];
         [settings setHiDPI:1];
         [settings setModes:@[mode]];
-        applied = [vd applySettings:settings] && activateVirtualMode([vd displayID], width, height, refresh_hz);
+        applied = [vd applySettings:settings] && activateVirtualMode([vd displayID], width, height, refresh_hz, generation);
         if (applied) break;
     }
     if (!applied) {
-        [gDisplayLock unlock];
         NSLog(@"[xdesk-mac] CGVirtualDisplay applySettings failed");
-        return 0;
+        return nil;
     }
 
-    gVirtualDisplayID = (uint32_t)[vd displayID];
-    if (gVirtualDisplayID != 0) gVirtualDisplay = vd;
-    uint32_t createdID = gVirtualDisplayID;
-    [gDisplayLock unlock];
-    NSLog(@"[xdesk-mac] created virtual display id=%u (%dx%d @ %dHz)", createdID, width, height, refresh_hz);
-    return createdID;
+    *refresh = refresh_hz;
+    return vd;
+}
+
+uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int refresh_hz) {
+    @autoreleasepool {
+        initDisplayLock();
+        [gDisplayLock lock];
+        if (!enabled) {
+            atomic_fetch_add(&gDisplayGeneration, 1);
+            // Retain through the unlock so WindowServer teardown happens outside the lock.
+            __attribute__((objc_precise_lifetime)) id retired = gVirtualDisplay;
+            gVirtualDisplay = nil;
+            gVirtualDisplayID = 0;
+            [gDisplayLock unlock];
+            return 0;
+        }
+        if (gVirtualDisplayID || gVirtualDisplayCreating) {
+            uint32_t existing = gVirtualDisplayID;
+            [gDisplayLock unlock];
+            return existing;
+        }
+        gVirtualDisplayCreating = YES;
+        uint64_t generation = atomic_load(&gDisplayGeneration);
+        [gDisplayLock unlock];
+
+        if (width <= 0) width = 2560;
+        if (height <= 0) height = 1440;
+        if (refresh_hz <= 0) refresh_hz = 60;
+        __attribute__((objc_precise_lifetime)) id<XDeskVirtualDisplay> vd =
+            createVirtualDisplay(width, height, &refresh_hz, generation);
+        uint32_t createdID = (uint32_t)[vd displayID];
+
+        [gDisplayLock lock];
+        if (createdID && atomic_load(&gDisplayGeneration) == generation) {
+            gVirtualDisplay = vd;
+            gVirtualDisplayID = createdID;
+        } else {
+            createdID = 0;
+        }
+        gVirtualDisplayCreating = NO;
+        [gDisplayLock unlock];
+
+        if (createdID) {
+            NSLog(@"[xdesk-mac] created virtual display id=%u (%dx%d @ %dHz)", createdID, width, height, refresh_hz);
+        }
+        return createdID;
     }
 }
 
@@ -259,6 +299,7 @@ void xdesk_init_display_events(void) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         [NSApp finishLaunching];
+        refreshScreenRates();
     }
 }
 
@@ -269,10 +310,10 @@ void xdesk_pump_display_events(void) {
                                                inMode:NSDefaultRunLoopMode
                                               dequeue:YES];
         if (event) [NSApp sendEvent:event];
+        if (gRefreshEpoch != atomic_load(&displayEpoch)) refreshScreenRates();
     }
 }
 
-static _Atomic(uint64_t) displayEpoch;
 static void displayChanged(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *context) {
     atomic_fetch_add(&displayEpoch, 1);
 }

@@ -80,3 +80,42 @@ func TestGamepadExplicitStopAllowsNextEffect(t *testing.T) {
 		t.Fatalf("unexpected stop: %v", *log)
 	}
 }
+
+func TestStaleRumbleTimerCannotExpireReplacement(t *testing.T) {
+	s, log := rumbleSession(t)
+	fired := make(chan struct{})
+	resume := make(chan struct{})
+	done := make(chan struct{})
+	s.feedback.timerGeneration = 1
+	s.feedback.timer = time.AfterFunc(0, func() {
+		close(fired)
+		<-resume
+		s.expireRumble(1)
+		close(done)
+	})
+	<-fired
+	defer func() {
+		close(resume)
+		<-done
+	}()
+	s.stopRumble() // Stop returns false because the old callback is in flight.
+	if s.feedback.timer != nil {
+		t.Fatal("stopped session retained its expired timer")
+	}
+	f := &s.feedback
+	f.mu.Lock()
+	f.timerGeneration = 2
+	replacement := time.AfterFunc(time.Hour, func() {})
+	f.timer = replacement
+	f.until[0] = time.Now().Add(-time.Second)
+	f.mu.Unlock()
+	s.expireRumble(1)
+	if f.timer != replacement || len(*log) != 0 {
+		t.Fatal("old callback consumed the replacement timer or emitted a stop")
+	}
+	s.expireRumble(2)
+	replacement.Stop()
+	if f.timer != nil || !slices.Equal(*log, [][3]int{{0, 0, 0}}) {
+		t.Fatal("replacement timer did not stop its own expired vibration")
+	}
+}

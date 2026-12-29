@@ -24,6 +24,35 @@ func TestMediaClockResumesWithoutBacklog(t *testing.T) {
 	}
 }
 
+func TestRTCMediaClockIgnoresSamplesBeforeOrigin(t *testing.T) {
+	start := time.Unix(42, 0)
+	v := mediaClock{rate: 90000}
+	v.advance(start)
+	if step := v.advance(start.Add(-time.Millisecond)); step != 1 {
+		t.Fatalf("earlier timestamp moved clock by %d ticks", step)
+	}
+	if step := v.advance(start.Add(20 * time.Millisecond)); step != 1799 || v.ticks != 1800 {
+		t.Fatalf("clock failed to recover from an earlier timestamp: delta=%d now=%d", step, v.ticks)
+	}
+}
+
+func TestRTCAudioClockLimitsLeadAndLag(t *testing.T) {
+	base := time.Unix(42, 0)
+	a := mediaClock{rate: 48000}
+	a.advance(base)
+	for range 4 {
+		if step := a.advance(base); step != 960 {
+			t.Fatalf("expected a 20 ms increment within the burst window, got %d", step)
+		}
+	}
+	if step := a.advance(base); step != 1 {
+		t.Fatalf("audio advanced by %d despite reaching the lead limit", step)
+	}
+	if step := a.advance(base.Add(time.Second)); step != 48000-3841 {
+		t.Fatalf("audio did not catch up after an idle gap: %d", step)
+	}
+}
+
 func TestH265PayloaderSingleAndFragmented(t *testing.T) {
 	p := &h265Payloader{}
 

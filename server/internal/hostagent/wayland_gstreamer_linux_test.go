@@ -3,6 +3,7 @@ package hostagent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -16,6 +17,47 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 	"golang.org/x/sys/unix"
 )
+
+func TestLiveWaylandControlHandshakeDeadline(t *testing.T) {
+	conn, _ := newWaylandTestSocketPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	video := &liveWaylandVideo{ctx: ctx, portal: &waylandPortal{}}
+	if used, err := video.control(conn); used || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("unresponsive helper started control: used=%t err=%v", used, err)
+	}
+}
+
+func TestLiveWaylandControlClearsHandshakeDeadline(t *testing.T) {
+	conn, helper := newWaylandTestSocketPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	video := &liveWaylandVideo{ctx: ctx, portal: &waylandPortal{}}
+	result := make(chan error, 1)
+	go func() {
+		used, err := video.control(conn)
+		if !used {
+			err = errors.New("control did not start")
+		}
+		result <- err
+	}()
+	var ready [1]byte
+	if _, err := helper.Write([]byte{'R'}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := helper.Read(ready[:]); err != nil || ready[0] != 'R' {
+		t.Fatalf("expected control handshake acknowledgement, got %q: %v", ready, err)
+	}
+	if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if _, err := helper.Write([]byte{'R'}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(ready[:]); err != nil {
+		t.Fatalf("handshake deadline remained installed: %v", err)
+	}
+}
 
 func TestLiveWaylandReportsAppliedRateOnFrame(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())

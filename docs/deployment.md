@@ -8,6 +8,8 @@
 
 在仓库根目录启动服务。默认从源码构建，数据库保存在宿主机的 `./data` 目录。Linux 首次部署前请确保该目录对容器用户 UID 10001 可写。
 
+服务进程以 UID 10001 运行。`/app/xdesk-server` 由 root 拥有，权限为 `0555`。`/app/data` 供运行用户写入数据库和自动签发的 TLS 文件。
+
 如果其他设备从局域网接入，先在 Compose 文件中启用 `XDESK_PUBLIC_HOST`，填实际使用的宿主机局域网 IP 或域名。
 
 ```bash
@@ -109,6 +111,8 @@ HTTPS 反向代理负责 Web 和信令连接。内置 STUN/TURN 还需单独开�
 2. 防火墙放行 `UDP 8080`（或宿主机映射的外部 UDP 端口）及 `UDP 49152-49252`。
 3. 管理员登录 Web 或桌面端，进入「账号与安全 → 服务端全局配置 → STUN / TURN 内置中继 → 高级配置」，将「对外 STUN / TURN 端口」设为宿主机开放的 UDP 端口。也可在服务启动前设置 `XDESK_TURN_PUBLIC_PORT`。
 
+让每层受信代理向 `X-Forwarded-For` 追加其实际连接对端的地址。XDesk 从右向左跳过已配置的代理地址，用最近的非代理地址做限流和审计。用明确的 IP 或 CIDR 配置多层反代。使用 `all` 时只读取最右地址，入口必须由代理独占。`X-Real-IP` 单独无效。客户端的服务端地址应直接指向最终入口，API 请求会保留原始重定向响应。
+
 ### 通过 frp 单 TCP 端口穿透部署（无需映射任何 UDP 端口）
 
 `frpc.toml` 只需映射 1 个 TCP 端口：
@@ -132,7 +136,7 @@ remotePort = 8080
 
 ## 单二进制部署与环境变量
 
-在目标主机的仓库根目录执行。以下命令适用于 Linux 和 macOS，需安装 Node.js 22 的最新补丁版或更高版本、npm 和 Go 1.24 或更高版本。先构建 Web，再编译服务端，生成的二进制会包含 Web 页面。
+在目标主机的仓库根目录执行。以下命令适用于 Linux 和 macOS，需安装 Node.js 22 的最新补丁版或更高版本、npm 和 Go 1.26 或更高版本。先构建 Web，再编译服务端，生成的二进制会包含 Web 页面。
 
 ```bash
 (cd web && npm ci && npm run build)
@@ -167,8 +171,10 @@ mkdir -p bin
 
 ## 客户端服务端地址与 TLS 配置
 
-桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。本地构建可设置 `XDESK_SERVER_URL`，未指定时读取 `config/release.json` 的 `defaultServerUrl`。默认的 localhost 只适用于同机测试，分发前请替换为设备可访问的服务地址。桌面端登录页点击地址旁的铅笔图标可修改地址，按 `Enter` 测试连接，成功后自动保存。按 `Esc` 取消。浏览器默认连接当前站点。
+桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。本地构建可设置 `XDESK_SERVER_URL`，未指定时读取 `config/release.json` 的 `defaultServerUrl`。默认的 localhost 只适用于同机测试，分发前请替换为设备可访问的服务地址。管理员可在初始化向导确认并复制其他设备的接入地址。桌面端在尚未保存地址且默认回环地址不可用时直接展开地址配置，平时可点击地址旁的铅笔修改。按 `Enter` 测试连接，成功后自动保存。按 `Esc` 取消。浏览器默认连接当前站点。
 
-Android 和桌面客户端都支持公网及局域网 HTTP。填写完整的 `http://` 地址后点击「测试并保存」。省略协议时使用 HTTPS。HTTP 会明文传输凭据和会话数据。Android 和桌面客户端连接使用自签名证书的 HTTPS 服务时，可在地址编辑区按需开启「忽略 HTTPS 证书校验」（仅对当前保存的服务端生效，默认关闭）；独立运行的 `xdesk-host` / `xdesk-viewer` 可通过 `-insecure-tls` 或 `XDESK_INSECURE_TLS=1` 开启。
+Android 和桌面客户端都支持公网及局域网 HTTP。填写完整的 `http://` 地址后点击「测试并保存」。Android 仅向已测试并保存的 HTTP 服务地址发送凭据。省略协议时使用 HTTPS。HTTP 会明文传输凭据和会话数据。
+
+使用自签名证书时，可先对照日志核验 SHA-256 指纹，再将证书导入客户端信任库。桌面端遇到确认为证书校验失败的连接时会显示所见指纹。Android 和桌面客户端也可在地址编辑区按需开启「忽略 HTTPS 证书校验」，仅对当前保存的服务端生效。独立运行的 `xdesk-host` / `xdesk-viewer` 对应配置为 `-insecure-tls` 或 `XDESK_INSECURE_TLS=1`。
 
 Android 17 及以上访问局域网服务或使用同网段直连时需授予本地网络权限。在登录页或账号页按提示授权。拒绝该权限仍可登录公网服务，局域网连接会受限。

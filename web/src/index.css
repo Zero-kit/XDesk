@@ -45,6 +45,16 @@ html[data-host-sessions] #root {
     --destructive-foreground: 0 0% 100%;
     --ring: 240 5% 26%;
     --radius: 0.5rem;
+    --emerald-surface: 236 253 245;
+    --emerald-text: 4 120 87;
+    --emerald-border: 167 243 208;
+    --warning-surface: 255 251 235;
+    --warning-text: 180 83 9;
+    --warning-border: 253 230 138;
+    --error-surface: 254 242 242;
+    --error-text: 220 38 38;
+    --error-border: 254 202 202;
+    --terminal-selection: rgba(29, 78, 216, 0.2);
   }
 
   .dark {
@@ -63,6 +73,16 @@ html[data-host-sessions] #root {
     --destructive: 0 91% 71%;
     --destructive-foreground: 240 6% 10%;
     --ring: 240 5% 84%;
+    --emerald-surface: 23 48 43;
+    --emerald-text: 16 185 129;
+    --emerald-border: 22 72 58;
+    --warning-surface: 58 46 24;
+    --warning-text: 245 158 11;
+    --warning-border: 90 63 22;
+    --error-surface: 59 24 28;
+    --error-text: 248 113 113;
+    --error-border: 91 51 53;
+    --terminal-selection: rgba(147, 197, 253, 0.26);
   }
 
   html,
@@ -76,7 +96,7 @@ html[data-host-sessions] #root {
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
-  button:not(:disabled) {
+  button:enabled:not(:where(.ui-button, .stream-controls button)) {
     transition-property: color, background-color, border-color, opacity, transform, box-shadow;
     transition-duration: var(--motion-control);
     transition-timing-function: var(--motion-ease);
@@ -273,6 +293,7 @@ html[data-host-sessions] #root {
 }
 
 @layer components {
+  .desktop-shell :is(input, textarea, pre, code, [role="log"], [contenteditable="true"]) { @apply select-text; }
   .choice-list { @apply max-w-full flex-wrap items-center rounded-md border border-border bg-muted; }
   .choice-item { @apply rounded-sm font-medium text-muted-foreground enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50; }
   .choice-item[data-state="active"] { @apply bg-card text-card-foreground shadow-sm; }
@@ -453,13 +474,14 @@ html[data-host-sessions] #root {
   .stream-stage [data-touch-controls] > div { padding-block: var(--stream-gap); }
   .stream-stage [data-stream-toolbar], .stream-widgets [data-transfer-tray] { padding-block: 2px; }
   .stream-stage [data-stream-hint] { padding-block: 0; }
-  .stream-stage [data-stream-hint] span { max-height: 2rem; overflow-y: auto; }
+  .stream-stage [data-stream-hint] span { flex-basis: 0; max-height: 2rem; overflow-y: auto; }
   /* Let transient feedback use the hint's space while the keyboard is open. */
   .stream-stage:has([data-touch-controls] input) > header:has([data-stream-toast]) ~ [data-stream-hint] { display: none; }
   .stream-stage [data-stream-toast] { @apply line-clamp-2 shrink-0 py-0 leading-4; }
 }
 @media (any-pointer: coarse) {
   .stream-controls .hud-handle { height: 40px; transform: none; }
+  [data-stream-toolbar] > :first-child button { min-height: 36px; min-width: 36px; }
   [data-touch-controls] button {
     display: inline-flex;
     align-items: center;

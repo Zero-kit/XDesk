@@ -19,9 +19,10 @@ const fixture = await build({
     window.importantChecks = 0;
     window.installRequests = [];
     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
-      if (command === "install_update" && linuxLogin) {
+      if (command === "plugin:event|listen") throw new Error("Events unavailable");
+      if (command === "install_update") {
         window.installRequests.push(args);
-        return window.installRequests.length > 1;
+        return linuxLogin && window.installRequests.length > 1;
       }
       if (command === "can_prompt_important_update") {
         window.importantChecks++;
@@ -33,6 +34,7 @@ const fixture = await build({
       return {
         tag_name: !linuxLogin && !important && window.releaseChecks === 1 ? "v0.1.0" : "v99.0.0",
         important,
+        manifest: important ? "{invalid cached manifest" : undefined,
         important_reason: important ? "Test crash fix" : undefined,
         installer_suffix: linuxLogin ? ".deb" : undefined,
         assets: linuxLogin ? [
@@ -104,6 +106,18 @@ try {
   assert.equal(await page.evaluate(() => window.importantChecks), 0, "the version was already shown");
   await notice.click();
   await importantDialog.waitFor();
+  const desktopInstall = importantDialog.getByRole("button", { name: "Update now" });
+  const installError = importantDialog.getByRole("alert");
+  await desktopInstall.click();
+  await installError.waitFor();
+  await page.clock.fastForward(2000);
+  await desktopInstall.click();
+  await page.waitForFunction(() => window.installRequests.length === 2);
+  await installError.waitFor();
+  await page.clock.fastForward(1500);
+  assert.ok(await installError.isVisible(), "The first timer must not clear the retry error");
+  await page.clock.fastForward(1600);
+  await installError.waitFor({ state: "hidden" });
   console.log("Verified hourly checks, postponing important prompts during streams, and one automatic prompt per version.");
 
   const login = await browser.newPage({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
@@ -116,7 +130,10 @@ try {
   await login.getByRole("button", { name: "Check for updates", exact: true }).click();
   const install = login.getByRole("button", { name: "Update to 99.0.0", exact: true });
   await install.click();
-  await login.getByRole("status").filter({ hasText: "Update failed" }).waitFor();
+  const failed = login.getByRole("status").filter({ hasText: "Update failed" });
+  await failed.waitFor();
+  await login.clock.fastForward(3100);
+  await failed.waitFor({ state: "hidden" });
   assert.equal(await install.isEnabled(), true);
   await install.click();
   const handoff = login.getByRole("status").filter({ hasText: "Continue in the system installer." });

@@ -1,5 +1,5 @@
 import * as Tabs from "@radix-ui/react-tabs";
-import { createContext, useContext, useRef, type ComponentProps, type ReactNode } from "react";
+import { createContext, useContext, useState, type ComponentProps, type ReactNode } from "react";
 import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 
 const SelectedTab = createContext("");
@@ -31,13 +31,13 @@ export function SettingsTabs({ label, sections }: {
 export function SettingsPanel({ value, children }: { value: string; children: ReactNode }) {
   const active = useContext(SelectedTab) === value;
   // Retain drafts on return, without running effects for panels never opened.
-  const visited = useRef(false);
+  const [visited, setVisited] = useState(active);
   useIsomorphicLayoutEffect(() => {
-    if (active) visited.current = true;
-  }, [active]);
+    if (active && !visited) setVisited(true);
+  }, [active, visited]);
   return (
-    <Tabs.Content value={value} forceMount hidden={!active} className="settings-panel space-y-4 data-[state=inactive]:hidden">
-      <PanelActive.Provider value={active}>{(active || visited.current) && children}</PanelActive.Provider>
+    <Tabs.Content value={value} forceMount hidden={!active} className="settings-panel space-y-4">
+      <PanelActive.Provider value={active}>{(active || visited) && children}</PanelActive.Provider>
     </Tabs.Content>
   );
 }

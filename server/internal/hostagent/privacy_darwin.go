@@ -39,7 +39,6 @@ import "C"
 
 import (
 	"log"
-	"os/exec"
 	"sync"
 	"time"
 )
@@ -51,7 +50,7 @@ var (
 )
 
 func SleepSystem() error {
-	return exec.Command("pmset", "sleepnow").Start()
+	return startSleepCommand("pmset", "sleepnow")
 }
 
 func privacyDisplayState() (bool, bool) {

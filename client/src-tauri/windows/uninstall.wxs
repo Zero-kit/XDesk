@@ -12,6 +12,15 @@
       </Component>
     </DirectoryRef>
     <Property Id="XDESK_DELETE_USER_DATA" Secure="yes" />
+    <CustomAction Id="XDeskPrepareUpgrade" BinaryKey="XDeskInstallerActions"
+      ExeCommand='--prepare-msi-update "[INSTALLDIR]." "[ProductCode]"'
+      Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="XDeskRollbackUpgrade" BinaryKey="XDeskInstallerActions"
+      ExeCommand='--restore-msi-service "[INSTALLDIR]." "[ProductCode]"'
+      Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="XDeskCommitUpgrade" BinaryKey="XDeskInstallerActions"
+      ExeCommand='--restore-msi-service "[INSTALLDIR]." "[ProductCode]"'
+      Execute="commit" Impersonate="no" Return="ignore" />
     <CustomAction Id="XDeskRemoveComponents" FileKey="Path"
       ExeCommand="--uninstall-windows-components" Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="XDeskRemoveUserStartup" Directory="SystemFolder"
@@ -21,6 +30,9 @@
       ExeCommand='"[SystemFolder]cmd.exe" /D /V:OFF /C if defined APPDATA if defined LOCALAPPDATA for %D in ("%APPDATA%\.xdesk" "%APPDATA%\io.xdesk.client" "%LOCALAPPDATA%\io.xdesk.client") do @if exist "%~D" (rmdir /S /Q "%~D" || exit /B 1)'
       Execute="deferred" Impersonate="yes" Return="check" />
     <InstallExecuteSequence>
+      <Custom Action="XDeskRollbackUpgrade" Before="XDeskPrepareUpgrade">NOT UPGRADINGPRODUCTCODE AND NOT (REMOVE="ALL")</Custom>
+      <Custom Action="XDeskPrepareUpgrade" Before="InstallExecute">NOT UPGRADINGPRODUCTCODE AND NOT (REMOVE="ALL")</Custom>
+      <Custom Action="XDeskCommitUpgrade" Before="InstallFinalize">NOT UPGRADINGPRODUCTCODE AND NOT (REMOVE="ALL")</Custom>
       <Custom Action="XDeskRemoveComponents" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="XDeskRemoveUserStartup" After="XDeskRemoveComponents">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="XDeskRemoveUserData" After="XDeskRemoveUserStartup">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND XDESK_DELETE_USER_DATA="1"</Custom>

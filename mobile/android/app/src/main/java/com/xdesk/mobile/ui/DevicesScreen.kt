@@ -501,7 +501,10 @@ fun DevicesScreen(
                                         launchAction(dev.id, "wake") {
                                             api.wakeDevice(session, dev.id)
                                                 .onSuccess { Toast.makeText(context, msgText(R.string.wake_on_lan_packet_sent), Toast.LENGTH_SHORT).show() }
-                                                .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show() }
+                                                .onFailure {
+                                                    if (it is SecurityException) onLogout()
+                                                    else Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show()
+                                                }
                                         }
                                     },
                                 )

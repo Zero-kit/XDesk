@@ -134,22 +134,34 @@ jobs:
           git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
           git checkout --detach "$GITHUB_SHA"
 
+      - uses: actions/setup-python@v5
+        id: build-python
+        with:
+          python-version: "3.12"
+
       - name: Verify shared settings and release tag
         shell: bash
+        env:
+          PYTHON3: ${{ steps.build-python.outputs.python-path }}
         run: |
           args=(--check)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
-          python scripts/sync-config.py "${args[@]}"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then PYTHON3="$(cygpath -u "$PYTHON3")"; fi
+          "$PYTHON3" scripts/sync-config.py "${args[@]}"
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install locked Tauri CLI
+        working-directory: client
+        run: npm ci
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
       - name: Check Windows HDR10 negotiation and D3D11 pixel output
@@ -248,27 +260,20 @@ jobs:
       - name: Download FFmpeg binary for Windows hardware pipeline
         if: matrix.target == 'windows'
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $endpoint = 'repos/FFmpeg-Builds/FFmpeg-Builds/releases/latest'
-          $releaseJson = gh api $endpoint
-          if ($LASTEXITCODE -eq 0) {
-            $release = $releaseJson | ConvertFrom-Json
-          } else {
-            $release = Invoke-RestMethod -Uri "https://api.github.com/$endpoint"
+          $pin = Get-Content -Raw config/windows-ffmpeg.json | ConvertFrom-Json
+          if ($pin.tag -cnotmatch '^autobuild-[0-9]{4}(?:-[0-9]{2}){4}$' -or
+              $pin.asset -cnotmatch '^ffmpeg-N-[0-9]+-g[0-9a-f]+-win64-lgpl\.zip$' -or
+              $pin.sha256 -cnotmatch '^[0-9a-f]{64}$') {
+            throw "Invalid pinned Windows FFmpeg archive metadata."
           }
-          $assets = @($release.assets | Where-Object { $_.name -match '^ffmpeg-(?:master-latest|N-[0-9]+-g[0-9a-f]+)-win64-lgpl\.zip$' })
-          if ($assets.Count -ne 1) { throw "Expected one static Windows x64 LGPL master archive in $($release.tag_name)." }
-          $asset = $assets[0]
-          if ($asset.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw "FFmpeg archive is missing its published SHA-256 digest." }
-
-          $zip = "$env:TEMP\ffmpeg-win64.zip"
-          $ext = "$env:TEMP\ffmpeg-win64"
-          Write-Host "Downloading $($asset.name) from $($release.tag_name)"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-          if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne $asset.digest.Substring(7)) {
-            throw "FFmpeg archive SHA-256 does not match the published digest."
+          $zip = "$env:RUNNER_TEMP\ffmpeg-win64.zip"
+          $ext = "$env:RUNNER_TEMP\ffmpeg-win64"
+          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$($pin.tag)/$($pin.asset)"
+          Write-Host "Downloading $($pin.asset) from $($pin.tag)"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne $pin.sha256) {
+            throw "FFmpeg archive SHA-256 does not match config/windows-ffmpeg.json."
           }
           Expand-Archive -Path $zip -DestinationPath $ext -Force
           $ffmpegExe = Get-ChildItem -Path $ext -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
@@ -292,7 +297,7 @@ jobs:
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             args+=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
           fi
-          npx --yes @tauri-apps/cli@2 build "${args[@]}"
+          npx --no-install tauri build "${args[@]}"
 
       - name: Verify Windows NSIS and MSI installers
         if: matrix.target == 'windows'
@@ -310,6 +315,14 @@ jobs:
             exit 1
           fi
           echo "Found Windows installers: ${nsis[*]} ${msi[*]}"
+
+      - name: Verify MSI service action sequence
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem client/src-tauri/target/release/bundle/msi -Filter '*.msi' | ForEach-Object {
+            ./scripts/test-windows-msi.ps1 -Path $_.FullName
+          }
 
       - name: Verify macOS signature and deployment target
         if: matrix.target == 'macos'

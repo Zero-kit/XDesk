@@ -3,9 +3,25 @@
 package hostagent
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
+
+func TestLinuxDRMRenderNodeDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "renderD128"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	node := filepath.Join(dir, "renderD130")
+	if err := os.Symlink("/dev/null", node); err != nil {
+		t.Fatal(err)
+	}
+	if got := findDRMDevice(filepath.Join(dir, "renderD[0-9]*")); got != node {
+		t.Fatalf("expected usable render node %s, got %q", node, got)
+	}
+}
 
 func TestLinuxCLIWarmPolicy(t *testing.T) {
 	for _, name := range []string{"x11grab+libx264", "x11grab+libx264_444", "x11grab+h264_nvenc_444", "x11grab+av1_vaapi"} {

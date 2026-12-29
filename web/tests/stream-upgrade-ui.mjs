@@ -189,15 +189,21 @@ const fixture = await build({
         const videoRef = useRef(null), canvasRef = useRef(null);
         const [transportMode, setTransportMode] = useState("p2p");
         const [state, setConnState] = useState("connecting");
+        const [monitorTarget, setMonitorTarget] = useState("initial");
+        window.setMonitorTarget = setMonitorTarget;
         useStreamConnection({
           ...shared, stopMic: () => { window.micStops = (window.micStops || 0) + 1; }, deviceId:"fixture", transportMode, setTransportMode, setConnState,
+          sendCtrl(raw) {
+            if (location.search === "?stall") window.lastMonitorTarget = monitorTarget;
+            return shared.sendCtrl(raw);
+          },
           videoRef, canvasRef,
           presented() {
             shared.watchRef.current.show(performance.now());
             setConnState("connected");
           },
         });
-        return <div data-mode={transportMode} data-state={state}>
+        return <div data-mode={transportMode} data-state={state} data-monitor-target={monitorTarget}>
           <video ref={videoRef} /><canvas ref={canvasRef} />
         </div>;
       }
@@ -552,8 +558,11 @@ try {
   await page.goto("http://localhost/?stall");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.locator('[data-mode="p2p"][data-state="connected"]').waitFor();
+  await page.evaluate(() => setMonitorTarget("committed"));
+  await page.locator('[data-monitor-target="committed"]').waitFor();
   await page.evaluate(() => stall(false));
   await page.waitForFunction(() => controlPackets.some(packet => packet.type === "capture.restart"));
+  assert.equal(await page.evaluate(() => window.lastMonitorTarget), "committed");
   assert.ok(await page.evaluate(() => !events.includes("chroma.failed")), "No incoming packets cannot prove decoder failure");
   await page.evaluate(() => stall(true));
   await page.waitForFunction(() => events.includes("chroma.failed"));

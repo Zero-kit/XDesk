@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -107,7 +108,7 @@ func (s *Session) rtcVideoCodecs(available []webrtc.RTPCodecParameters) []webrtc
 	s.prefsMu.Lock()
 	blocked := s.av1.blocked(s.fpsCap) != 0 && s.usesAutomaticCodec()
 	s.prefsMu.Unlock()
-	allowed := make(map[string]bool)
+	allowed := make(map[webrtc.PayloadType]bool)
 	result := make([]webrtc.RTPCodecParameters, 0, len(available))
 	for _, c := range available {
 		switch c.MimeType {
@@ -122,16 +123,38 @@ func (s *Session) rtcVideoCodecs(available []webrtc.RTPCodecParameters) []webrtc
 				continue
 			}
 		case webrtc.MimeTypeRTX:
-			if !allowed[c.SDPFmtpLine] {
-				continue
-			}
+			result = append(result, c)
+			continue
 		default:
 			continue
 		}
-		allowed["apt="+strconv.Itoa(int(c.PayloadType))] = true
+		allowed[c.PayloadType] = true
 		result = append(result, c)
 	}
-	return result
+	return slices.DeleteFunc(result, func(c webrtc.RTPCodecParameters) bool {
+		if c.MimeType != webrtc.MimeTypeRTX {
+			return false
+		}
+		apt, ok := rtxAssociatedPayloadType(c.SDPFmtpLine)
+		return !ok || !allowed[apt]
+	})
+}
+
+func rtxAssociatedPayloadType(fmtp string) (webrtc.PayloadType, bool) {
+	var apt webrtc.PayloadType
+	found := false
+	for param := range strings.SplitSeq(fmtp, ";") {
+		key, value, hasValue := strings.Cut(param, "=")
+		if !strings.EqualFold(strings.TrimSpace(key), "apt") {
+			continue
+		}
+		pt, err := strconv.ParseUint(strings.TrimSpace(value), 10, 7)
+		if found || !hasValue || err != nil {
+			return 0, false
+		}
+		apt, found = webrtc.PayloadType(pt), true
+	}
+	return apt, found
 }
 
 func decoderReady(data []byte, codec string) bool {

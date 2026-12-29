@@ -31,6 +31,7 @@ func Start(ctx context.Context, send func(context.Context, []byte) bool, progres
 			}
 		}
 		if !active() || len(offer.Files) == 0 {
+			invalidateInactiveOffer()
 			return
 		}
 		names := make([]string, 0, len(offer.Files))
@@ -49,6 +50,7 @@ func Start(ctx context.Context, send func(context.Context, []byte) bool, progres
 		previous, _ := ReadFiles()
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
+		defer invalidateInactiveOffer()
 		for {
 			select {
 			case <-link.Done():

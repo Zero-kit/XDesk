@@ -74,13 +74,15 @@ func fadeWinPanel(hwnd, alpha uintptr) {
 func pressWinControl(hwnd uintptr, id int) {
 	m := motionFor(hwnd)
 	m.pressed, m.pressID = time.Now(), id
-	m.run(hwnd, m.pressed.Add(motionPressMS*time.Millisecond))
+	if !m.run(hwnd, m.pressed.Add(motionPressMS*time.Millisecond)) {
+		m.pressed = time.Time{}
+	}
 }
 
 // Only the painted bounds change. Input always uses the original rectangle.
 func pressedWinRect(hwnd uintptr, id int, r winRect) winRect {
 	m := motionFor(hwnd)
-	if !m.running || id != m.pressID || m.reduced {
+	if m.pressed.IsZero() || !m.running || id != m.pressID || m.reduced {
 		return r
 	}
 	t := time.Since(m.pressed)
@@ -142,6 +144,10 @@ func handleMotionEvent(hwnd, msg, wParam uintptr) bool {
 				m.opened = time.Time{}
 			}
 		}
+		repaintPress := !m.pressed.IsZero()
+		if repaintPress && (m.reduced || now.Sub(m.pressed) >= motionPressMS*time.Millisecond) {
+			m.pressed = time.Time{}
+		}
 		if m.reduced || !now.Before(m.until) {
 			winMotionKillTimer.Call(hwnd, motionTimer)
 			m.running = false
@@ -151,7 +157,7 @@ func handleMotionEvent(hwnd, msg, wParam uintptr) bool {
 			procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
 			r.Bottom = m.barHeight
 			procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&r)), 0)
-		} else if len(m.colors) > 0 {
+		} else if repaintPress || len(m.colors) > 0 {
 			procInvalidateRect.Call(hwnd, 0, 0)
 		}
 		return true

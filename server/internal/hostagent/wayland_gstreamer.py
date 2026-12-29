@@ -9,14 +9,28 @@ gi.require_version("Gst", "1.0")
 from gi.repository import GLib, Gst
 
 Gst.init(None)
+if len(sys.argv) < 3:
+    sys.exit("missing GStreamer capture pipeline")
 control = socket.socket(fileno=4)
-pipeline = Gst.parse_launch(" ".join(sys.argv[2:]))
+try:
+    pipeline = Gst.parse_launch(" ".join(sys.argv[2:]))
+except GLib.Error as exc:
+    sys.exit(f"invalid GStreamer capture pipeline: {exc}")
+if not isinstance(pipeline, Gst.Pipeline):
+    sys.exit("GStreamer capture requires a pipeline")
 # A PipeWire provider clock can stall for over a second across a pause.
 # Use GStreamer's system clock even on old pipewiresrc without provide-clock.
 pipeline.use_clock(Gst.SystemClock.obtain())
-gate = pipeline.get_by_name("gate")
-limiter = pipeline.get_by_name("rate")
-encoder = pipeline.get_by_name("encoder")
+def require_element(name, prop):
+    element = pipeline.get_by_name(name)
+    if element is None or element.find_property(prop) is None:
+        sys.exit(f"GStreamer capture pipeline requires '{name}' with property '{prop}'")
+    return element
+
+
+gate = require_element("gate", "drop")
+limiter = require_element("rate", "max-rate")
+encoder = require_element("encoder", "bitrate")
 if not (encoder.find_property("bitrate").flags & Gst.PARAM_MUTABLE_PLAYING):
     sys.exit("x264enc has no live bitrate control")
 
@@ -92,10 +106,12 @@ def set_visibility(fps):
 
 def update(*_):
     try:
-        data = control.recv(4)
+        data = control.recv(5)
         if not data:
             loop.quit()
             return False
+        if len(data) != 4:
+            raise ValueError("invalid GStreamer capture command length")
         command, = struct.unpack("<I", data)
         if command & 0x80000000:
             set_visibility(command & 0x7fffffff)

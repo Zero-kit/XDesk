@@ -8,6 +8,7 @@ import (
 	"log"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -30,7 +31,6 @@ var (
 	procMFCreateMemoryBuffer = mfplatDLL.NewProc("MFCreateMemoryBuffer")
 	procCoInitializeEx       = ole32DLL.NewProc("CoInitializeEx")
 	procCoTaskMemFree        = ole32DLL.NewProc("CoTaskMemFree")
-	procSetProcessDPIAware   = user32.NewProc("SetProcessDPIAware")
 
 	procFactory        = dxgiDLL.NewProc("CreateDXGIFactory1")
 	procCoUninitialize = ole32DLL.NewProc("CoUninitialize")
@@ -88,7 +88,10 @@ type comObj struct {
 }
 
 func (c *comObj) call(slot int, args ...any) uintptr {
-	var a [8]uintptr
+	var a [16]uintptr
+	if len(args) >= len(a) {
+		panic(fmt.Sprintf("COM slot %d got %d arguments, maximum %d", slot, len(args), len(a)-1))
+	}
 	a[0] = uintptr(unsafe.Pointer(c))
 	for i, arg := range args {
 		switch v := arg.(type) {
@@ -273,7 +276,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		ctrl.av1 = false
 		ctx = context.WithValue(ctx, captureControlKey{}, ctrl)
 	}
-	startNative := func() error {
+	startNative := func(ctx context.Context) error {
 		kbps := ctrl.openBitrate(bitrateKbps)
 		if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
 			return pool.stream(ctx, track, fps, kbps, runNativeGPU)
@@ -282,7 +285,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 	if ctrl.hdr10 {
 		if !ctrl.remoteCursor && !ctrl.chroma444 {
-			err := startNative()
+			err := startNative(ctx)
 			if ctx.Err() != nil {
 				return
 			}
@@ -298,7 +301,9 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	ctx, preferFFmpeg := windowsSDRRoute(ctx, only)
 	ctrl = controls(ctx)
 	hadNativeSuccess := false
-	nativeUnsupported := false
+	nativeDisabled := false
+	nativeFailures := 0
+	const maxNativeFailures = 4
 	for ctx.Err() == nil {
 		if !only {
 			tryWindowsVirtualCapture(ctx, track, fps, ctrl.openBitrate(bitrateKbps))
@@ -306,34 +311,39 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 				return
 			}
 		}
-		var nativeErr error
-		if !nativeUnsupported && !preferFFmpeg {
-			startedAt := time.Now()
-			nativeErr = startNative()
+		if !nativeDisabled && !preferFFmpeg {
+			var firstFrame atomic.Pointer[time.Time]
+			nativeCtx := context.WithValue(ctx, captureCallbackKey{}, func(state captureState) {
+				if firstFrame.Load() == nil {
+					now := time.Now()
+					firstFrame.CompareAndSwap(nil, &now)
+				}
+				notifyCapture(ctx, state)
+			})
+			nativeErr := startNative(nativeCtx)
 			if ctx.Err() != nil {
 				return
 			}
-			if time.Since(startedAt) > 2*time.Second {
+			if first := firstFrame.Load(); first != nil {
 				hadNativeSuccess = true
+				if time.Since(*first) > 2*time.Second {
+					nativeFailures = 0
+				}
 			}
+			nativeFailures++
 			log.Printf("[capture] native GPU stopped: %v", nativeErr)
-			if isNativeGPUUnsupported(nativeErr) {
-				nativeUnsupported = true
-			}
-		}
-
-		// Retry native GPU directly on desktop switch only when native GPU is actually supported.
-		if !nativeUnsupported && (isDesktopSwitchError(nativeErr) || (hadNativeSuccess && nativeErr != nil)) {
-			retryDelay := 400 * time.Millisecond
-			if serviceWorkerMode.Load() {
-				retryDelay = 150 * time.Millisecond
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(retryDelay):
+			retry := !isNativeGPUUnsupported(nativeErr) && (isDesktopSwitchError(nativeErr) || (hadNativeSuccess && nativeErr != nil))
+			if retry && nativeFailures < maxNativeFailures {
+				retryDelay := 400 * time.Millisecond
+				if serviceWorkerMode.Load() {
+					retryDelay = 150 * time.Millisecond
+				}
+				if !waitHostContext(ctx, retryDelay) {
+					return
+				}
 				continue
 			}
+			nativeDisabled = true
 		}
 
 		if only {

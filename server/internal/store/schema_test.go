@@ -154,3 +154,25 @@ func TestFailedSchemaValidationRollsBackMigration(t *testing.T) {
 		t.Fatalf("migration was not rolled back: version=%d protocol columns=%d revision=%d port=%d", version, protocolColumns, revision, port)
 	}
 }
+
+func TestConnectionPragmasSurviveReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "schema #50%.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Each statement below runs on a new connection.
+	s.db.SetMaxIdleConns(0)
+	for pragma, expected := range map[string]int{
+		"foreign_keys": 1, "busy_timeout": 5000, "synchronous": 1, "temp_store": 2, "cache_size": -16000,
+	} {
+		var got int
+		if err := s.db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != expected {
+			t.Fatalf("%s got %d want %d: %v", pragma, got, expected, err)
+		}
+	}
+	if _, err := s.db.Exec("INSERT INTO sessions (id, user_id, token_hash, created_at, last_seen_at) VALUES ('test', 'missing', 'token', 0, 0)"); err == nil {
+		t.Fatal("orphan session accepted on a replacement connection")
+	}
+}

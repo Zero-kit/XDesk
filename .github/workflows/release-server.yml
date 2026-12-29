@@ -42,7 +42,7 @@ jobs:
         run: |
           args=(--check)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
-          python scripts/sync-config.py "${args[@]}"
+          python3 scripts/sync-config.py "${args[@]}"
 
       - uses: actions/setup-node@v4
         with:
@@ -52,7 +52,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
       - name: Build embedded web frontend
@@ -111,7 +111,7 @@ jobs:
         run: |
           args=(--check)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
-          python scripts/sync-config.py "${args[@]}"
+          python3 scripts/sync-config.py "${args[@]}"
 
       - uses: docker/setup-qemu-action@v3
 

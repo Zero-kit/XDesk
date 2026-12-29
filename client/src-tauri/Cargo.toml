@@ -1,6 +1,6 @@
 [package]
 name = "xdesk-client"
-version = "0.6.4-dev.1"
+version = "0.6.4-dev.2"
 license = "AGPL-3.0-only"
 description = "XDesk Unified Controller & Host Desktop Client"
 authors = ["XDesk"]
@@ -17,6 +17,8 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.21"
 getrandom = "0.2"
 native-tls = "0.2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "sync", "time"] }
+tokio-native-tls = "0.3"
 sha2 = "0.10"
 tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "socks-proxy"] }
@@ -27,6 +29,9 @@ semver = "1"
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-single-instance = "2"
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSRunningApplication", "libc"] }
 
@@ -35,6 +40,7 @@ tauri-plugin-dialog = { version = "2", default-features = false }
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_System_Com",
+  "Win32_Storage_FileSystem",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell",

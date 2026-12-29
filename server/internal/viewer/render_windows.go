@@ -409,7 +409,11 @@ func (r *winRenderer) resizeBackBuffer(w, h uint32, hdr bool) bool {
 	if hdr {
 		format = 24 // DXGI_FORMAT_R10G10B10A2_UNORM
 	}
-	err := r.swapChain.invoke("ResizeBuffers", 13, uint32(2), w, h, format, uint32(0))
+	hr := r.swapChain.call(13, uint32(2), w, h, format, uint32(0))
+	if r.deviceLost(hr) {
+		return false
+	}
+	err := checkHR("ResizeBuffers", hr)
 	if err == nil {
 		r.swapW, r.swapH = w, h
 		if hdr || r.swapPQ {
@@ -429,7 +433,7 @@ func (r *winRenderer) resizeBackBuffer(w, h uint32, hdr bool) bool {
 	}
 	if err != nil {
 		log.Printf("[viewer/win] configure back buffer (HDR10=%t): %v", hdr, err)
-		if hdr {
+		if !r.checkDeviceRemoved() && hdr {
 			r.mftOutputFailed = true
 		}
 		return false
@@ -487,13 +491,31 @@ func (r *winRenderer) ensurePlanarTexture(w, h uint32, hdr bool) error {
 	return nil
 }
 
+func (r *winRenderer) deviceLost(hr uintptr) bool {
+	switch uint32(hr) {
+	case 0x887a0005, 0x887a0007: // DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET
+		r.gpuLost = true
+	}
+	if int32(hr) < 0 {
+		return r.checkDeviceRemoved()
+	}
+	return r.gpuLost
+}
+
+func (r *winRenderer) checkDeviceRemoved() bool {
+	if !r.gpuLost && r.dev != nil {
+		r.gpuLost = int32(r.dev.call(39)) < 0 // ID3D11Device::GetDeviceRemovedReason
+	}
+	return r.gpuLost
+}
+
 func (r *winRenderer) clearBlack() {
 	if r.rtv == nil || r.swapChain == nil {
 		return
 	}
 	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
 	r.dc.call(50, r.rtv, unsafe.Pointer(&bg[0]))
-	r.swapChain.call(8, 0, 0)
+	r.deviceLost(r.swapChain.call(8, 0, 0))
 }
 
 func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
@@ -533,6 +555,17 @@ func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
 }
 
 func (r *winRenderer) drawNV12() bool {
+	if !r.drawCurrentVideo() {
+		return false
+	}
+	hr := r.swapChain.call(8, 0, 0)
+	if !r.deviceLost(hr) && int32(hr) < 0 && r.swapPQ {
+		r.mftOutputFailed = true
+	}
+	return int32(hr) >= 0
+}
+
+func (r *winRenderer) drawCurrentVideo() bool {
 	useAYUV := r.useAYUV && r.srvAYUV != nil && r.psAYUV != nil
 	hdr := !useAYUV && !r.useSW && r.planarP010
 	// A resize can race a decoder reset while the last texture is retained.
@@ -557,11 +590,7 @@ func (r *winRenderer) drawNV12() bool {
 		}
 	}
 	r.drawVideoTexture(srvY, srvUV, texW, texH, useAYUV, hdr)
-	hr := r.swapChain.call(8, 0, 0)
-	if int32(hr) < 0 && hdr {
-		r.mftOutputFailed = true
-	}
-	return int32(hr) >= 0
+	return true
 }
 
 func (r *winRenderer) drawVideoTexture(srvY, srvUV *comObj, texW, texH uint32, useAYUV, hdr bool) {
@@ -764,6 +793,9 @@ func (r *winRenderer) releaseAll() {
 		r.dxgiMgr = nil
 	}
 	if r.dc != nil {
+		// Flush deferred destruction before replacing a flip-model swap chain.
+		r.dc.call(110) // ID3D11DeviceContext::ClearState
+		r.dc.call(111) // ID3D11DeviceContext::Flush
 		r.dc.release()
 		r.dc = nil
 	}

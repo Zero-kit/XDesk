@@ -401,6 +401,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (void)scrollWheel:(NSEvent *)event {
+    if (xdeskShadcnMenuContainsPointer()) return;
     CGFloat dy = event.scrollingDeltaY;
     CGFloat dx = event.scrollingDeltaX;
     if (dy == 0 && dx == 0) return;
@@ -536,6 +537,11 @@ BOOL xdeskSendPasteboardText(void) {
     NSEventModifierFlags flags = event.modifierFlags;
     NSEventModifierFlags diff = flags ^ self.lastFlags;
     self.lastFlags = flags;
+    // AppKit reports the lock transition through flagsChanged for keycode 57.
+    if (event.keyCode == 57 && (diff & NSEventModifierFlagCapsLock)) {
+        xdeskViewerOnKey(0x14, 1);
+        xdeskViewerOnKey(0x14, 0);
+    }
     if (diff & NSEventModifierFlagShift) {
         xdeskViewerOnKey(0x10, (flags & NSEventModifierFlagShift) ? 1 : 0);
     }

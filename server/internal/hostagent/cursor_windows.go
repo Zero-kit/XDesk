@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -43,22 +44,40 @@ type bitmapInfoHeader struct {
 	BiClrImportant  uint32
 }
 
-var (
-	cursorImgMu   sync.Mutex
-	lastHCursor   uintptr
-	lastCursorImg CursorImage
-	lastCursorOk  bool
-)
+const winCursorRefreshInterval = 150 * time.Millisecond
+
+type winCursorSnapshot struct {
+	handle uintptr
+	at     time.Time
+	image  CursorImage
+	ok     bool
+}
+
+var winCursorCache struct {
+	sync.Mutex
+	winCursorSnapshot
+}
+
+func (c winCursorSnapshot) fresh(handle uintptr, now time.Time) bool {
+	return handle == c.handle && !c.at.IsZero() && now.Sub(c.at) < winCursorRefreshInterval
+}
 
 func captureCursorImage(handle uintptr) (CursorImage, bool) {
-	cursorImgMu.Lock()
-	if handle == lastHCursor {
-		img, ok := lastCursorImg, lastCursorOk
-		cursorImgMu.Unlock()
-		return img, ok
+	if handle == 0 {
+		return CursorImage{}, false
 	}
-	cursorImgMu.Unlock()
+	winCursorCache.Lock()
+	defer winCursorCache.Unlock()
+	now := time.Now()
+	if winCursorCache.fresh(handle, now) {
+		return winCursorCache.image, winCursorCache.ok
+	}
+	out, ok := readWinCursorImage(handle, winCursorCache.image)
+	winCursorCache.winCursorSnapshot = winCursorSnapshot{handle: handle, at: now, image: out, ok: ok}
+	return out, ok
+}
 
+func readWinCursorImage(handle uintptr, previous CursorImage) (CursorImage, bool) {
 	var ii iconInfo
 	if r, _, _ := procGetIconInfo.Call(handle, uintptr(unsafe.Pointer(&ii))); r == 0 {
 		return CursorImage{}, false
@@ -73,11 +92,6 @@ func captureCursorImage(handle uintptr) (CursorImage, bool) {
 	}()
 	if ii.HbmColor == 0 {
 		// Monochrome cursor (e.g. I-beam XOR mask) — fall back to shape string.
-		cursorImgMu.Lock()
-		lastHCursor = handle
-		lastCursorImg = CursorImage{}
-		lastCursorOk = false
-		cursorImgMu.Unlock()
 		return CursorImage{}, false
 	}
 
@@ -104,7 +118,7 @@ func captureCursorImage(handle uintptr) (CursorImage, bool) {
 		BiBitCount: 32,
 	}
 	buf := make([]byte, w*h*4)
-	if r, _, _ := procGetDIBits.Call(hdc, ii.HbmColor, 0, uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bih)), 0); r == 0 {
+	if r, _, _ := procGetDIBits.Call(hdc, ii.HbmColor, 0, uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bih)), 0); r != uintptr(h) {
 		return CursorImage{}, false
 	}
 
@@ -135,19 +149,17 @@ func captureCursorImage(handle uintptr) (CursorImage, bool) {
 		Empty: !hasVisible && !hasAnyColor,
 	}
 	if hasVisible {
+		out.Hash = cursorImageHash(img.Pix, out.HotX, out.HotY, w, h)
+		if out.Hash == previous.Hash {
+			return previous, true
+		}
 		var pngBuf bytes.Buffer
 		if err := png.Encode(&pngBuf, img); err != nil {
 			return CursorImage{}, false
 		}
 		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
-		out.Hash = cursorImageHash(pngBuf.Bytes(), out.HotX, out.HotY, w, h)
 	}
 
-	cursorImgMu.Lock()
-	lastHCursor = handle
-	lastCursorImg = out
-	lastCursorOk = true
-	cursorImgMu.Unlock()
 	return out, true
 }
 

@@ -20,6 +20,11 @@ internal fun readInsecureTlsServer(sp: SharedPreferences): String {
 internal fun readInsecureTlsServer(context: Context): String =
     readInsecureTlsServer(context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE))
 
+internal fun readCleartextServer(context: Context): String {
+    val saved = context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE).getString("server_url", "").orEmpty()
+    return normalizeServerUrl(saved)?.takeIf { it == saved && it.startsWith("http://") }.orEmpty()
+}
+
 class PrefsStore(context: Context) {
     private val app = context.applicationContext as XDeskApplication
     private val sync = app.accountPreferences
@@ -34,29 +39,55 @@ class PrefsStore(context: Context) {
         return created
     }
 
-    fun loadSession(): AuthSession? {
-        // A changed build default must never receive a previously saved token.
+    fun loadSession(): AuthSession? = synchronized(SessionTokenStore) {
+        // Bind ciphertext to the saved address regardless of build defaults.
         val url = sp.getString("server_url", "").orEmpty()
-        val token = sp.getString("token", "") ?: ""
-        val user = sp.getString("username", "") ?: ""
-        val isAdmin = sp.getBoolean("is_admin", false)
-        if (token.isBlank() || normalizeServerUrl(url) != url) return null
-        return AuthSession(serverUrl = url, token = token, username = user, isAdmin = isAdmin, userId = sp.getString("user_id", "").orEmpty())
+        if (normalizeServerUrl(url) != url) return@synchronized null
+        val sealed = sp.getString("sealed_token", "").orEmpty()
+        val legacy = sp.getString("token", "").orEmpty()
+        val token = when {
+            sealed.isNotBlank() -> runCatching { SessionTokenStore.decrypt(url, sealed) }.getOrNull()
+            legacy.isNotBlank() -> {
+                val migrated = sealToken(url, legacy)
+                sp.edit(commit = true) { remove("token"); putString("sealed_token", migrated) }
+                legacy
+            }
+            else -> SessionTokenStore.temporaryToken?.takeIf { it.first == url }?.second
+        }
+        if (token.isNullOrBlank()) return@synchronized null
+        AuthSession(
+            serverUrl = url,
+            token = token,
+            username = sp.getString("username", "").orEmpty(),
+            isAdmin = sp.getBoolean("is_admin", false),
+            userId = sp.getString("user_id", "").orEmpty(),
+        )
     }
 
-    fun saveSession(session: AuthSession) {
+    private fun sealToken(url: String, token: String): String? {
+        val result = runCatching { SessionTokenStore.encrypt(url, token) }.getOrNull()
+        SessionTokenStore.temporaryToken = if (result == null) url to token else null
+        return result
+    }
+
+    fun saveSession(session: AuthSession) = synchronized(SessionTokenStore) {
+        val url = session.serverUrl.trimEnd('/')
+        val sealed = sealToken(url, session.token)
         sp.edit {
-            putString("server_url", session.serverUrl.trimEnd('/'))
-            putString("token", session.token)
+            putString("server_url", url)
+            remove("token")
+            putString("sealed_token", sealed)
             putString("username", session.username)
             putString("user_id", session.userId)
             putBoolean("is_admin", session.isAdmin)
         }
     }
 
-    fun clearSession() {
+    fun clearSession() = synchronized(SessionTokenStore) {
+        SessionTokenStore.temporaryToken = null
         sp.edit {
             remove("token")
+            remove("sealed_token")
             remove("username")
             remove("user_id")
             remove("is_admin")
@@ -70,16 +101,18 @@ class PrefsStore(context: Context) {
 
     fun getInsecureTlsServer(): String = readInsecureTlsServer(sp)
 
-    fun setServerUrl(url: String, insecureTls: Boolean = false) {
+    fun setServerUrl(url: String, insecureTls: Boolean = false) = synchronized(SessionTokenStore) {
         val next = normalizeServerUrl(url) ?: url.trim().trimEnd('/')
         val insecureUrl = next.takeIf { insecureTls && it.startsWith("https://") }.orEmpty()
         if (next == sp.getString("server_url", "") &&
             insecureUrl == sp.getString("insecure_tls_url", "").orEmpty()
-        ) return
+        ) return@synchronized
+        SessionTokenStore.temporaryToken = null
         sp.edit {
             putString("server_url", next)
             putString("insecure_tls_url", insecureUrl)
             remove("token")
+            remove("sealed_token")
             remove("username")
             remove("user_id")
             remove("is_admin")

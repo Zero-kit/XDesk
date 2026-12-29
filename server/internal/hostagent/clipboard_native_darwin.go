@@ -3,6 +3,7 @@
 package hostagent
 
 /*
+#cgo LDFLAGS: -framework ImageIO
 #include <stdlib.h>
 #include "clipboard_darwin.h"
 */

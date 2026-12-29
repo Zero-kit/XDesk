@@ -22,6 +22,8 @@ type monitoredSession struct {
 }
 
 func sessionBadgeActive(slot *peerSlot) bool {
+	// peersMu protects attachment. The peer's connection pointer is immutable
+	// after attachment and Pion exposes its connection state atomically.
 	return slot.ctx.Err() == nil && slot.peer != nil && !slot.peer.headless &&
 		!slot.peer.standby.Load() && !slot.peer.probing.Load() &&
 		(slot.peer.pc == nil || slot.peer.pc.ConnectionState() == webrtc.PeerConnectionStateConnected)

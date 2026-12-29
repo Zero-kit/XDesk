@@ -16,7 +16,10 @@ export class PageBoundary extends Component<{ children: ReactNode; fallback?: Re
       return (
         <div role="alert" className="grid justify-items-center gap-4 py-12 text-sm">
           <p>{tr("pageLoadFailed")}</p>
-          <Button onClick={() => window.location.reload()}>{tr("reloadPage")}</Button>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="primary" onClick={() => this.setState({ failed: false })}>{tr("retry")}</Button>
+            <Button onClick={() => window.location.reload()}>{tr("reloadPage")}</Button>
+          </div>
         </div>
       );
     }

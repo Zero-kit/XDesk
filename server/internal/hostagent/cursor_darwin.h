@@ -3,6 +3,12 @@
 
 #include <stdint.h>
 
+static inline uint8_t xdesk_cursor_straight_channel(uint8_t channel, uint8_t alpha) {
+    if (alpha == 0) return 0;
+    uint32_t value = (uint32_t)channel * 255 / alpha;
+    return value > 255 ? 255 : (uint8_t)value;
+}
+
 // Returns the system cursor change seed via CGSGetCurrentCursorSeed, or -1 if unavailable.
 int32_t xdesk_mac_cursor_seed(void);
 

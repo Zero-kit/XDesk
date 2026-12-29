@@ -116,19 +116,30 @@ func (s *Session) sendInputBinary(raw []byte) {
 }
 
 func (s *Session) sendControlPacket(v any) bool {
+	return s.sendControlPacketIf(v, nil)
+}
+
+func (s *Session) sendControlPacketIf(v any, valid func() bool) bool {
 	fields, _ := v.(map[string]any)
-	if fields["type"] == "mb" || fields["type"] == "input.reset" {
+	switch fields["type"] {
+	case "mb", "input.reset", "shortcut", "input.type", "system.power":
 		// Pick the route under the same lock as promotion and fallback.
 		// A button-up that waited for a handover must reach the new route.
 		s.inputPolicyMu.Lock()
 		defer s.inputPolicyMu.Unlock()
+		if valid != nil && !valid() {
+			return false
+		}
 		if fields["type"] == "input.reset" {
 			s.inputRelease.Store(0)
 		} else {
 			s.flushInputReleaseLocked()
+			if s.hidden.Load() || s.closing.Load() {
+				return false
+			}
 		}
 		if active := s.routed(); active != s {
-			return active.sendControlPacket(v)
+			return active.sendControlPacketIf(v, valid)
 		}
 	}
 	if s.ViewOnly() {
@@ -140,11 +151,8 @@ func (s *Session) sendControlPacket(v any) bool {
 			return false
 		}
 	}
-	if s.hidden.Load() {
-		switch fields["type"] {
-		case "key", "mb", "shortcut", "input.type":
-			return false
-		}
+	if fields["type"] == "key" && (s.hidden.Load() || s.closing.Load()) {
+		return false
 	}
 	if fields["type"] == "input.reset" {
 		s.releaseInputLocked()
@@ -158,7 +166,7 @@ func (s *Session) sendControlPacket(v any) bool {
 			s.flushAimBeforeButton()
 		}
 	}
-	if !s.sendControlUnchecked(v) {
+	if (valid != nil && !valid()) || !s.sendControlUnchecked(v) {
 		return false
 	}
 	if fields["type"] == "mb" {

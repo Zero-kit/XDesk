@@ -92,6 +92,19 @@ try {
     assert.equal(await group.getAttribute("aria-pressed"), "false");
 
     const actions = article.getByRole("button", { name: english ? "Device actions" : "设备操作" });
+    if (!hasTouch) {
+      await article.click({ button: "right" });
+      const contextActions = page.getByRole("menuitem");
+      await contextActions.first().waitFor();
+      const labels = await contextActions.allTextContents();
+      await page.keyboard.press("Escape");
+      await contextActions.first().waitFor({ state: "hidden" });
+      await actions.click();
+      await contextActions.first().waitFor();
+      assert.deepEqual(await contextActions.allTextContents(), labels);
+      await page.keyboard.press("Escape");
+      await contextActions.first().waitFor({ state: "hidden" });
+    }
     await activate(actions);
     await activate(page.getByRole("menuitem", { name: english ? "Star device" : "星标置顶" }));
     const star = article.getByRole("img", { name: english ? "Starred" : "已加星标" });

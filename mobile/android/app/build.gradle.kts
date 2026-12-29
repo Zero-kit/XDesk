@@ -63,7 +63,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // xdeskcore.aar ships consumer keep rules for its gomobile JNI
+            // classes, and kotlinx.serialization supplies its own rules.
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }

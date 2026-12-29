@@ -111,6 +111,14 @@ fn denied() -> String {
     crate::i18n::text("请重新选择本机文件夹", "Select the local folder again").into()
 }
 
+#[cfg(any(windows, test))]
+fn reserved_windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|digit| matches!(digit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+
 fn child(dir: &Path, name: &str) -> Result<PathBuf> {
     if name.contains(['/', '\\', '\0'])
         || !matches!(
@@ -121,10 +129,34 @@ fn child(dir: &Path, name: &str) -> Result<PathBuf> {
         return Err(denied());
     }
     #[cfg(windows)]
-    if name.contains(':') || name.ends_with(['.', ' ']) {
+    if name.contains(':') || name.ends_with(['.', ' ']) || reserved_windows_name(name) {
         return Err(denied());
     }
     Ok(dir.join(name))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_without_replacement(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    let dir = File::open(dir)?;
+    rustix::fs::renameat_with(&dir, from, &dir, to, rustix::fs::RenameFlags::NOREPLACE)
+        .map_err(Into::into)
+}
+
+#[cfg(windows)]
+fn rename_without_replacement(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS}};
+    let wide = |name| dir.join(name).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let source = wide(from);
+    let dest = wide(to);
+    // No MOVEFILE_REPLACE_EXISTING flag, so the move cannot overwrite an entry.
+    unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(dest.as_ptr()), MOVE_FILE_FLAGS(0)) }
+        .map_err(|err| std::io::Error::from_raw_os_error(err.code().0 & 0xffff))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn rename_without_replacement(_: &Path, _: &str, _: &str) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 impl Grant {
@@ -165,11 +197,13 @@ impl Grant {
             "delete" if info.is_dir() => fs::remove_dir_all(path),
             "delete" => fs::remove_file(path),
             "rename" => {
-                let dest = child(&dir, new_name.ok_or_else(denied)?)?;
-                if dest.symlink_metadata().is_ok() {
+                let new_name = new_name.ok_or_else(denied)?;
+                child(&dir, new_name)?;
+                let result = rename_without_replacement(&dir, name, new_name);
+                if result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists) {
                     return Err(crate::i18n::text("名称已存在", "Name already exists").into());
                 }
-                fs::rename(path, dest)
+                result
             }
             "reveal" => {
                 #[cfg(target_os = "macos")]
@@ -636,6 +670,42 @@ mod tests {
         g.action(&[], "rename", "folder", Some("moved")).unwrap();
         g.action(&[], "delete", "moved", None).unwrap();
         assert!(!dir.path().join("moved").exists());
+    }
+
+    #[test]
+    fn rejects_reserved_windows_device_names() {
+        for name in ["CON", "con.txt", "PRN", "AUX.tar.gz", "NUL", "COM9", "lpt1.old", "COM¹.log", "LPT²", "CON .txt", "CONOUT$"] {
+            assert!(reserved_windows_name(name), "{name}");
+        }
+        for name in ["CONTRACT.txt", "COM10", "LPT0", "receipt.NUL"] {
+            assert!(!reserved_windows_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn concurrent_renames_do_not_replace_the_first_result() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a"), "a").unwrap();
+        fs::write(dir.path().join("b"), "b").unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let run = |name| {
+                barrier.wait();
+                rename_without_replacement(dir.path(), name, "dest")
+            };
+            let first = scope.spawn(move || run("a"));
+            let second = scope.spawn(move || run("b"));
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            let (winner, loser, error) = match (first, second) {
+                (Ok(()), Err(e)) => ("a", "b", e),
+                (Err(e), Ok(())) => ("b", "a", e),
+                other => panic!("expected exactly one winner: {other:?}"),
+            };
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_to_string(dir.path().join("dest")).unwrap(), winner);
+            assert_eq!(fs::read_to_string(dir.path().join(loser)).unwrap(), loser);
+        });
     }
 
     #[test]

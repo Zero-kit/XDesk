@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"xdesk/server/internal/winclipboard"
 )
 
 func utf16Ptr(s string) *uint16 {
@@ -202,12 +203,19 @@ func readWinClipboardText() string {
 	if h == 0 {
 		return ""
 	}
+	size, _, _ := procGlobalSize.Call(h)
+	units := size / 2
+	if units == 0 {
+		return ""
+	}
 	ptr, _, _ := procGlobalLock.Call(h)
 	if ptr == 0 {
 		return ""
 	}
 	defer procGlobalUnlock.Call(h)
-	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(ptr)))
+	count := min(units, winclipboard.MaxTextUTF16Units)
+	text := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), int(count))
+	return winclipboard.TextFromUTF16(text, units > count)
 }
 
 func writeWinClipboardText(text string) {
@@ -275,13 +283,13 @@ func handleWinDropFiles(hDrop uintptr, s *Session) {
 // winLowLevelKeyHook intercepts Win / Alt+Tab / Alt+Esc / Ctrl+Esc when the viewer
 // window is focused so system shortcuts go to the remote host instead of local Windows.
 func winLowLevelKeyHook(nCode, wParam, lParam uintptr) uintptr {
-	if int32(nCode) == 0 && lParam != 0 {
-		winUI.mu.Lock()
+	if int32(nCode) == 0 && lParam != 0 && winUI.mu.TryLock() {
 		s := winUI.sess
 		hwnd := winUI.hwnd
 		capture := winUI.captureSysKeys
+		keys := winUI.keyQueue
 		winUI.mu.Unlock()
-		if capture && s != nil && !s.ViewOnly() && hwnd != 0 {
+		if capture && keys != nil && s != nil && !s.ViewOnly() && hwnd != 0 {
 			fg, _, _ := procGetForegroundWindow.Call()
 			if fg == hwnd {
 				kb := (*kbdLLHookStruct)(unsafe.Pointer(lParam))
@@ -293,8 +301,9 @@ func winLowLevelKeyHook(nCode, wParam, lParam uintptr) uintptr {
 						(vk == 0x1B && (altDown || keyDown(0x11))) // Alt+Esc / Ctrl+Esc
 					if intercept {
 						down := wParam == wmKeyDown || wParam == wmSysKeyDown
-						s.SendKey(vk, down)
-						return 1
+						if keys.enqueue(vk, down) {
+							return 1
+						}
 					}
 				}
 			}

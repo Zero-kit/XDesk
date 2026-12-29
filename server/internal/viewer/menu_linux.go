@@ -99,12 +99,7 @@ func linuxSessionMenu(s *Session, pick linuxPicker) (screenshot bool) {
 	case 0:
 		s.RefreshStream()
 	case 1:
-		if a := s.attempt.Load(); a != nil {
-			if active := s.routed(); active != s {
-				active.cancel()
-			}
-			go s.reconnectAttempt(a, Localized("正在重新连接…", "Reconnecting…"))
-		}
+		go s.Reconnect()
 	case 2:
 		if !canControl() {
 			return
@@ -115,24 +110,33 @@ func linuxSessionMenu(s *Session, pick linuxPicker) (screenshot bool) {
 			cursorLabel = Localized("使用本地光标", "Use local cursor")
 		}
 		names := s.nativeClipboardLabels()
-		mode := min(int(s.routed().clipboardMode.Load()), len(names)-1)
 		clip := Localized("剪贴板", "Clipboard")
+		info := clip
+		options := []string{cursorLabel}
+		var modeLabel string
+		if len(names) > 0 {
+			mode := min(s.routed().clipboardMode.Load(), uint32(len(names)-1))
+			modeLabel = names[mode]
+			info += " · " + modeLabel
+			options = append(options, clip)
+		}
 		swap := s.routed().cmdCtrlSwap.Load()
 		swapLabel := Localized("互换 Cmd / Ctrl", "Swap Cmd / Ctrl")
 		if swap {
 			swapLabel = Localized("恢复 Cmd / Ctrl", "Restore Cmd / Ctrl")
 		}
-		choice := pick(s, choices[2], clip+" · "+names[mode], []string{cursorLabel, clip, swapLabel})
+		options = append(options, swapLabel)
+		choice := pick(s, choices[2], info, options)
 		if !canControl() {
 			return
 		}
 		switch choice {
 		case 0:
 			s.SetRemoteCursor(!remote)
-		case 1:
-			s.changeNativeClipboardMode(pick(s, clip, Localized("本次会话", "This session")+" · "+names[mode], names))
-		case 2:
+		case len(options) - 1:
 			s.SetCmdCtrlSwap(!swap)
+		case 1:
+			s.changeNativeClipboardMode(pick(s, clip, Localized("本次会话", "This session")+" · "+modeLabel, names))
 		}
 	case 3:
 		if !canControl() {

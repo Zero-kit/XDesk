@@ -265,38 +265,20 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	cfg.WaitForPresentation = true
 
 	var child *Session
-	// QUIC can receive an IDR before DialHappyEyeballs returns. RTP can
-	// arrive before the SCTP data channels open. Keep the first frame in
-	// the candidate reader while the live relay continues rendering.
+	// Buffer an intact prefix while QUIC binding or the SCTP channels catch up.
+	// The candidate reader keeps draining media while the relay stays live.
 	ready := make(chan struct{})
-	waitForChannels := sync.OnceFunc(func() {
-		m.mu.Lock()
-		if m.trial != child || child.ctx.Err() != nil {
-			m.mu.Unlock()
-			return
-		}
-		m.media = time.AfterFunc(nativeProbeMedia, func() {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if m.trial == child && m.active.Load() != child {
-				child.cancel()
-			}
-		})
-		m.mu.Unlock()
-		select {
-		case <-ready:
-		case <-child.ctx.Done():
-		}
-	})
+	pending := decoderQueue{frames: make(chan encodedFrame, 4)}
+	var pendingMu sync.Mutex
+	var forwardDirect atomic.Bool
 	callbacks := gatedCallbacks(func() bool { return m.active.Load() == child }, m.original)
 	callbacks.OnVideoPresented = func() {
 		if s.confirmNativeDirect(child) && m.original.OnVideoPresented != nil {
 			m.original.OnVideoPresented()
 		}
 	}
-	callbacks.OnVideoFrame = func(data []byte, codec string) {
+	forwardFrame := func(data []byte, codec string, hdr10 bool) {
 		if m.active.Load() != child {
-			waitForChannels()
 			if child.ctx.Err() != nil {
 				return
 			}
@@ -311,7 +293,7 @@ func (s *Session) probeNativeDirect(now time.Time) {
 			}
 			// Checking the selected ICE pair can wait on the network task
 			// loop. Never hold the live relay's frame lock while doing so.
-			if !strings.EqualFold(codec, transportCodec) || !decoderReady(data, codec) || !child.directReady() {
+			if hdr10 != profile.hdr10 || !strings.EqualFold(codec, transportCodec) || !decoderReady(data, codec) || !child.directReady() {
 				return
 			}
 		}
@@ -321,12 +303,24 @@ func (s *Session) probeNativeDirect(now time.Time) {
 			s.promoteNativeDirect(originalAttempt, child)
 		}
 		if m.active.Load() == child && m.original.OnVideoFrame != nil {
-			s.notifyHDR10(child.hdr10Active.Load(), m.original.OnHDR10)
+			s.notifyHDR10(hdr10, m.original.OnHDR10)
 			m.original.OnVideoFrame(data, codec)
 			if !s.cfg.WaitForPresentation {
 				child.presented()
 			}
 		}
+	}
+	callbacks.OnVideoFrame = func(data []byte, codec string) {
+		if !forwardDirect.Load() {
+			pendingMu.Lock()
+			if !forwardDirect.Load() {
+				pending.push(child, data, codec, child.hdr10Active.Load())
+				pendingMu.Unlock()
+				return
+			}
+			pendingMu.Unlock()
+		}
+		forwardFrame(data, codec, child.hdr10Active.Load())
 	}
 	child = NewSession(cfg, callbacks)
 	child.mediaBytes = s.mediaBytes
@@ -346,6 +340,52 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	child.ctx, child.cancel = context.WithCancel(s.ctx)
 	m.trial, m.done, m.profile = child, make(chan struct{}), profile
 	log.Printf("[transport] session=%s probing direct route from relay, candidate=%s codec=%s", originalAttempt.id, child.attempt.Load().id, transportCodec)
+	go func() {
+		var frame encodedFrame
+		select {
+		case <-child.ctx.Done():
+			return
+		case frame = <-pending.frames:
+		}
+		m.mu.Lock()
+		if m.trial != child || child.ctx.Err() != nil {
+			m.mu.Unlock()
+			return
+		}
+		m.media = time.AfterFunc(nativeProbeMedia, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.trial == child && m.active.Load() != child {
+				child.cancel()
+			}
+		})
+		m.mu.Unlock()
+		select {
+		case <-ready:
+		case <-child.ctx.Done():
+			return
+		}
+		for child.ctx.Err() == nil {
+			forwardFrame(frame.data, frame.codec, frame.hdr10)
+			pendingMu.Lock()
+			// Hand delivery back to the reader once the bounded queue is
+			// drained. A delta dropped during the probe still needs an IDR.
+			if m.active.Load() == child && len(pending.frames) == 0 && !pending.waitKey {
+				forwardDirect.Store(true)
+				pendingMu.Unlock()
+				return
+			}
+			if m.active.Load() == child && pending.waitKey {
+				child.requestDecoderKeyframe()
+			}
+			pendingMu.Unlock()
+			select {
+			case <-child.ctx.Done():
+				return
+			case frame = <-pending.frames:
+			}
+		}
+	}()
 	go func() {
 		timer := time.AfterFunc(nativeProbeTimeout, func() {
 			m.mu.Lock()
@@ -395,10 +435,14 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 	}
 	s.modeMu.RUnlock()
 	if !s.sendControlUnchecked(map[string]any{"type": "stream.standby", "standby": true}) {
+		child.cancel()
 		return
 	}
 	if !child.sendControlUnchecked(map[string]any{"type": "stream.promote"}) {
-		s.sendControlUnchecked(map[string]any{"type": "stream.standby", "standby": false})
+		child.cancel()
+		if !s.sendControlUnchecked(map[string]any{"type": "stream.standby", "standby": false}) {
+			s.reconnectAttempt(original, "")
+		}
 		return
 	}
 	s.stopFileClipboard()
@@ -613,13 +657,15 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 		m.render = nil
 	}
 	hostDisconnected := false
+	original := s.attempt.Load()
+	reconnecting := original != nil && original.userReconnect.Load()
 	if m.active.Load() == child {
 		s.copyNativePreferences(child)
 		closing := s.ctx.Err() != nil
 		hostDisconnected = !closing && stopReason == errHostDisconnected
 		// Queue the standby exit on the ordered relay before routing any
 		// new input to it. The host ignores input while in standby.
-		resumed := !closing && !hostDisconnected && !m.retired &&
+		resumed := !closing && !reconnecting && !hostDisconnected && !m.retired &&
 			s.sendControlUnchecked(map[string]any{"type": "stream.standby", "standby": false})
 		s.resumeNativeRoute(child, resumed)
 		m.frameMu.Unlock()
@@ -633,7 +679,7 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 			s.sendVisibility()
 			s.sendCurrentPrefs()
 			s.RequestKeyframe()
-		case !closing:
+		case !closing && !reconnecting:
 			previous := s.attempt.Load()
 			previous.switchRoute.Store(true)
 			s.retryViaRelay.Store(true)
@@ -643,7 +689,7 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 	} else {
 		m.frameMu.Unlock()
 	}
-	if m.deferred != "" {
+	if m.deferred != "" || reconnecting {
 		// A typing or file-transfer interruption is not a failed route.
 		// Exponential backoff here would pin busy users to WS for minutes.
 		m.failures = 0

@@ -30,13 +30,14 @@ func (c *mediaClock) advance(now time.Time) uint32 {
 		c.origin = now
 		return 0
 	}
-	elapsed := now.Sub(c.origin)
+	elapsed := max(now.Sub(c.origin), 0)
 	ticks := uint64(elapsed/time.Second)*uint64(c.rate) + uint64(elapsed%time.Second)*uint64(c.rate)/1e9
 	if c.rate == 48000 {
 		// Keep the exact 20 ms Opus cadence even if WASAPI delivers several
-		// packets in a batch. Resynchronize after suspension or device change.
+		// packets in a batch. Outside the window, use monotonic elapsed
+		// time while keeping RTP timestamps strictly forward-moving.
 		expected := c.ticks + 960
-		if ticks < expected+4800 {
+		if max(ticks, expected)-min(ticks, expected) < 4800 {
 			ticks = expected
 		}
 	}

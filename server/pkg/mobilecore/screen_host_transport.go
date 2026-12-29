@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -82,17 +81,15 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 	}
 	v.muted.Store(!req.Audio)
 	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
-	var connected atomic.Pointer[qstream.HostConn]
+	ready := make(chan struct{})
 	hc, err := qstream.AcceptHost(
 		acceptCtx,
 		ln,
 		req.AuthToken,
 		func(data []byte) {
-			if reply := h.handleShareControl(v, data); reply != nil {
-				if conn := connected.Load(); conn != nil {
-					conn.SendCtrl(reply)
-				}
-			}
+			h.replyShareQUICControl(sessCtx, ready, v, data, func(reply []byte) {
+				v.quicConn.SendCtrl(reply)
+			})
 		},
 		func([]byte) {}, // View-only: ignore all remote input packets.
 		func() {
@@ -122,11 +119,28 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 	}
 
 	v.quicConn = hc
-	connected.Store(hc)
 	if !h.addViewer(sessCtx, v, offer) {
 		return
 	}
 	hc.SendCtrl(h.streamStateJSON())
+	close(ready)
+}
+
+func (h *ScreenHost) replyShareQUICControl(
+	ctx context.Context, ready <-chan struct{}, v *shareViewer, data []byte, send func([]byte),
+) {
+	// Authentication is acknowledged before the host has attached its viewer.
+	// Keep early packets on the control reader until attachment or cancellation.
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return
+	}
+	if ctx.Err() == nil {
+		if reply := h.handleShareControl(v, data); reply != nil {
+			send(reply)
+		}
+	}
 }
 
 func offeredShareVideoCodec(offer *webrtc.SessionDescription, codec string) string {
@@ -205,8 +219,15 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 			"audio",
 			"xdesk-android-audio",
 		); aerr == nil {
-			if _, serr := pc.AddTrack(at); serr == nil {
+			if audioSender, serr := pc.AddTrack(at); serr == nil {
 				audioTrack = at
+				go func() {
+					for {
+						if _, _, err := audioSender.ReadRTCP(); err != nil {
+							return
+						}
+					}
+				}()
 			}
 		}
 	}
@@ -237,17 +258,16 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 		}
 	}()
 
-	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if sessCtx.Err() != nil || !iceconfig.AllowCandidate(c) {
-			return
-		}
-		raw, _ := json.Marshal(c.ToJSON())
-		h.sendWS(hostEnvelope{
-			Type:      "rtc.ice",
-			To:        env.From,
-			SessionID: env.SessionID,
-			Payload:   raw,
+	signal := iceconfig.AnswerSignals{Send: func(kind string, payload json.RawMessage) bool {
+		return h.sendWSContext(sessCtx, hostEnvelope{
+			Type: kind, To: env.From, SessionID: env.SessionID, Payload: payload,
 		})
+	}}
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if sessCtx.Err() == nil && iceconfig.AllowCandidate(c) {
+			raw, _ := json.Marshal(c.ToJSON())
+			signal.Candidate(raw)
+		}
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
@@ -287,12 +307,9 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 		return
 	}
 	ansRaw, _ := json.Marshal(ans)
-	h.sendWS(hostEnvelope{
-		Type:      "rtc.answer",
-		To:        env.From,
-		SessionID: env.SessionID,
-		Payload:   ansRaw,
-	})
+	if !signal.Answer(ansRaw) {
+		h.removeViewer(v)
+	}
 }
 
 func (h *ScreenHost) handleRemoteICE(env hostEnvelope) {

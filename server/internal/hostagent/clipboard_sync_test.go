@@ -4,7 +4,57 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 )
+
+func TestClipboardEventsReadOnlyOnChangeAndStopWhenDisabled(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ps := &peerSession{rootCtx: ctx, relayCtrlCh: make(chan []byte, 8)}
+	ps.setClipboardMode("text_image")
+	mode, changed := ps.clipboardSubscription()
+	events := make(chan struct{}, 1)
+	images := make(chan struct{}, 4)
+	text := make(chan struct{}, 4)
+	reader := clipboardReader{
+		revision: func() uint64 { return 0 },
+		text:     func() string { text <- struct{}{}; return "fixture" },
+		image:    func() ([]byte, bool) { images <- struct{}{}; return nil, false },
+	}
+	stopped := make(chan struct{})
+	watcherStopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		p := clipboardPoll{ps: ps, mode: mode, changed: changed}
+		p.run(ctx, reader, func(watchCtx context.Context, _ string) <-chan struct{} {
+			go func() { <-watchCtx.Done(); close(watcherStopped) }()
+			return events
+		})
+	}()
+	read := func(ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Fatal("expected clipboard read or shutdown")
+		}
+	}
+	read(text)
+	read(images)
+	select {
+	case <-text:
+		t.Fatal("unchanged clipboard was read")
+	case <-images:
+		t.Fatal("unchanged image was read")
+	case <-time.After(450 * time.Millisecond):
+	}
+	events <- struct{}{}
+	read(text)
+	read(images)
+	ps.setClipboardMode("off")
+	read(stopped)
+	read(watcherStopped)
+}
 
 func TestClipboardSubscriptionAndIdlePolling(t *testing.T) {
 	ctx := context.Background()

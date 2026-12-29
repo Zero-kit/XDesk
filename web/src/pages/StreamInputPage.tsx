@@ -52,6 +52,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title={tr("qualityPreset")}
+            wideControl
             description={prefs.transportMode === "auto" ? tr("qualityRouteRates", direct / 1000, relay / 1000) : tr("qualityRelayRate", relay / 1000)}
             control={
               <SegmentedControl
@@ -166,6 +167,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           <div className="divide-y divide-border border-t border-border">
             <SettingRow
               title={tr("smartMouseMode")}
+              wideControl
               description={tr("smartMouseDesktopHelp")}
               control={
                 <SegmentedControl
@@ -211,6 +213,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           <div className="divide-y divide-border border-t border-border">
             <SettingRow
               title={tr("smartMouseMode")}
+              wideControl
               description={tr("smartMouseHelp")}
               control={
                 <SegmentedControl
@@ -306,6 +309,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title={mode === "desktop" ? tr("automaticTwoWayClipboardSync") : tr("browserClipboardSync")}
+            wideControl={mode === "web"}
             description={mode === "desktop" ? tr("clipboardSyncHelp", primaryShortcut("V")) : tr("plainTextSyncSupported")}
             control={
               mode === "desktop" ? (

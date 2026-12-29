@@ -12,7 +12,7 @@ const guideRows = "mt-3 border-t border-border ";
 function BrowserCheckStatus({ status }: { status: "checking" | "guideSupported" | "unavailable" | "guideNotChecked" }) {
   return <span className={`whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${
     status === "guideSupported"
-      ? "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online"
+      ? "border-emerald-border bg-emerald-surface text-emerald-text"
       : "border-border bg-muted text-muted-foreground   "
   }`}>{tr(status)}</span>;
 }

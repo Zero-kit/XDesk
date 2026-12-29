@@ -339,7 +339,11 @@ func (hc *HostConn) ctrlWriteLoop() {
 		case <-hc.ctx.Done():
 			return
 		case msg := <-hc.ctrlCh:
-			if err := WriteFramed(hc.ctrlStream, MsgCtrl, msg); err != nil {
+			err := hc.ctrlStream.SetWriteDeadline(time.Now().Add(controlWriteTimeout))
+			if err == nil {
+				err = WriteFramed(controlFrameWriter{hc.ctrlStream}, MsgCtrl, msg)
+			}
+			if err != nil {
 				hc.Close()
 				return
 			}

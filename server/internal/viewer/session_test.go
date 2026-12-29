@@ -309,6 +309,16 @@ func TestDisplayOperationCompletionMatchesRequest(t *testing.T) {
 	}
 }
 
+func TestDisplayRemovalDoesNotStartInViewOnly(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	s.SetViewOnly(true)
+	if s.requestDisplayOperation("display.remove", 2, DisplayMode{}, func() {
+		t.Fatal("view-only removal changed the display UI")
+	}) || s.DisplayOperationPending() {
+		t.Fatal("view-only removal started an operation")
+	}
+}
+
 func TestHiddenDisplayStateIsPrunedAfterRemoval(t *testing.T) {
 	stopped := map[uint32]bool{2: true, 3: true}
 	detached := map[uint32]bool{3: true, 4: true}

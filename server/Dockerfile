@@ -9,7 +9,7 @@ COPY config/release-history.json ./config/release-history.json
 COPY server/internal/messages/catalog.json ./server/internal/messages/catalog.json
 RUN mkdir -p server/internal/webui/dist && cd web && npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETPLATFORM
@@ -31,11 +31,11 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
   fi
 
 FROM alpine:3.20
-RUN adduser -D -u 10001 xdesk && mkdir -p /app/data && chown -R xdesk:xdesk /app
+RUN adduser -D -H -u 10001 xdesk && mkdir -p /app/data && chown xdesk:xdesk /app/data
 WORKDIR /app
 COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=go-builder /usr/share/zoneinfo /usr/share/zoneinfo
-COPY --from=go-builder --chown=xdesk:xdesk /out/xdesk-server /app/xdesk-server
+COPY --from=go-builder --chown=0:0 --chmod=0555 /out/xdesk-server /app/xdesk-server
 USER xdesk
 VOLUME ["/app/data"]
 EXPOSE 8080/tcp 8080/udp 49152-49252/udp

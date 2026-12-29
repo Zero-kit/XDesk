@@ -1,3 +1,4 @@
+import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
 import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
@@ -109,24 +110,20 @@ interface AuthResponse {
 const TOKEN_KEY = "xdesk_auth_token";
 
 export function getStoredToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || "";
+  return readBrowserStorage(TOKEN_KEY) ?? "";
 }
 
 export function setStoredToken(token: string): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
+  writeBrowserStorage(TOKEN_KEY, token || null);
 }
 
 export function getOrCreateLocalDeviceId(accountScope: string): string {
   if (!accountScope) return "";
   const key = "xdesk.web-device." + accountScope;
-  let id = localStorage.getItem(key);
+  let id = readBrowserStorage(key);
   if (!id) {
     id = "dev_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-    localStorage.setItem(key, id);
+    writeBrowserStorage(key, id);
   }
   return id;
 }
@@ -141,9 +138,15 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(
-  path: string, init: RequestInit = {}, session?: { server: string; token: string; direct?: boolean },
-): Promise<T> {
+function handleUnauthorized(token: string, server: string) {
+  if (!token || token !== getStoredToken() || server !== getServerBaseUrl()) return;
+  setStoredToken("");
+  window.dispatchEvent(new CustomEvent("xdesk:unauthorized"));
+}
+
+type RequestSession = { server: string; token: string; direct?: boolean };
+
+async function request<T>(path: string, init: RequestInit = {}, session?: RequestSession): Promise<T> {
   const server = session?.server ?? getServerBaseUrl();
   const publicRequest = path === "/api/health" || path === "/api/auth/login" || path === "/api/auth/register";
   const token = publicRequest ? "" : session?.token ?? getStoredToken();
@@ -164,35 +167,31 @@ async function request<T>(
   const data = await resp.json().catch(() => ({}));
   if (init.signal?.aborted) throw init.signal.reason;
   if (!resp.ok) {
-    if (
-      resp.status === 401 &&
-      token &&
-      token === getStoredToken() &&
-      server === getServerBaseUrl()
-    ) {
-      setStoredToken("");
-      window.dispatchEvent(new CustomEvent("xdesk:unauthorized"));
-    }
+    if (resp.status === 401) handleUnauthorized(token, server);
     throw new ApiError(data.error || `HTTP ${resp.status}`, resp.status);
   }
   return data as T;
 }
 
 // Also works on embedded WebViews without AbortSignal.timeout.
-async function timedRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function timedRequest<T>(path: string, init: RequestInit = {}, session?: RequestSession): Promise<T> {
   const controller = new AbortController();
+  const abort = () => controller.abort(init.signal?.reason);
+  if (init.signal?.aborted) abort();
+  else init.signal?.addEventListener("abort", abort, { once: true });
   const timer = window.setTimeout(() => controller.abort(), 10_000);
   try {
-    return await request<T>(path, { ...init, signal: controller.signal });
+    return await request<T>(path, { ...init, signal: controller.signal }, session);
   } finally {
     window.clearTimeout(timer);
+    init.signal?.removeEventListener("abort", abort);
   }
 }
 
 export function accountSyncAPI(server: string, token: string) {
   const session = { server, token };
   return {
-    fetch: () => request<AccountSnapshot>("/api/account/sync", {}, session),
+    fetch: (signal?: AbortSignal) => timedRequest<AccountSnapshot>("/api/account/sync", { signal }, session),
     patch: (fields: PreferenceFields, device?: string) => request<{ sync_rev: number }>(
       device ? "/api/account/device-preferences/" + encodeURIComponent(device) : "/api/account/preferences",
       { method: "PATCH", body: JSON.stringify(fields) }, session,
@@ -259,24 +258,28 @@ export function fetchWSTicket(signal?: AbortSignal): Promise<{ ticket: string }>
 export async function fetchDevicePreview(id: string, refresh = false, signal?: AbortSignal): Promise<string | null> {
   const token = getStoredToken();
   if (!token) return null;
+  const server = getServerBaseUrl();
   const q = refresh ? "?refresh=1" : "";
   try {
     const resp = await fetch(
-      `${getServerTransportBaseUrl()}/api/devices/${encodeURIComponent(id)}/preview${q}`,
+      `${getServerTransportBaseUrl(server)}/api/devices/${encodeURIComponent(id)}/preview${q}`,
       { signal, headers: { Authorization: `Bearer ${token}` } },
     );
+    if (signal?.aborted) return null;
+    if (resp.status === 401) handleUnauthorized(token, server);
     if (resp.status !== 200) return null;
     const blob = await resp.blob();
-    if (!blob || blob.size === 0) return null;
+    if (signal?.aborted || token !== getStoredToken() || server !== getServerBaseUrl() || !blob?.size) return null;
     return URL.createObjectURL(blob);
   } catch {
     return null;
   }
 }
 
-export function changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean }> {
+export function changePassword(currentPassword: string, newPassword: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
   return request("/api/auth/password", {
     method: "POST",
+    signal,
     body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
   });
 }
@@ -285,8 +288,8 @@ export function fetchSessions(signal?: AbortSignal): Promise<{ sessions: Session
   return request("/api/auth/sessions", { signal });
 }
 
-export function deleteSession(id: string): Promise<{ ok: boolean }> {
-  return request(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function deleteSession(id: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
+  return request(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE", signal });
 }
 
 export function fetchDevices(): Promise<{ devices: Device[] }> {
@@ -332,8 +335,8 @@ export function listAuditLogs(last?: AuditLog, signal?: AbortSignal): Promise<{ 
   return request("/api/audit-logs" + (last ? `?before=${last.created_at}&id=${last.id}` : ""), { signal });
 }
 
-export function fetchAdminSettings(): Promise<AdminSettings> {
-  return timedRequest("/api/admin/settings");
+export function fetchAdminSettings(signal?: AbortSignal): Promise<AdminSettings> {
+  return timedRequest("/api/admin/settings", { signal });
 }
 
 export function patchAdminSettings(patch: {
@@ -355,26 +358,28 @@ export function testAdminRelay(): Promise<RelayProbeResult> {
   return timedRequest("/api/admin/test-relay", { method: "POST" });
 }
 
-export function fetchAdminUsers(): Promise<{ users: User[] }> {
-  return request("/api/admin/users");
+export function fetchAdminUsers(signal?: AbortSignal): Promise<{ users: User[] }> {
+  return timedRequest("/api/admin/users", { signal });
 }
 
-export function adminCreateUser(username: string, password: string): Promise<{ user: User }> {
+export function adminCreateUser(username: string, password: string, signal?: AbortSignal): Promise<{ user: User }> {
   return request("/api/admin/users", {
     method: "POST",
+    signal,
     body: JSON.stringify({ username, password }),
   });
 }
 
-export function adminResetUserPassword(id: string, newPassword: string): Promise<{ ok: boolean }> {
+export function adminResetUserPassword(id: string, newPassword: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
   return request(`/api/admin/users/${encodeURIComponent(id)}/password`, {
     method: "POST",
+    signal,
     body: JSON.stringify({ new_password: newPassword }),
   });
 }
 
-export function adminDeleteUser(id: string): Promise<{ ok: boolean }> {
-  return request(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function adminDeleteUser(id: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
+  return request(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE", signal });
 }
 
 export interface SignalingEnvelope {
@@ -506,9 +511,13 @@ export class SignalingSocket {
     ws?.close();
   }
 
-  send(msg: SignalingEnvelope): void {
-    if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) {
+  send(msg: SignalingEnvelope): boolean {
+    if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
       this.ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
     }
   }
 

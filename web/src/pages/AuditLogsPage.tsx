@@ -177,6 +177,30 @@ const ACTION_META: Record<
     tone: "neutral",
     icon: <KeyRound className="w-3.5 h-3.5" />,
   },
+  "admin.settings": {
+    get label() { return tr("serverSettings"); },
+    category: "auth",
+    tone: "neutral",
+    icon: <SlidersHorizontal className="size-3.5" />,
+  },
+  "admin.user_create": {
+    get label() { return tr("createUser"); },
+    category: "auth",
+    tone: "success",
+    icon: <LogIn className="size-3.5" />,
+  },
+  "admin.user_password_reset": {
+    get label() { return tr("resetPassword"); },
+    category: "auth",
+    tone: "warning",
+    icon: <KeyRound className="size-3.5" />,
+  },
+  "admin.user_delete": {
+    get label() { return tr("auditDeleteUser"); },
+    category: "auth",
+    tone: "warning",
+    icon: <ShieldAlert className="size-3.5" />,
+  },
   "account.update_channel": {
     get label() { return tr("auditAccountUpdateChannel"); },
     category: "auth",
@@ -252,7 +276,7 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
   };
   return (
     <div
-      className="audit-row [content-visibility:auto] [contain-intrinsic-size:auto_48px] text-[13px] hover:bg-muted/50 hover:bg-muted/40 transition-colors"
+      className="audit-row [content-visibility:auto] [contain-intrinsic-size:auto_48px] text-[13px] hover:bg-muted/40 transition-colors"
     >
       <span className="font-mono tabular-nums text-xs text-muted-foreground">
         {item.created_at ? time.format(item.created_at * 1000) : "—"}

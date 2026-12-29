@@ -1,3 +1,4 @@
+import { copyText } from "../lib/copyText";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, ArrowLeftRight, Copy, ExternalLink, MoreVertical, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -17,9 +18,9 @@ type Draft = Omit<ForwardRule, "local_port" | "target_port"> & {
 const muted = "text-muted-foreground ";
 const fieldLabel = "text-xs font-medium";
 const statusTone = {
-  listening: "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online",
-  warning: "border-warning-border bg-warning-surface text-warning-text dark:border-warning/30 dark:bg-warning/15 dark:text-warning",
-  failed: "border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger",
+  listening: "border-emerald-border bg-emerald-surface text-emerald-text",
+  warning: "border-warning-border bg-warning-surface text-warning-text",
+  failed: "border-error-border bg-error-surface text-error-text",
   neutral: `border-border bg-muted   ${muted}`,
 };
 
@@ -215,12 +216,12 @@ export function PortForwardPage(props: HeadlessPageProps) {
         <div className="mx-auto max-w-5xl p-5 space-y-3">
           {loading && <p role="status" className="py-16 text-center secondary-text">{tr("loadingForwards")}</p>}
           {loadError != null && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-error-surface px-3 py-2 dark:bg-hud-danger-bg">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-error-surface px-3 py-2">
               <InlineFeedback tone="error">{forwardError(loadError)}</InlineFeedback>
               <Button size="sm" onClick={() => void refresh()}>{tr("retry")}</Button>
             </div>
           )}
-          {error && !draft && <InlineFeedback tone="error" className="rounded-md bg-error-surface px-3 py-2 dark:bg-hud-danger-bg">{error}</InlineFeedback>}
+          {error && !draft && <InlineFeedback tone="error" className="rounded-md bg-error-surface px-3 py-2">{error}</InlineFeedback>}
           {!loading && !deviceRules.length && loadError == null && !error && (
             <div role="status" className={`grid justify-items-center gap-3 py-16 text-center [overflow-wrap:anywhere] ${muted}`}>
               <ArrowLeftRight className="size-6" />
@@ -253,7 +254,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
                   <span>{local}</span>
                   <Button variant="ghost" size="xs" aria-label={tr("forwardCopy")} data-tip={tr("forwardCopy")} onClick={async () => {
                     try {
-                      await navigator.clipboard.writeText(localForwardAddress(rule.local_port));
+                      await copyText(localForwardAddress(rule.local_port));
                       notify(tr("copied"), 3000, "success");
                     } catch {
                       notify(tr("copyPermissionError"));
@@ -266,9 +267,9 @@ export function PortForwardPage(props: HeadlessPageProps) {
                     </Button>
                   )}
                   <ArrowRight className={`size-3.5 ${muted}`} />
-                  <span className={muted}>{device.name}</span>
+                  <span className={`min-w-0 [overflow-wrap:anywhere] ${muted}`}>{device.name}</span>
                   <ArrowRight className={`size-3.5 ${muted}`} />
-                  <span className="break-all">{target}</span>
+                  <span className="break-all select-text">{target}</span>
                 </div>
                 {(rule.listening || rule.listen_all_ipv4) && (
                   <div className={`flex flex-wrap gap-x-3 gap-y-1 text-xs ${muted}`}>
@@ -277,7 +278,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
                   </div>
                 )}
                 {rule.error && (
-                  <p role={tone === "failed" ? "alert" : "status"} className={`rounded-md border px-3 py-2 text-xs leading-relaxed ${statusTone[tone === "failed" ? "failed" : "warning"]}`}>
+                  <p role={tone === "failed" ? "alert" : "status"} className={`rounded-md border px-3 py-2 text-xs leading-relaxed [overflow-wrap:anywhere] ${statusTone[tone === "failed" ? "failed" : "warning"]}`}>
                     {forwardError(rule.error)}
                   </p>
                 )}
@@ -289,57 +290,65 @@ export function PortForwardPage(props: HeadlessPageProps) {
       <Dialog.Root open={Boolean(draft)} onOpenChange={open => { if (!open && !busy) setDraft(undefined); }}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm animate-backdrop-enter" />
-          <Dialog.Content className="fixed z-50 left-1/2 top-1/2 [translate:-50%_-50%] w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl animate-modal-enter text-card-foreground border border-border bg-card p-5 shadow-xl">
-            <Dialog.Title className="font-semibold">{tr(editingRule ? "forwardEdit" : "forwardNew")}</Dialog.Title>
-            <Dialog.Description className={`mt-1 text-xs ${muted}`}>{device.name}</Dialog.Description>
+          <Dialog.Content className="fixed z-50 left-1/2 top-1/2 [translate:-50%_-50%] w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden rounded-xl animate-modal-enter text-card-foreground border border-border bg-card shadow-xl">
+            <div className="px-5 pt-4 pb-3 border-b border-border/60 shrink-0">
+              <Dialog.Title className="font-semibold">{tr(editingRule ? "forwardEdit" : "forwardNew")}</Dialog.Title>
+              <Dialog.Description className={`mt-1 text-xs [overflow-wrap:anywhere] ${muted}`}>{device.name}</Dialog.Description>
+            </div>
             {draft && (
-              <form className="mt-4 space-y-3" onSubmit={event => save(event, canEnable && !activeEdit)}>
-                <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardRuleName")}</span>
-                  <Input maxLength={64} value={draft.name} disabled={busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
-                </label>
-                <div className="space-y-1">
-                  <span className={fieldLabel}>{tr("forwardProtocol")}</span>
-                  <SegmentedControl<Draft["protocol"]> ariaLabel={tr("forwardProtocol")} value={draft.protocol}
-                    onChange={protocol => setDraft({ ...draft, protocol })}
-                    options={[{ value: "tcp", label: "TCP", disabled: busy }, { value: "udp", label: "UDP", disabled: busy }]} />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2"><label htmlFor="forward-local" className={fieldLabel}>{tr("forwardTemplateLocalPort")}</label>
-                    <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void choosePort()}>{tr("forwardRandom")}</Button>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className={`font-mono text-xs ${muted}`}>{forwardBindHost(draft.listen_all_ipv4)}:</span>
-                    <Input id="forward-local" inputMode="numeric" required maxLength={5} value={draft.local_port} disabled={busy} onChange={event => setDraft({ ...draft, local_port: event.target.value })} />
-                  </div>
-                </div>
-                <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardLocalOverride")}</span>
-                  <Input inputMode="numeric" maxLength={5} placeholder={draft.local_port} value={draft.override_port} disabled={busy}
-                    onChange={event => setDraft({ ...draft, override_port: event.target.value })} />
-                  <span className={`block text-xs ${muted}`}>{tr("forwardLocalOverrideHint")}</span>
-                </label>
-                <div className="space-y-1">
+              <form className="flex flex-col min-h-0 flex-1" onSubmit={event => save(event, canEnable && !activeEdit)}>
+                <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3.5 space-y-3">
+                  <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardRuleName")}</span>
+                    <Input maxLength={64} value={draft.name} disabled={busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
+                  </label>
                   <div className="flex items-center justify-between gap-3">
-                    <span className={fieldLabel}>{tr("forwardAllIPv4")}</span>
-                    <Switch label={tr("forwardAllIPv4")} checked={!!draft.listen_all_ipv4} disabled={busy || scopeLocked}
-                      onChange={listen_all_ipv4 => setDraft({ ...draft, listen_all_ipv4 })} />
+                    <span className={fieldLabel}>{tr("forwardProtocol")}</span>
+                    <SegmentedControl<Draft["protocol"]> ariaLabel={tr("forwardProtocol")} value={draft.protocol}
+                      onChange={protocol => setDraft({ ...draft, protocol })}
+                      options={[{ value: "tcp", label: "TCP", disabled: busy }, { value: "udp", label: "UDP", disabled: busy }]} />
                   </div>
-                  {scopeLocked && <p className={`text-xs ${muted}`}>{tr("forwardStopBeforeScopeChange")}</p>}
-                  {draft.listen_all_ipv4 && (
-                    <p className={`rounded-md border px-3 py-2 text-xs leading-relaxed ${statusTone.warning}`}>{tr("forwardAllIPv4Hint")}</p>
-                  )}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2"><label htmlFor="forward-local" className={fieldLabel}>{tr("forwardTemplateLocalPort")}</label>
+                      <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void choosePort()}>{tr("forwardRandom")}</Button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono text-xs ${muted}`}>{forwardBindHost(draft.listen_all_ipv4)}:</span>
+                      <Input id="forward-local" inputMode="numeric" required maxLength={5} value={draft.local_port} disabled={busy} onChange={event => setDraft({ ...draft, local_port: event.target.value })} />
+                    </div>
+                  </div>
+                  <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardLocalOverride")}</span>
+                    <Input inputMode="numeric" maxLength={5} placeholder={draft.local_port} value={draft.override_port} disabled={busy}
+                      onChange={event => setDraft({ ...draft, override_port: event.target.value })} />
+                    <span className={`block text-xs ${muted}`}>{tr("forwardLocalOverrideHint")}</span>
+                  </label>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className={fieldLabel}>{tr("forwardAllIPv4")}</span>
+                      <Switch label={tr("forwardAllIPv4")} checked={!!draft.listen_all_ipv4} disabled={busy || scopeLocked}
+                        onChange={listen_all_ipv4 => setDraft({ ...draft, listen_all_ipv4 })} />
+                    </div>
+                    {scopeLocked && <p className={`text-xs ${muted}`}>{tr("forwardStopBeforeScopeChange")}</p>}
+                    {draft.listen_all_ipv4 && (
+                      <p className={`rounded-md border px-3 py-2 text-xs leading-relaxed ${statusTone.warning}`}>{tr("forwardAllIPv4Hint")}</p>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_7.5rem] gap-3 items-start">
+                      <label className="block space-y-1 min-w-0"><span className={`block ${fieldLabel}`}>{tr("forwardTargetHost")}</span>
+                        <Input maxLength={254} placeholder={forwardTargetHost("")} value={draft.target_host} disabled={busy} onChange={event => setDraft({ ...draft, target_host: event.target.value })} />
+                      </label>
+                      <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardTargetPort")}</span>
+                        <Input inputMode="numeric" required maxLength={5} value={draft.target_port} disabled={busy} onChange={event => setDraft({ ...draft, target_port: event.target.value })} />
+                      </label>
+                    </div>
+                    <span className={`block text-xs ${muted}`}>{tr("forwardHostHint")}</span>
+                  </div>
+                  <div className={`rounded-md border border-border  p-2 font-mono text-xs break-all ${muted}`}>
+                    {draft.protocol.toUpperCase()} · {localForwardAddress(draft.override_port || draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
+                  </div>
+                  {error && <p role="alert" className="text-xs text-error-text [overflow-wrap:anywhere]">{error}</p>}
                 </div>
-                <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardTargetHost")}</span>
-                  <Input maxLength={254} placeholder={forwardTargetHost("")} value={draft.target_host} disabled={busy} onChange={event => setDraft({ ...draft, target_host: event.target.value })} />
-                  <span className={`block text-xs ${muted}`}>{tr("forwardHostHint")}</span>
-                </label>
-                <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardTargetPort")}</span>
-                  <Input inputMode="numeric" required maxLength={5} value={draft.target_port} disabled={busy} onChange={event => setDraft({ ...draft, target_port: event.target.value })} />
-                </label>
-                <div className={`rounded-md border border-border  p-2 font-mono text-xs break-all ${muted}`}>
-                  {draft.protocol.toUpperCase()} · {localForwardAddress(draft.override_port || draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
-                </div>
-                {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
-                <footer className="flex flex-wrap justify-end gap-2">
+                <footer className="px-5 py-3 border-t border-border/60 bg-card shrink-0 flex flex-wrap justify-end gap-2">
                   <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setDraft(undefined)}>{tr("cancel")}</Button>
                   {canEnable && !activeEdit && (
                     <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={event => save(event, false)}>{tr("forwardSaveOnly")}</Button>

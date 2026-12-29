@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,12 +67,24 @@ func pruneHiddenDisplays(displays []DisplayTab, hidden ...map[uint32]bool) {
 type displayOperation struct {
 	id, kind string
 	refresh  func()
+	timerMu  sync.Mutex
+	timer    *time.Timer
 }
 
 func (s *Session) requestDisplayOperation(kind string, id uint32, mode DisplayMode, refresh func()) bool {
+	return s.requestDisplayOperationWithTimeout(kind, id, mode, refresh, 45*time.Second)
+}
+
+func (s *Session) requestDisplayOperationWithTimeout(kind string, id uint32, mode DisplayMode, refresh func(), timeout time.Duration) bool {
 	s = s.routed()
+	if s.ViewOnly() {
+		return false
+	}
 	op := &displayOperation{id: strconv.FormatUint(s.nextDisplayOperation.Add(1), 10), kind: kind, refresh: refresh}
-	if !s.displayOperation.CompareAndSwap(nil, op) {
+	s.lifecycleMu.Lock()
+	added := !s.closing.Load() && s.displayOperation.CompareAndSwap(nil, op)
+	s.lifecycleMu.Unlock()
+	if !added {
 		return false
 	}
 	refresh()
@@ -83,7 +96,15 @@ func (s *Session) requestDisplayOperation(kind string, id uint32, mode DisplayMo
 		s.notifyTransientStatus(Localized("显示器请求发送失败，请检查连接", "Could not send the display request. Check the connection."), 4*time.Second)
 		return false
 	}
-	time.AfterFunc(45*time.Second, func() { s.finishDisplayOperation(op) })
+	op.timerMu.Lock()
+	if s.displayOperation.Load() == op {
+		op.timer = time.AfterFunc(timeout, func() {
+			if s.finishDisplayOperation(op) {
+				s.notifyTransientStatus(Localized("显示器操作超时", "Display operation timed out"), 4*time.Second)
+			}
+		})
+	}
+	op.timerMu.Unlock()
 	return true
 }
 
@@ -95,7 +116,7 @@ func (s *Session) ChangeWirelessDisplay(command string, id uint32, mode DisplayM
 	}
 	switch command {
 	case "display.extend", "display.mode", "display.remove":
-		return s.requestDisplayOperation(command, id, mode, func() {})
+		return s.requestDisplayOperationWithTimeout(command, id, mode, func() {}, 15*time.Second)
 	default:
 		return false
 	}
@@ -103,10 +124,18 @@ func (s *Session) ChangeWirelessDisplay(command string, id uint32, mode DisplayM
 
 func (s *Session) DisplayOperationPending() bool { return s.routed().displayOperation.Load() != nil }
 
-func (s *Session) finishDisplayOperation(op *displayOperation) {
+func (s *Session) finishDisplayOperation(op *displayOperation) bool {
 	if op != nil && s.displayOperation.CompareAndSwap(op, nil) {
+		op.timerMu.Lock()
+		if op.timer != nil {
+			op.timer.Stop()
+			op.timer = nil
+		}
+		op.timerMu.Unlock()
 		op.refresh()
+		return true
 	}
+	return false
 }
 
 func (s *Session) displayBusy() string {

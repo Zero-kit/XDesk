@@ -22,7 +22,24 @@ type ctxKey string
 
 const claimsCtxKey ctxKey = "xdesk_claims"
 
-const wsTicketTTL = 30 * time.Second
+const (
+	wsTicketTTL         = 30 * time.Second
+	maxWSTickets        = 4096
+	maxWSTicketsPerUser = 32
+	MaxPasswordBytes    = 72
+)
+
+var ErrWSTicketLimit = errors.New("websocket ticket limit reached")
+
+// Warm the dummy hash when the manager is created. A missing account still
+// incurs the same default bcrypt cost as a failed password comparison.
+var dummyPasswordHash = sync.OnceValue(func() string {
+	hash, err := HashPassword("xdesk-dummy-login")
+	if err != nil {
+		panic(err)
+	}
+	return hash
+})
 
 type Claims struct {
 	UserID    string `json:"sub"`
@@ -38,22 +55,26 @@ type wsTicketEntry struct {
 }
 
 type Manager struct {
-	secret    []byte
-	store     *store.Store
-	ticketMu  sync.Mutex
-	wsTickets map[string]wsTicketEntry
+	secret          []byte
+	store           *store.Store
+	ticketMu        sync.Mutex
+	wsTickets       map[string]wsTicketEntry
+	wsTicketCounts  map[string]int
+	nextTicketSweep time.Time
 }
 
 func NewManager(secret string, st *store.Store) *Manager {
+	dummyPasswordHash()
 	if strings.TrimSpace(secret) == "" {
 		buf := make([]byte, 32)
 		_, _ = rand.Read(buf)
 		secret = hex.EncodeToString(buf)
 	}
 	return &Manager{
-		secret:    []byte(secret),
-		store:     st,
-		wsTickets: make(map[string]wsTicketEntry),
+		secret:         []byte(secret),
+		store:          st,
+		wsTickets:      make(map[string]wsTicketEntry),
+		wsTicketCounts: make(map[string]int),
 	}
 }
 
@@ -72,7 +93,15 @@ func HashPassword(pw string) (string, error) {
 }
 
 func VerifyPassword(hash, pw string) bool {
-	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
+	return len(pw) <= MaxPasswordBytes && bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
+}
+
+func VerifyLoginPassword(hash, pw string) bool {
+	if hash == "" {
+		_ = VerifyPassword(dummyPasswordHash(), pw)
+		return false
+	}
+	return VerifyPassword(hash, pw)
 }
 
 func HashToken(token string) string {
@@ -82,25 +111,42 @@ func HashToken(token string) string {
 
 // IssueWSTicket generates a 30-second single-use ticket for WebSocket upgrades
 // so long-lived JWTs do not need to appear in reverse-proxy URL query logs.
-func (m *Manager) IssueWSTicket(c Claims) string {
-	buf := make([]byte, 24)
-	_, _ = rand.Read(buf)
-	ticket := hex.EncodeToString(buf)
-	now := time.Now()
+func (m *Manager) IssueWSTicket(c Claims) (string, error) {
 	m.ticketMu.Lock()
-	if len(m.wsTickets) > 1024 {
+	defer m.ticketMu.Unlock()
+	now := time.Now()
+	if !now.Before(m.nextTicketSweep) {
 		for k, v := range m.wsTickets {
-			if now.After(v.expiresAt) {
-				delete(m.wsTickets, k)
+			if !now.Before(v.expiresAt) {
+				m.removeTicket(k, v)
 			}
 		}
+		m.nextTicketSweep = now.Add(time.Second)
 	}
+	if len(m.wsTickets) >= maxWSTickets || m.wsTicketCounts[c.UserID] >= maxWSTicketsPerUser {
+		return "", ErrWSTicketLimit
+	}
+	var buf [24]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	ticket := hex.EncodeToString(buf[:])
 	m.wsTickets[ticket] = wsTicketEntry{
 		claims:    c,
 		expiresAt: now.Add(wsTicketTTL),
 	}
-	m.ticketMu.Unlock()
-	return ticket
+	m.wsTicketCounts[c.UserID]++
+	return ticket, nil
+}
+
+func (m *Manager) removeTicket(ticket string, entry wsTicketEntry) {
+	delete(m.wsTickets, ticket)
+	user := entry.claims.UserID
+	if m.wsTicketCounts[user] <= 1 {
+		delete(m.wsTicketCounts, user)
+	} else {
+		m.wsTicketCounts[user]--
+	}
 }
 
 // ConsumeWSTicket validates and atomically consumes a single-use WebSocket ticket.
@@ -112,10 +158,10 @@ func (m *Manager) ConsumeWSTicket(ticket string) (Claims, error) {
 	m.ticketMu.Lock()
 	entry, ok := m.wsTickets[ticket]
 	if ok {
-		delete(m.wsTickets, ticket)
+		m.removeTicket(ticket, entry)
 	}
 	m.ticketMu.Unlock()
-	if !ok || time.Now().After(entry.expiresAt) {
+	if !ok || !time.Now().Before(entry.expiresAt) {
 		return Claims{}, errors.New("invalid or expired ticket")
 	}
 	if time.Now().Unix() >= entry.claims.ExpiresAt {

@@ -112,7 +112,7 @@ export function LocalHostPage({
       });
       return;
     }
-    onChange({ ...saved, [key]: val });
+    const result = onChange({ ...saved, [key]: val });
     if (
       key === "allow_remote_control" &&
       val === true &&
@@ -121,6 +121,7 @@ export function LocalHostPage({
     ) {
       void requestPerm("both");
     }
+    return result;
   };
 
   const applyService = async () => {
@@ -188,7 +189,7 @@ export function LocalHostPage({
             role="status"
             className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[12px] font-medium ${
               hostState === "online"
-                ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                ? "bg-emerald-surface border-emerald-border text-emerald-text"
                 : "bg-muted  border-border  text-muted-foreground "
             }`}
           >
@@ -218,7 +219,7 @@ export function LocalHostPage({
               onChange={enabled => update("show_host_sessions", enabled)} />} />
           <fieldset
             disabled={svcBusy || (windowsHost && !winSvc)}
-            className="disabled:opacity-60 divide-y divide-border"
+            className="min-w-0 disabled:opacity-60 divide-y divide-border"
           >
             <SettingRow
               title={tr("allowRemoteTerminal")}
@@ -278,7 +279,7 @@ export function LocalHostPage({
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       winSvc.running
-                        ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
+                        ? "bg-emerald-surface text-emerald-text border border-emerald-border"
                         : "bg-muted  text-muted-foreground  border border-border "
                     }`}
                   >
@@ -445,8 +446,8 @@ export function LocalHostPage({
       </Card>
       </SettingsPanel>
       {pending && (
-        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning-border bg-warning-surface dark:border-warning/30 bg-card px-3 py-2">
-          <span role="status" className="mr-auto text-xs text-warning-text dark:text-warning">{tr("servicePendingWarning")}</span>
+        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning-border bg-warning-surface dark:bg-card px-3 py-2">
+          <span role="status" className="mr-auto text-xs text-warning-text">{tr("servicePendingWarning")}</span>
           <Button disabled={svcBusy} onClick={() => setDraft({})}>{tr("discardChanges")}</Button>
           <Button
             variant="primary"

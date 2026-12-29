@@ -24,7 +24,7 @@ func clientIP(r *http.Request) string {
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow("reg:"+clientIP(r), 10, time.Minute) {
+	if !s.authLimiter.allow("reg:"+clientIP(r), 10) {
 		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
 	}
@@ -36,6 +36,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	req.Username = strings.TrimSpace(strings.ToLower(req.Username))
 	if len(req.Username) < 2 || len(req.Password) < 6 {
 		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
+		return
+	}
+	if !validNewPassword(w, req.Password) {
 		return
 	}
 
@@ -71,7 +74,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow("login:"+clientIP(r), 20, time.Minute) {
+	if !s.authLimiter.allow("login:"+clientIP(r), 20) {
 		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
 	}
@@ -80,12 +83,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
+	if len(req.Password) > auth.MaxPasswordBytes {
+		writeErr(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
 	devLabel := strings.TrimSpace(req.DeviceName)
 	if devLabel == "" {
 		devLabel = messages.Text("web_client", nil, "Web", wantsEnglish(r))
 	}
 	user, err := s.store.GetUserByUsername(req.Username)
-	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
+	validPassword := auth.VerifyLoginPassword(user.PasswordHash, req.Password)
+	if err != nil || !validPassword {
 		if err == nil {
 			_ = s.store.AddAuditLog(store.AuditLog{
 				UserID:       user.ID,
@@ -164,14 +172,35 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
+	ticket, err := s.auth.IssueWSTicket(claims)
+	if errors.Is(err, auth.ErrWSTicketLimit) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "token_error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ticket": s.auth.IssueWSTicket(claims),
+		"ticket": ticket,
 	})
+}
+
+func validNewPassword(w http.ResponseWriter, password string) bool {
+	switch {
+	case len(password) < 6:
+		writeErr(w, http.StatusBadRequest, "password_min_6")
+	case len(password) > auth.MaxPasswordBytes:
+		writeErr(w, http.StatusBadRequest, "password_max_72_bytes")
+	default:
+		return true
+	}
+	return false
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
-	if !s.authLimiter.allow("password:"+claims.UserID, 10, time.Minute) {
+	if !s.authLimiter.allow("password:"+claims.UserID, 10) {
 		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
 		return
 	}
@@ -183,8 +212,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
-	if len(req.NewPassword) < 6 {
-		writeErr(w, http.StatusBadRequest, "password_min_6")
+	if !validNewPassword(w, req.NewPassword) {
 		return
 	}
 	user, err := s.store.GetUserByID(claims.UserID)

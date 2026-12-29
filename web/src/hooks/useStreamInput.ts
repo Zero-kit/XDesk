@@ -198,6 +198,9 @@ export function useStreamInput({
   };
 
   // A delayed move, drag or paste belongs only to its original display.
+  const applyLatestPointerLock = useRef(applyPointerLock);
+  useIsomorphicLayoutEffect(() => { applyLatestPointerLock.current = applyPointerLock; });
+
   useIsomorphicLayoutEffect(() => {
     if (viewOnly || connState !== "connected") return;
     return () => {
@@ -211,7 +214,7 @@ export function useStreamInput({
     const onLockChange = () => {
       const locked = !!stageRef.current && document.pointerLockElement === stageRef.current;
       if (locked && (viewOnly || !wantsLock.current)) {
-        void applyPointerLock(false);
+        void applyLatestPointerLock.current(false);
         setPointerLocked(false);
         return;
       }

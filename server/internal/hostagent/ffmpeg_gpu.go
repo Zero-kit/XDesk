@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+
 	"xdesk/server/internal/stream"
 )
 
@@ -14,36 +16,38 @@ const packetPrefix = "XDESK-"
 // With dup_frames=0 an Annex B stream may stop at the last slice indefinitely.
 // Read the muxer's packet sizes from stderr to deliver that slice immediately.
 // Never infer packet boundaries from pipe reads, which may split a large IDR.
-func readVideoPacket(stats *bufio.Scanner, video io.Reader) ([]byte, error) {
+func readVideoPacket(stats *bufio.Reader, video io.Reader) ([]byte, error) {
 	// Keep the first errors, since FFmpeg often ends with a generic muxer summary.
 	var diagnostics []string
-	for stats.Scan() {
-		line := stats.Text()
-		_, size, ok := strings.Cut(line, packetPrefix)
-		if !ok {
-			if line = strings.TrimSpace(line); line != "" && len(diagnostics) < 6 {
-				diagnostics = append(diagnostics, line)
+	for {
+		part, readErr := stats.ReadSlice('\n')
+		line := strings.TrimSpace(string(part))
+		if size, ok := strings.CutPrefix(line, packetPrefix); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(size))
+			if readErr == bufio.ErrBufferFull || err != nil || n <= 0 || n > stream.MaxVideoFrameSize {
+				return nil, fmt.Errorf("invalid encoded packet size %q", size[:min(len(size), 64)])
 			}
-			continue
+			data := make([]byte, n)
+			if _, err = io.ReadFull(video, data); err != nil {
+				return nil, err
+			}
+			return data, nil
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(size))
-		if err != nil || n <= 0 || n > stream.MaxVideoFrameSize {
-			return nil, fmt.Errorf("invalid encoded packet size %q", size)
+		if line != "" && len(diagnostics) < 6 {
+			diagnostics = append(diagnostics, line[:min(len(line), 512)])
 		}
-		data := make([]byte, n)
-		if _, err = io.ReadFull(video, data); err != nil {
-			return nil, err
+		// Drain oversized driver diagnostics in bounded chunks. A continuation
+		// cannot be a packet-size record, even if it starts with the prefix.
+		for readErr == bufio.ErrBufferFull {
+			_, readErr = stats.ReadSlice('\n')
 		}
-		return data, nil
+		if readErr != nil {
+			if len(diagnostics) != 0 {
+				return nil, fmt.Errorf("ffmpeg: %s: %w", strings.Join(diagnostics, " | "), readErr)
+			}
+			return nil, readErr
+		}
 	}
-	err := stats.Err()
-	if err == nil {
-		err = io.EOF
-	}
-	if len(diagnostics) != 0 {
-		return nil, fmt.Errorf("ffmpeg: %s: %w", strings.Join(diagnostics, " | "), err)
-	}
-	return nil, err
 }
 
 type ffmpegHWCandidate struct {
@@ -186,8 +190,15 @@ func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []ffmpegHWCandidate 
 	}
 	// Some drivers advertise D3D11 input but only accept NV12 for AV1.
 	// Keep direct D3D11 candidates first and avoid a software AV1 encoder.
-	for _, c := range cands[:2] {
+	for _, c := range cands {
 		c.args = append([]string(nil), c.args...)
+		if c.name == "ddagrab+av1_qsv" {
+			// Let QSV open its own device for CPU NV12 input, as in the
+			// download paths for H.264 and HEVC.
+			i := slices.Index(c.args, "-init_hw_device")
+			filter := slices.Index(c.args, "-filter_complex")
+			c.args = slices.Replace(c.args, i, filter, "-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx")
+		}
 		c.name = strings.Replace(c.name, "ddagrab+", "ddagrab+hwdownload+", 1)
 		for i, arg := range c.args {
 			if arg == "-filter_complex" {

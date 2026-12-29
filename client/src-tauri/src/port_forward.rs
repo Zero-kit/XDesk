@@ -47,6 +47,41 @@ struct Process {
 
 type Reply = Result<Value, String>;
 type Pending = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<Reply>>>>>;
+const MAX_REPLY_LINE: u64 = 2 * 1024 * 1024;
+
+fn read_replies(mut output: impl BufRead, pending: &Pending) {
+    use std::io::Read;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut output).take(MAX_REPLY_LINE).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(n) if n as u64 == MAX_REPLY_LINE && line.last() != Some(&b'\n') => {
+                if output.skip_until(b'\n').is_err() {
+                    break;
+                }
+                continue;
+            }
+            Ok(_) => {}
+        }
+        let Ok(reply) = serde_json::from_slice::<Value>(&line) else { continue };
+        let Some(id) = reply.get("request_id").and_then(Value::as_u64) else { continue };
+        if let Some(sender) = pending
+            .lock()
+            .ok()
+            .and_then(|mut requests| requests.as_mut()?.remove(&id))
+        {
+            let output = match reply.get("error").and_then(Value::as_str) {
+                Some(error) => Err(error.to_owned()),
+                None => Ok(reply.get("value").cloned().unwrap_or(Value::Null)),
+            };
+            let _ = sender.send(output);
+        }
+    }
+    if let Ok(mut requests) = pending.lock() {
+        requests.take();
+    }
+}
 
 struct Pipe {
     input: Mutex<ChildStdin>,
@@ -58,31 +93,7 @@ impl Pipe {
     fn new(input: ChildStdin, output: ChildStdout) -> Self {
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         let reader_pending = Arc::clone(&pending);
-        std::thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                let Ok(line) = line else { break };
-                let Ok(reply) = serde_json::from_str::<Value>(&line) else {
-                    break;
-                };
-                let Some(id) = reply.get("request_id").and_then(Value::as_u64) else {
-                    break;
-                };
-                if let Some(sender) = reader_pending
-                    .lock()
-                    .ok()
-                    .and_then(|mut requests| requests.as_mut()?.remove(&id))
-                {
-                    let output = match reply.get("error").and_then(Value::as_str) {
-                        Some(error) => Err(error.to_owned()),
-                        None => Ok(reply.get("value").cloned().unwrap_or(Value::Null)),
-                    };
-                    let _ = sender.send(output);
-                }
-            }
-            if let Ok(mut requests) = reader_pending.lock() {
-                requests.take();
-            }
-        });
+        std::thread::spawn(move || read_replies(BufReader::new(output), &reader_pending));
         Self {
             input: Mutex::new(input),
             pending,
@@ -435,6 +446,18 @@ pub(crate) async fn apply_port_forward_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stdout_noise_does_not_end_the_reply_stream() {
+        let (send, recv) = mpsc::channel();
+        let pending: Pending = Arc::new(Mutex::new(Some(HashMap::from([(7, send)]))));
+        let mut output = b"helper started\n\xff\n{\"event\":\"ready\"}\n".to_vec();
+        output.extend(std::iter::repeat_n(b'x', MAX_REPLY_LINE as usize + 10));
+        output.extend_from_slice(b"\n{\"request_id\":7,\"value\":true}\n");
+        read_replies(std::io::Cursor::new(output), &pending);
+        assert_eq!(recv.recv().unwrap().unwrap(), json!(true));
+        assert!(pending.lock().unwrap().is_none());
+    }
 
     #[test]
     fn disabling_policy_does_not_require_a_helper_or_valid_allowlist() {

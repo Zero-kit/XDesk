@@ -1,8 +1,13 @@
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::Semaphore;
+
+const IPC_CONNECTION_LIMIT: usize = 32;
+const IPC_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct LocalIpcState {
     pub addr: String,
@@ -52,10 +57,15 @@ pub fn start_local_ipc(app: AppHandle) -> LocalIpcState {
     let expected_token = token.clone();
 
     std::thread::spawn(move || {
+        let slots = Arc::new(Semaphore::new(IPC_CONNECTION_LIMIT));
         for stream in listener.incoming().flatten() {
+            let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                continue;
+            };
             let app_clone = app.clone();
             let tok_clone = expected_token.clone();
-            std::thread::spawn(move || {
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _slot = slot;
                 handle_connection(stream, &app_clone, &tok_clone);
             });
         }
@@ -102,9 +112,28 @@ fn read_http_request(reader: &mut impl Read) -> Option<(String, String, String, 
     ))
 }
 
+struct RequestReader<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl Read for RequestReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buf)
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &str) {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
-    let Some((method, path, token_hdr, body)) = read_http_request(&mut stream) else {
+    if stream.set_write_timeout(Some(IPC_TIMEOUT)).is_err() {
+        return;
+    }
+    let mut request = RequestReader { stream: &mut stream, deadline: Instant::now() + IPC_TIMEOUT };
+    let Some((method, path, token_hdr, body)) = read_http_request(&mut request) else {
         return;
     };
     if expected_token.is_empty() || token_hdr != expected_token {

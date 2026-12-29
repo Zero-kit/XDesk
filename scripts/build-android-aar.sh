@@ -20,6 +20,9 @@ ln -s "$root/server/internal" "$work/internal"
 ln -s "$root/server/pkg" "$work/pkg"
 (
   cd "$work"
+  GOTOOLCHAIN="${GOTOOLCHAIN:-$(awk '$1 == "toolchain" { print $2; exit }' go.mod)}"
+  : "${GOTOOLCHAIN:?Missing release Go toolchain in server/go.mod}"
+  export GOTOOLCHAIN
   export GOWORK=off GOBIN="$PWD/bin"
   export PATH="$GOBIN:$PATH"
   go get -tool "golang.org/x/mobile/cmd/gobind@$mobile_version"

@@ -57,4 +57,14 @@ func TestAutomaticAV1StartupDoesNotWaitForSlowDriver(t *testing.T) {
 	if !later() {
 		t.Fatal("late capability lost")
 	}
+	reused := make(chan bool, 1)
+	go func() { reused <- later() }()
+	select {
+	case supported := <-reused:
+		if !supported {
+			t.Fatal("cached capability lost")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second capability request blocked")
+	}
 }

@@ -14,6 +14,8 @@ const fixture = await build({
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), contents: `
     import { WSRelayPlayer } from "./src/lib/wsRelayPlayer";
+    import { WSRelayAudioOutput } from "./src/lib/wsRelayAudio";
+    window.makeAudio = onBlocked => new WSRelayAudioOutput(true, onBlocked);
     window.newPlayer = function(fixedProfile = false, allowSoftwareAV1 = false) {
       const player = new WSRelayPlayer({
         canvas: document.querySelector("canvas"), audioEnabled: false, sessionId: "test",
@@ -28,6 +30,7 @@ const fixture = await build({
         onFrame() { painted++; },
         onFirstFrame() { first++; },
         onError(message) { errors.push(message); },
+        onClose() { window.relayCloses = (window.relayCloses || 0) + 1; },
       });
       return player;
     };
@@ -75,12 +78,18 @@ try {
     socket.onmessage({ data: frame.buffer });
     return frame.byteLength === 0;
   }, { encoded: av1 ? av1Key : key, flags: av1 ? 5 : 1 });
-  const checkPixels = (av1 = false) => page.waitForFunction(green => {
+  const checkPixels = async (av1 = false, frames = 1) => {
+    await page.waitForFunction(expected => painted >= expected, frames, { timeout: 4000 });
+    assert.ok(await page.evaluate(async green => {
+    const frame = await player.captureFrame();
+    if (!frame) return false;
     const sample = document.createElement("canvas").getContext("2d");
-    sample.drawImage(document.querySelector("canvas"), 0, 0);
+    sample.drawImage(frame, 0, 0);
+    frame.close();
     const [r, g, b] = sample.getImageData(16, 16, 1, 1).data;
     return green ? g > 95 && r < 40 && b < 40 : r > 200 && g < 50 && b < 50;
-  }, av1, { timeout: 4000 });
+    }, av1));
+  };
   const hasAV1 = await page.evaluate(async () => (await VideoDecoder.isConfigSupported({
     codec: "av01.0.08M.08", hardwareAcceleration: "no-preference", optimizeForLatency: true,
   })).supported);
@@ -98,10 +107,12 @@ try {
     assert.equal(detached, iteration !== 3);
     await page.waitForFunction(n => first === n || errors.length, iteration, { timeout: 5000 });
     assert.deepEqual(await page.evaluate(() => errors), []);
-    await checkPixels(av1);
+    await checkPixels(av1, iteration);
     if (av1) console.log("Verified AV1 Worker decode and green pixels on the reconnected canvas.");
     assert.deepEqual(await page.evaluate(() => [painted, replacements]), [iteration, iteration - 1]);
   }
+  const preserveBuffer = await page.evaluate(() => document.querySelector("canvas").getContext("webgl2")?.getContextAttributes().preserveDrawingBuffer);
+  if (preserveBuffer !== undefined) assert.equal(preserveBuffer, false);
   const lostContext = await page.evaluate(() => {
     const gl = document.querySelector("canvas").getContext("webgl2");
     const extension = gl?.getExtension("WEBGL_lose_context");
@@ -112,7 +123,7 @@ try {
   if (lostContext) {
     await page.waitForFunction(() => replacements === 3 && socket.keyRequests === 1, null, { timeout: 3000 });
     await sendFrame();
-    await checkPixels();
+    await checkPixels(false, 4);
     assert.deepEqual(await page.evaluate(() => [first, painted, errors]), [3, 4, []]);
   }
   await page.evaluate(() => {
@@ -174,7 +185,73 @@ try {
     await checkPixels();
     assert.deepEqual(await page.evaluate(() => [first, painted, replacements, errors]), [1, 1, 1, []]);
   }
-  await page.evaluate(() => player.close());
+  await page.reload();
+  await page.addScriptTag({ type: "module", url: "http://localhost/fixture.js" });
+  await page.waitForFunction(() => !!window.newPlayer);
+  await page.evaluate(() => {
+    Object.assign(window, { errors: [], relayCloses: 0, socket: null });
+    window.WebSocket = class {
+      static OPEN = 1;
+      readyState = 0;
+      constructor() {
+        window.socket = this;
+        queueMicrotask(() => {
+          const onclose = this.onclose;
+          this.onerror?.();
+          onclose?.();
+        });
+      }
+      close() { this.readyState = 3; }
+    };
+    window.player = newPlayer();
+  });
+  await page.waitForFunction(() => errors.length === 1 && socket.readyState === 3);
+  assert.equal(await page.evaluate(() => relayCloses), 0);
+  await page.clock.install();
+  await page.evaluate(() => {
+    window.audioHints = [];
+    window.AudioDecoder = class { configure() {} decode() {} close() {} };
+    window.EncodedAudioChunk = class { constructor({ timestamp }) { window.audioTimestamp = timestamp; } };
+    window.AudioWorkletNode = class { connect() {} };
+    window.AudioContext = class {
+      state = "suspended";
+      currentTime = 0;
+      audioWorklet = {
+        async addModule(url) {
+          const code = await (await fetch(url)).text();
+          const Base = class { port = {}; };
+          new Function("AudioWorkletProcessor", "registerProcessor", code)(Base, (_, Processor) => {
+            window.processor = new Processor();
+          });
+        },
+      };
+      createGain() { return { connect() {} }; }
+      resume() {
+        return new Promise(resolve => { window.resumeAudio = () => { this.state = "running"; resolve(); }; });
+      }
+      async close() { this.state = "closed"; }
+    };
+    Object.defineProperty(navigator, "userActivation", { value: { hasBeenActive: true } });
+    window.audio = makeAudio(message => audioHints.push(message));
+    audio.unlock();
+  });
+  await page.clock.fastForward(1500);
+  assert.deepEqual(await page.evaluate(() => audioHints), []);
+  await page.waitForFunction(() => !!window.processor);
+  assert.ok(await page.evaluate(() => {
+    processor.port.onmessage({ data: { l: new Float32Array(100).fill(0.75) } });
+    processor.port.onmessage({ data: { l: new Float32Array(9000).fill(0.25) } });
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    processor.process([], [[left, right]]);
+    return [...left, ...right].every(sample => sample === 0.25);
+  }));
+  assert.ok(await page.evaluate(() => {
+    resumeAudio();
+    audio.decodeFrame(Uint8Array.of(1));
+    audio.dispose();
+    return Number.isInteger(audioTimestamp);
+  }));
   console.log("Verified H.264 worker pixels, reconnects, WebGL recovery and terminal render cleanup.");
 } finally {
   await browser.close();

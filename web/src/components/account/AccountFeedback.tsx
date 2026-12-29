@@ -7,7 +7,7 @@ export function AccountFeedback({ message }: { message: AccountMessage | null })
     <p
       role={error ? "alert" : "status"}
       className={`min-w-0 break-words text-xs ${
-        error ? "text-error-text dark:text-hud-danger" : "text-emerald-text dark:text-online"
+        error ? "text-error-text" : "text-emerald-text"
       }`}
     >
       {message.text()}

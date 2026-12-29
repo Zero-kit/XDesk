@@ -14,8 +14,7 @@
 #define XDESK_AQ_BUF_CAP   16384
 
 static _Atomic uint64_t lastOutput;
-static _Atomic int32_t queuedCount;
-static _Atomic uint64_t queueGen;
+
 
 int xdesk_played_audio(void) {
     uint64_t last = atomic_load(&lastOutput);
@@ -28,32 +27,28 @@ static BOOL gLoggedStart = NO;
 static pthread_mutex_t gPoolMu = PTHREAD_MUTEX_INITIALIZER;
 static AudioQueueBufferRef gFreeBufs[XDESK_AQ_POOL_SIZE];
 static int gFreeCount = 0;
+static uint64_t queueGen;
+static int pendingCount;
+static int queuedCount;
 
 static void xdeskAudioQueueCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer) {
     (void)inAQ;
     uint64_t bufGen = (uint64_t)(uintptr_t)inUserData;
-    if (bufGen != atomic_load(&queueGen)) {
-        return;
-    }
     pthread_mutex_lock(&gPoolMu);
-    if (bufGen == atomic_load(&queueGen) && gFreeCount < XDESK_AQ_POOL_SIZE) {
+    if (bufGen == queueGen && queuedCount > 0) {
         gFreeBufs[gFreeCount++] = inBuffer;
+        --queuedCount;
+        atomic_store(&lastOutput, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
     }
     pthread_mutex_unlock(&gPoolMu);
-
-    int32_t prev = atomic_fetch_sub(&queuedCount, 1);
-    if (prev <= 0) {
-        atomic_store(&queuedCount, 0);
-    }
-    atomic_store(&lastOutput, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
 }
 
 static void xdeskAudioTeardownLocked(void) {
-    atomic_fetch_add(&queueGen, 1);
-    atomic_store(&queuedCount, 0);
-    atomic_store(&lastOutput, 0);
     pthread_mutex_lock(&gPoolMu);
+    ++queueGen;
+    queuedCount = 0;
     gFreeCount = 0;
+    atomic_store(&lastOutput, 0);
     pthread_mutex_unlock(&gPoolMu);
     if (gAudioQueue != NULL) {
         AudioQueueStop(gAudioQueue, true);
@@ -78,7 +73,7 @@ static BOOL xdeskAudioEnsureLocked(void) {
     fmt.mBytesPerFrame = 4;
     fmt.mBytesPerPacket = 4;
 
-    uint64_t gen = atomic_load(&queueGen);
+    uint64_t gen = queueGen; // Only the serial dispatch queue changes the generation.
     OSStatus st = AudioQueueNewOutput(&fmt, xdeskAudioQueueCallback, (void *)(uintptr_t)gen, NULL, NULL, 0, &gAudioQueue);
     if (st != noErr || gAudioQueue == NULL) {
         NSLog(@"[viewer] AudioQueueNewOutput failed: %d", (int)st);
@@ -121,27 +116,33 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames) {
     }
 
     // Drop excess packets if output stalls so latency stays bounded (~120 ms max).
-    if (atomic_load(&queuedCount) >= XDESK_AQ_POOL_SIZE - 2) {
+    pthread_mutex_lock(&gPoolMu);
+    if (pendingCount + queuedCount >= XDESK_AQ_POOL_SIZE - 2) {
+        pthread_mutex_unlock(&gPoolMu);
         return;
     }
+    ++pendingCount;
+    pthread_mutex_unlock(&gPoolMu);
 
-    UInt32 byteSize = (UInt32)(frames * 2 * (int)sizeof(int16_t));
-    if (byteSize > XDESK_AQ_BUF_CAP) {
-        byteSize = XDESK_AQ_BUF_CAP;
-    }
+    const int frameBytes = 2 * sizeof(int16_t);
+    const int maxFrames = XDESK_AQ_BUF_CAP / frameBytes;
+    UInt32 byteSize = (frames < maxFrames ? frames : maxFrames) * frameBytes;
     NSData *pcmCopy = [NSData dataWithBytes:samples length:byteSize];
     if (!pcmCopy) {
+        pthread_mutex_lock(&gPoolMu);
+        --pendingCount;
+        pthread_mutex_unlock(&gPoolMu);
         return;
     }
 
     dispatch_async(queue, ^{
-        if (!xdeskAudioEnsureLocked()) {
-            return;
-        }
+        BOOL ready = xdeskAudioEnsureLocked();
         AudioQueueBufferRef buf = NULL;
         pthread_mutex_lock(&gPoolMu);
-        if (gFreeCount > 0) {
+        --pendingCount;
+        if (ready && gFreeCount > 0) {
             buf = gFreeBufs[--gFreeCount];
+            ++queuedCount;
         }
         pthread_mutex_unlock(&gPoolMu);
         if (buf == NULL) {
@@ -151,7 +152,6 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames) {
         memcpy(buf->mAudioData, pcmCopy.bytes, byteSize);
         buf->mAudioDataByteSize = byteSize;
 
-        atomic_fetch_add(&queuedCount, 1);
         OSStatus st = AudioQueueEnqueueBuffer(gAudioQueue, buf, 0, NULL);
         if (st != noErr) {
             NSLog(@"[viewer] AudioQueueEnqueueBuffer failed: %d", (int)st);

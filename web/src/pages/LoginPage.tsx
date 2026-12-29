@@ -1,8 +1,9 @@
 import { UpdateDownload } from "../components/UpdateDownload";
 import { sessionClient } from "../lib/sessionDisplay";
+import { passwordTooLong } from "../lib/password";
 import { locale, tr } from "../i18n/index.ts";
 import { LanguageSelect } from "../i18n/LanguageSelect";
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -81,11 +82,6 @@ export function LoginPage({
   const [passwordVisible, setPasswordVisible] = useState(false);
   const passwordId = useId();
   const [error, setError] = useState("");
-  const language = locale();
-  useEffect(() => {
-    setError("");
-    setUpdateHint("");
-  }, [language]);
   const [loading, setLoading] = useState(false);
   const [editingServer, setEditingServer] = useState(false);
   const [showInitialAddress, setShowInitialAddress] = useState(true);
@@ -95,8 +91,22 @@ export function LoginPage({
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const installing = useRef(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
-  const [updateHint, setUpdateHint] = useState("");
+  const [updateNotice, setUpdateNotice] = useState<{ text: string; expires: boolean }>();
+  const updateHint = updateNotice?.text ?? "";
+  const language = locale();
+
+  useEffect(() => {
+    setError("");
+    setUpdateNotice(undefined);
+  }, [language]);
+
+  useEffect(() => {
+    if (!updateNotice?.expires) return;
+    const timer = window.setTimeout(() => setUpdateNotice(undefined), 3000);
+    return () => window.clearTimeout(timer);
+  }, [updateNotice]);
 
   useEffect(() => {
     if (!health?.registration_open) setIsRegister(false);
@@ -105,53 +115,56 @@ export function LoginPage({
   const handleCheckUpdate = async () => {
     if (checkingUpdate || updating) return;
     setCheckingUpdate(true);
-    setUpdateHint("");
+    setUpdateNotice(undefined);
     try {
       const res = await checkForUpdates();
       setUpdateInfo(res);
       if (!res.hasUpdate && !res.isBuilding) {
-        setUpdateHint(tr("upToDate"));
-        window.setTimeout(() => setUpdateHint(""), 3000);
+        setUpdateNotice({ text: tr("upToDate"), expires: true });
       }
     } catch {
-      setUpdateHint(tr("checkFailed"));
-      window.setTimeout(() => setUpdateHint(""), 3000);
+      setUpdateNotice({ text: tr("checkFailed"), expires: true });
     } finally {
       setCheckingUpdate(false);
     }
   };
 
   const handleInstallUpdate = async () => {
-    if (updating || !updateInfo?.downloadUrl) return;
+    if (installing.current || !updateInfo?.downloadUrl) return;
+    installing.current = true;
     let installerWillExit = false;
     setUpdating(true);
     setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
-    setUpdateHint("");
-    const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
+    setUpdateNotice(undefined);
+    let unlisten: (() => void) | undefined;
     try {
+      unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
       const ok = await installSilentUpdate(updateInfo.downloadUrl);
       if (ok) {
         installerWillExit = !updateInfo.manualInstall;
-        if (!installerWillExit) setUpdateHint(tr("guidePackageManagerOpened"));
+        if (!installerWillExit) setUpdateNotice({ text: tr("guidePackageManagerOpened"), expires: false });
         return;
       }
     } catch {
       // IPC errors and installer failures use the same retry state.
     } finally {
-      unlisten();
+      try { unlisten?.(); } catch { /* Best-effort listener removal. */ }
       if (!installerWillExit) {
+        installing.current = false;
         setUpdating(false);
         setUpdateProgress(null);
       }
     }
-    const failure = tr("updateFailed");
-    setUpdateHint(failure);
-    window.setTimeout(() => setUpdateHint(hint => hint === failure ? "" : hint), 3000);
+    setUpdateNotice({ text: tr("updateFailed"), expires: true });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading || serverEditorOpen || !health) return;
+    if (passwordTooLong(password)) {
+      setError(tr("passwordTooLong"));
+      return;
+    }
     onLoginIntent();
     setError("");
     setLoading(true);
@@ -237,7 +250,7 @@ export function LoginPage({
       <main
         className={`w-full ${
           setupStep === 2 ? "max-w-[460px]" : "max-w-[400px]"
-        } bg-card  border border-border  rounded-xl p-8 max-[360px]:px-5 flex flex-col gap-6 shadow-sm animate-page-enter`}
+        } bg-card  border border-border  rounded-xl px-5 py-6 sm:p-8 flex flex-col gap-6 shadow-sm animate-page-enter`}
       >
         <header className="flex flex-col items-center text-center gap-4">
           <XDeskLogo className="w-11 h-11 shrink-0" />
@@ -263,18 +276,18 @@ export function LoginPage({
           </div>
 
           {showWizard && (
-            <div className="w-full flex items-center justify-center gap-2 text-[12px]">
+            <div className="w-full flex flex-wrap items-center justify-center gap-2 text-[12px]">
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors ${
                   setupStep === 1
                     ? "bg-primary text-primary-foreground   border-transparent"
-                    : "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                    : "bg-emerald-surface border-emerald-border text-emerald-text"
                 }`}
               >
                 {setupStep > 1 ? <Check className="w-3.5 h-3.5" /> : <span>1</span>}
                 <span>{tr("createAdmin")}</span>
               </span>
-              <span className="w-6 h-px bg-border" />
+              <span className="hidden w-6 h-px bg-border min-[400px]:block" />
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors ${
                   setupStep === 2
@@ -365,7 +378,7 @@ export function LoginPage({
             </div>
 
             {error && (
-              <div role="alert" className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger text-[12px] animate-panel-enter">
+              <div role="alert" className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text text-[12px] animate-panel-enter">
                 {error}
               </div>
             )}
@@ -420,14 +433,14 @@ export function LoginPage({
         {setupStep === 1 &&
           (mode === "desktop" ? (
             <div className="pt-3 border-t border-border flex flex-col gap-2 text-[12px] text-muted-foreground">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
                 <span className="font-mono tabular-nums">v{APP_VERSION}</span>
                 {updateInfo?.hasUpdate && updateInfo.downloadUrl ? (
                   <button
                     type="button"
                     disabled={updating}
                     onClick={() => void handleInstallUpdate()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-surface border border-emerald-border text-emerald-text font-medium hover:opacity-90 disabled:opacity-60"
                   >
                     <Download className="w-3 h-3" />
                     {updating

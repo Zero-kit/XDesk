@@ -245,7 +245,7 @@ export function StreamHudExpandedPanel({
             onClick={onToggleMetrics}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
               showMetrics
-                ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                ? "bg-emerald-surface border-emerald-border text-emerald-text"
                 : "border-transparent hover:bg-muted  text-muted-foreground "
             }`}
           >
@@ -260,7 +260,7 @@ export function StreamHudExpandedPanel({
               onClick={onToggleTouchBar}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                 touchBarOpen
-                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text"
                   : "border-transparent hover:bg-muted  text-muted-foreground "
               }`}
             >
@@ -277,7 +277,7 @@ export function StreamHudExpandedPanel({
             onClick={onToggleChroma444}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
               chroma444
-                ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                ? "bg-emerald-surface border-emerald-border text-emerald-text"
                 : "border-transparent hover:bg-muted  text-muted-foreground "
             }`}
           >
@@ -299,7 +299,7 @@ export function StreamHudExpandedPanel({
                 privacyIncomplete
                   ? "border-destructive/40 text-destructive"
                   : privacyBlackout
-                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text"
                   : "border-transparent hover:bg-muted  text-muted-foreground "
               }`}
             >

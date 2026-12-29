@@ -38,6 +38,14 @@ esac
 			t.Fatal("image clipboard roundtrip failed")
 		}
 	}
+	if err := os.Remove(filepath.Join(d, "wl-paste")); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range []bool{true, false} {
+		if cmd := imageCommand(t.Context(), write); cmd == nil || filepath.Base(cmd.Path) != "xclip" {
+			t.Fatalf("clipboard did not use its matching X11 fallback (write=%t)", write)
+		}
+	}
 	if err := os.WriteFile(os.Getenv("XDESK_FIXTURE"), []byte("text"), 0600); err != nil {
 		t.Fatal(err)
 	}

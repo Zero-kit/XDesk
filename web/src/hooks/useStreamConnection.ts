@@ -3,6 +3,7 @@ import { directIceServers, offerCodec, type CodecSession } from "../lib/videoNeg
 import { serverMessage } from "../i18n/errors.ts";
 import { type MessageKey, tr } from "../i18n/index.ts";
 import { MutableRefObject, useEffect, useRef } from "react";
+import { useIsomorphicLayoutEffect } from "./useIsomorphicLayoutEffect";
 import { SignalingEnvelope, SignalingSocket } from "../lib/api";
 import { ControllerPreferences } from "../lib/prefs";
 import { StreamRetry } from "../lib/streamRetry";
@@ -49,10 +50,11 @@ interface UseStreamConnectionParams {
   setTransportMode: (m: "p2p" | "ws-relay") => void;
   setConnState: (s: ConnState) => void;
   setConnStage: (s: string) => void;
-  setConnError: (s: string) => void;
+  setConnError: (message: string, noVideo?: boolean) => void;
   setAudioHint: (s: MessageKey) => void;
   setAudioOn: (v: boolean) => void;
   onAutoplayAudioBlocked?: () => void;
+  onRelayAudioGestureWait?: (waiting: boolean) => void;
   setStats: (s: StreamStats) => void;
   stopMic: () => void;
   cancelPendingPaste: () => void;
@@ -66,7 +68,7 @@ interface UseStreamConnectionParams {
 export function useStreamConnection(p: UseStreamConnectionParams) {
   // A live channel outlasts the render that created it (including view-only and ICE updates).
   const latest = useRef(p);
-  latest.current = p;
+  useIsomorphicLayoutEffect(() => { latest.current = p; });
   const probeCleanup = useRef<(() => void) | null>(null);
   const standby = useRef<{
     relay: WSRelayPlayer;
@@ -123,10 +125,10 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     previous.relay.close();
   };
 
-  const retryConnection = (sock: SignalingSocket, message: string) => {
+  const retryConnection = (sock: SignalingSocket, message: string, noVideo = false) => {
     if (p.socketRef.current !== sock) return;
     p.setConnState("error");
-    p.setConnError(message + tr("reconnectingSuffix"));
+    p.setConnError(message + tr("reconnectingSuffix"), noVideo);
     p.retryRef.current.schedule(() => {
       if (p.socketRef.current === sock) startConnection();
     });
@@ -202,6 +204,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         p.setAudioOn(false);
         if (autoplayBlocked) p.onAutoplayAudioBlocked?.();
       },
+      onAudioGestureWait: waiting => {
+        if (p.watchRef.current === relayWatch) latest.current.onRelayAudioGestureWait?.(waiting);
+      },
       onPacket: (bytes, video) => {
         if (p.watchRef.current !== relayWatch && standby.current?.watch !== relayWatch) return;
         p.mediaBytesRef.current += bytes;
@@ -247,12 +252,13 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       },
     });
 
-    sock.send({
+    const requested = sock.send({
       type: "relay.request",
       payload: latest.current.fixedProfile ? undefined : latest.current.relayPreferences(),
       to: p.deviceId,
       session_id: p.sessionIdRef.current,
     });
+    if (!requested) retryConnection(sock, tr("connectionInterrupted"));
   };
 
   const openConnection = (probe = false) => {
@@ -310,9 +316,12 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const active = () => !abandoned && (promoted ? p.socketRef.current === sock && p.pcRef.current === pc :
       p.socketRef.current === previous && p.transportModeRef.current === "ws-relay");
     let mediaTimeout: number | undefined;
+    let probeFrame: { video: HTMLVideoElement; id: number } | undefined;
     const abandonProbe = (failed = true) => {
       if (abandoned || promoted) return;
       abandoned = true;
+      if (probeFrame) probeFrame.video.cancelVideoFrameCallback?.(probeFrame.id);
+      probeFrame = undefined;
       clearTimeout(mediaTimeout);
       probeCleanup.current = null;
       if (probe && p.socketRef.current === previous) {
@@ -535,7 +544,10 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         if (!promoted && !waitingForProbeFrame && ev.track.kind === "video") {
           waitingForProbeFrame = true;
           const video = p.videoRef.current;
-          video.requestVideoFrameCallback(() => void verifyAndPromote(video));
+          probeFrame = { video, id: video.requestVideoFrameCallback(() => {
+            probeFrame = undefined;
+            void verifyAndPromote(video);
+          }) };
         }
         void p.videoRef.current.play().catch(() => {
           if (active() && promoted && p.videoRef.current?.srcObject === remoteStream && p.audioEnabledRef.current) {
@@ -641,7 +653,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           if (!active()) return;
           negotiated = offerCodec(pref, offer.sdp ?? "");
           if (!probe) rtcCodec.current = negotiated;
-          sock.send({
+          const offered = sock.send({
             type: "rtc.offer",
             candidate: probe || undefined,
             candidate_for: probe ? p.sessionIdRef.current : undefined,
@@ -653,6 +665,11 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
               chroma_444: !latest.current.fixedProfile && negotiated === "h264" && p.chroma444Ref.current,
             },
           });
+          if (!offered) {
+            if (probe) abandonProbe();
+            else retryConnection(sock, tr("connectionInterrupted"));
+            return;
+          }
           offerSent = true;
           localIce.splice(0).forEach(sendIce);
           if (probe) return;
@@ -749,8 +766,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     };
   }, [p.deviceId, p.fixedProfile]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
+  const monitor = useRef<() => void>();
+  useIsomorphicLayoutEffect(() => {
+    monitor.current = () => {
       if (probeCleanup.current && !p.relayCanUpgrade.current()) probeCleanup.current();
       if (document.hidden || !p.socketRef.current) return;
       if (p.transportPrefRef.current === "auto" && p.transportModeRef.current === "ws-relay" &&
@@ -776,9 +794,12 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         if (p.transportModeRef.current === "ws-relay" && p.transportPrefRef.current === "auto") {
           relayFirst.current = false;
         }
-        retryConnection(p.socketRef.current, tr("noVideoFrames"));
+        retryConnection(p.socketRef.current, tr("noVideoFrames"), true);
       } else if (action) p.sendCtrl(JSON.stringify({ type: action }));
-    }, 500);
+    };
+  });
+  useEffect(() => {
+    const timer = window.setInterval(() => monitor.current?.(), 500);
     return () => clearInterval(timer);
   }, []);
 

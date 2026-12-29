@@ -32,8 +32,10 @@ if (GOOS === "darwin") {
   const config = JSON.parse(readFileSync(join(tauri, "tauri.conf.json"), "utf8"));
   const minimum = config.bundle.macOS.minimumSystemVersion;
   env.MACOSX_DEPLOYMENT_TARGET = minimum;
-  // Match the release toolchain for macOS 12 support.
-  env.GOTOOLCHAIN ||= "go1.24.13";
+  // The pinned release toolchain still supports macOS 12.
+  const toolchain = readFileSync(join(server, "go.mod"), "utf8").match(/^toolchain (go[\d.]+)$/m)?.[1];
+  if (!toolchain) throw new Error("Missing release Go toolchain in server/go.mod");
+  env.GOTOOLCHAIN ||= toolchain;
   for (const key of ["CGO_CFLAGS", "CGO_LDFLAGS"]) {
     env[key] = `${env[key] || "-O2 -g"} -mmacosx-version-min=${minimum}`;
   }

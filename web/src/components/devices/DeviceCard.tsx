@@ -1,33 +1,25 @@
 import { ArrowLeftRight, ChevronDown, Eye, MonitorPlay, Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceDetailsDialog, deviceVersionLabel } from "./DeviceDialog";
+import { DeviceActionMenu } from "./DeviceActionMenu";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { PreviewState } from "../../hooks/useDevicePreviews";
 import {
-  Download,
   FolderOpen,
-  Info,
-  PanelsTopLeft,
-  MoreHorizontal,
   ShieldCheck,
-  Pencil,
   Power,
   RefreshCw,
-  RotateCw,
-  SlidersHorizontal,
-  Tag,
   Terminal,
-  Trash2,
 } from "lucide-react";
 import type { Device, DeviceUpdatePolicy } from "../../lib/api";
 import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
-import { canScheduleUpdate, isFinishedUpdate } from "./updateTaskActions";
-import { Badge, Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
+import { isFinishedUpdate } from "./updateTaskActions";
+import { Badge, Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, Input } from "../ui";
 
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
   .then(module => ({ default: module.DeviceUpdatePolicyDialog })));
@@ -190,10 +182,17 @@ export function DeviceCard({
     <article
       data-preview-id={d.id}
       ref={article}
+      onContextMenu={event => {
+        if (mode !== "desktop" || event.defaultPrevented ||
+          !(event.target instanceof Element) || !event.currentTarget.contains(event.target) ||
+          event.target.closest("input, textarea, [contenteditable], .select-text")) return;
+        event.preventDefault();
+        onMenuChange(true);
+      }}
       style={{ animationDelay: `${Math.min(index, 4) * 12}ms` }}
       className={`animate-card-enter relative min-w-0 h-full bg-card  border border-border  rounded-lg p-3.5 flex flex-col justify-between gap-3 transition-[border-color,transform,box-shadow] duration-150 ${
         menuOpen ? "z-30" : ""
-      } ${
+      } ${mode === "desktop" ? "select-none" : ""} ${
         canConnect && !menuOpen
           ? "hover:border-card-foreground/25  hover:-translate-y-0.5 hover:shadow-sm"
           : !d.online && !isMobileController
@@ -315,7 +314,7 @@ export function DeviceCard({
               role="status"
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[12px] font-medium ${
                 statusActive
-                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text"
                   : "bg-muted  border-border  text-muted-foreground "
               }`}
             >
@@ -332,98 +331,25 @@ export function DeviceCard({
               {statusLabel}
             </span>
 
-            <DropdownMenu open={menuOpen} onOpenChange={onMenuChange}>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={tr("deviceActions")} data-tip={tr("deviceActions")}
-                  className="p-1 rounded-md hover:bg-muted text-muted-foreground"
-                >
-                  <MoreHorizontal className="w-4 h-4 text-muted-foreground" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
-                <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
-                {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
-                  <Star className={`w-3.5 h-3.5 shrink-0 text-muted-foreground  ${favorite ? "fill-current" : ""}`} />
-                  <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
-                </DropdownMenuItem>}
-                <DropdownMenuItem onClick={() => setDetailsOpen(true)}>
-                  <Info className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span>{tr("deviceDetails")}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={savingEdit} onClick={() => {
-                  setRenameText(d.name);
-                  onStartRename();
-                }}>
-                  <Pencil className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-                  <span>{tr("rename")}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={savingEdit} onClick={() => {
-                  setMetaGroup(d.group_name ?? "");
-                  setMetaNotes(d.notes ?? "");
-                  onStartEditMeta();
-                }}>
-                  <Tag className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-                  <span>{tr("groupNotes")}</span>
-                </DropdownMenuItem>
-                {((canConnect && !isMobileDevice) || canManageForwarding) && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("deviceTools")}</small>
-                  </>
-                )}
-                {canConnect && !isMobileDevice && (
-                  <DropdownMenuItem
-                    onClick={() => {
-                      onOpenTool(d, "workspace");
-                    }}
-                  >
-                    <PanelsTopLeft className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-                    <span data-tip={tr("workspaceHint")}>{tr("displaysApps")}</span>
-                  </DropdownMenuItem>
-                )}
-                {canManageForwarding && (
-                  <DropdownMenuItem onClick={() => { onOpenTool(d, "port_forward"); }}>
-                    <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span>{tr("portForward")}</span>
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("maintenance")}</small>
-                <DropdownMenuItem onClick={() => { setUpdatePolicyOpen(true); }}>
-                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-                  <span>{tr("updateChannel")}</span>
-                </DropdownMenuItem>
-                {canRemoteManage && (
-                  <DropdownMenuItem onClick={() => {
-                    if (canScheduleUpdate(policy?.latest_update_task_status)) onRequestCommand("update");
-                    else setUpdatePolicyOpen(true);
-                  }}>
-                    <Download className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-                    <span>{tr("remoteUpdate")}</span>
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("dangerZone")}</small>
-                {canRemoteManage && (
-                  <>
-                    <DropdownMenuItem danger onClick={() => onRequestCommand("reboot")}>
-                      <RotateCw className="w-3.5 h-3.5 shrink-0" />
-                      {tr("restart")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem danger onClick={() => onRequestCommand("shutdown")}>
-                      <Power className="w-3.5 h-3.5 shrink-0" />
-                      {tr("shutDown")}
-                    </DropdownMenuItem>
-                  </>
-                )}
-                <DropdownMenuItem danger onClick={onRequestDelete}>
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                  {tr("removeDevice")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <DeviceActionMenu
+              menuOpen={menuOpen} savingEdit={savingEdit} favorite={favorite}
+              canUseWorkspace={canConnect && !isMobileDevice} canManageForwarding={canManageForwarding}
+              canRemoteManage={canRemoteManage} updateStatus={policy?.latest_update_task_status}
+              onMenuChange={onMenuChange} onToggleFavorite={onToggleFavorite}
+              onDetails={() => setDetailsOpen(true)}
+              onRename={() => {
+                setRenameText(d.name);
+                onStartRename();
+              }}
+              onEditMeta={() => {
+                setMetaGroup(d.group_name ?? "");
+                setMetaNotes(d.notes ?? "");
+                onStartEditMeta();
+              }}
+              onOpenTool={tool => onOpenTool(d, tool)}
+              onUpdatePolicy={() => setUpdatePolicyOpen(true)}
+              onRequestCommand={onRequestCommand} onRequestDelete={onRequestDelete}
+            />
           </div>
         </header>
 
@@ -519,8 +445,8 @@ export function DeviceCard({
             role={commandStatus.error ? "alert" : "status"}
             className={`break-words text-[11px] text-center font-medium ${
               commandStatus.error
-                ? "text-error-text dark:text-hud-danger"
-                : "text-emerald-text dark:text-online"
+                ? "text-error-text"
+                : "text-emerald-text"
             }`}
           >
             {commandStatus.text}
@@ -563,7 +489,7 @@ export function DeviceCard({
                       </span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => onConnect(d, true)}>
-                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-emerald-surface text-emerald-text dark:bg-online/15 dark:text-online" aria-hidden="true">
+                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-emerald-surface text-emerald-text" aria-hidden="true">
                         <Eye className="size-4" />
                       </span>
                       <span className="flex flex-col">

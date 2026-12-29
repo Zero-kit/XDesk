@@ -29,12 +29,12 @@ export function FirstStreamHint({ fixedViewOnly }: { fixedViewOnly: boolean }) {
   }, [visible, cloudSeen, dismiss]);
   if (!visible || cloudSeen) return null;
   const keys = streamShortcuts();
-  return <aside data-stream-hint className="relative z-30 flex max-w-[calc(100%-2rem)] shrink-0 self-center cursor-default items-center gap-3 overflow-y-auto overscroll-contain rounded-xl sm:rounded-full border border-hud-border bg-hud-surface/90 px-4 py-2 text-xs text-hud-text animate-toast-enter shadow-lg backdrop-blur-sm"
+  return <aside data-stream-hint className="relative z-30 flex max-w-[calc(100%-2rem)] shrink-0 self-center cursor-default flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto overscroll-contain rounded-xl sm:rounded-full border border-hud-border bg-hud-surface/90 px-4 py-2 text-xs text-hud-text animate-toast-enter shadow-lg backdrop-blur-sm"
     onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}
     onMouseUp={e => e.stopPropagation()} onMouseMove={e => e.stopPropagation()}
     onWheel={e => e.stopPropagation()}
     onTouchStart={e => e.stopPropagation()} onTouchMove={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}>
-    <span>{fixedViewOnly ? tr("guideWatchShortcuts", keys.toolbar, keys.metrics) : tr("guideStreamShortcuts", keys.toolbar, keys.metrics, keys.viewOnly)}</span>
-    <button type="button" className="shrink-0 cursor-pointer rounded-full px-2.5 py-1 hover:bg-white/15" onClick={dismiss}>{tr("guideDismissHint")}</button>
+    <span className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">{fixedViewOnly ? tr("guideWatchShortcuts", keys.toolbar, keys.metrics) : tr("guideStreamShortcuts", keys.toolbar, keys.metrics, keys.viewOnly)}</span>
+    <button type="button" className="ml-auto shrink-0 cursor-default rounded-full px-2.5 py-1 hover:bg-white/15" onClick={dismiss}>{tr("guideDismissHint")}</button>
   </aside>;
 }

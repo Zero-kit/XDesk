@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -48,7 +49,7 @@ func TestAVIPipeDeliversLastFrame(t *testing.T) {
 }
 
 func TestMultipartPipeDeliversLastFrame(t *testing.T) {
-	const header = "--boundary\r\nContent-Type: video/x-h264\r\nContent-Length: 5\r\n\r\n"
+	const header = "--" + captureMultipartBoundary + "\r\nContent-Type: video/x-h264\r\nContent-Length: 5\r\n\r\n"
 	wire := header + "\x00\x00\x01\x65\x80\r\n" + header + "\x00\x00\x01\x41\x80"
 	r := bufio.NewReader(io.MultiReader(iotest.OneByteReader(strings.NewReader(wire)), quietPipe{}))
 	for _, want := range []string{"\x00\x00\x01\x65\x80", "\x00\x00\x01\x41\x80"} {
@@ -59,6 +60,41 @@ func TestMultipartPipeDeliversLastFrame(t *testing.T) {
 	}
 }
 
+func TestMultipartPipeSynchronizesAndSkipsLongOptionalHeader(t *testing.T) {
+	const frame = "\x00\x00\x01\x65\x80\r\n--" + captureMultipartBoundary
+	wire := "Content-Length: 1\r\n\r\njunk\r\n--" + captureMultipartBoundary + "\r\n" +
+		"X-Metadata: " + strings.Repeat("x", 70<<10) + "\r\n" +
+		strings.Repeat("X-Optional: foo\r\n", 14) + "Content-Length: " + strconv.Itoa(len(frame)) + "\r\n\r\n" +
+		frame + "\r\n--" + captureMultipartBoundary + "--\r\n"
+	r := bufio.NewReaderSize(strings.NewReader(wire), 16)
+	if got, err := readMultipartPacket(r); err != nil || string(got) != frame {
+		t.Fatalf("got %q, want %q, err=%v", got, frame, err)
+	}
+	if _, err := readMultipartPacket(r); err != io.EOF {
+		t.Fatalf("closing boundary yielded %v", err)
+	}
+}
+
+func TestMultipartPipeBoundsHeaderDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{"Content-Length: " + strings.Repeat("x", 70<<10), "oversize multipart Content-Length"},
+		{"X-Stuck: " + strings.Repeat("x", multipartHeaderBudget), "multipart headers exceed 262144 bytes near \"X-Stuck:"},
+		{strings.Repeat("X-Optional: foo\r\n", 64), "multipart headers exceed 64 lines near \"X-Optional:"},
+		{"Content-Type: video/x-h264", "missing multipart Content-Length near \"Content-Type: video/x-h264"},
+		{"Content-Length: 1\r\nContent-Length: 2", "duplicate multipart Content-Length"},
+	} {
+		wire := "--" + captureMultipartBoundary + "\r\n" + tc.header + "\r\n\r\n"
+		_, err := readMultipartPacket(bufio.NewReader(strings.NewReader(wire)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || len(err.Error()) > 180 {
+			t.Fatalf("expected bounded error with %q, got %v", tc.want, err)
+		}
+	}
+	_, err := readMultipartPacket(bufio.NewReader(strings.NewReader("unterminated")))
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "unterminated") {
+		t.Fatalf("expected truncated multipart input diagnostic, got %v", err)
+	}
+}
+
 func TestCapturePipeRejectsMalformedSizes(t *testing.T) {
 	for _, wire := range []string{"00dc" + string(binary.LittleEndian.AppendUint32(nil, stream.MaxVideoFrameSize+1)), "00dc\x06\x00\x00\x00xx", "LIST\x06\x00\x00\x00xx"} {
 		if _, err := readAVIPacket(bufio.NewReader(strings.NewReader(wire))); err == nil {
@@ -66,9 +102,27 @@ func TestCapturePipeRejectsMalformedSizes(t *testing.T) {
 		}
 	}
 	for _, size := range []string{"0", "-1", "bad", "33554433", "7"} {
-		if _, err := readMultipartPacket(bufio.NewReader(strings.NewReader("Content-Length: " + size + "\r\n\r\nx"))); err == nil {
+		if _, err := readMultipartPacket(bufio.NewReader(strings.NewReader("--" + captureMultipartBoundary + "\r\nContent-Length: " + size + "\r\n\r\nx"))); err == nil {
 			t.Fatal("accepted malformed multipart packet", size)
 		}
+	}
+}
+
+func TestCapturePipeFirstFrameTimeoutIncludesStderr(t *testing.T) {
+	const diagnostic = "fixture: capture permission denied"
+	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "ivf" {
+		_, _ = os.Stderr.WriteString(diagnostic + "\n")
+		time.Sleep(20 * time.Second)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{autoAV1: true, av1: true})
+	args := []string{"-test.run=^TestCapturePipeFirstFrameTimeoutIncludesStderr$", "--", "ivf", "pipe:1"}
+	err := streamVideoProcess(ctx, os.Args[0], args, readAVIPacket, &recordingSampleWriter{}, 60)
+	if err == nil || !strings.Contains(err.Error(), "timed out before its first frame") ||
+		!strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("expected first-frame timeout with stderr, got %v", err)
 	}
 }
 

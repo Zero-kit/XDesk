@@ -41,6 +41,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.xdesk.mobile.ui.LocalUpdatePolicySession
 import com.xdesk.mobile.ui.UpdatePolicySession
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.jsonObject
@@ -207,6 +208,7 @@ class MainActivity : ComponentActivity() {
                 var localDeviceId by remember(current?.serverUrl, current?.userId) {
                     mutableStateOf(current?.takeIf { it.userId.isNotBlank() }?.let { prefsStore.getOrCreateDeviceId(it) }.orEmpty())
                 }
+                var sessionRejected by remember(current?.token) { mutableStateOf(false) }
                 LaunchedEffect(current) {
                     if (current != null && current.userId.isBlank()) {
                         try {
@@ -217,6 +219,8 @@ class MainActivity : ComponentActivity() {
                             session = identified
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
+                        } catch (_: SecurityException) {
+                            sessionRejected = true
                         } catch (_: Exception) {
                             // Existing sessions can still reconnect while the server is offline.
                         }
@@ -247,7 +251,7 @@ class MainActivity : ComponentActivity() {
                     health = if (current != null) api.fetchHealth(current.serverUrl).getOrNull() else null
                 }
 
-                LaunchedEffect(current?.serverUrl, current?.token, localDeviceId) {
+                LaunchedEffect(current?.serverUrl, current?.token, localDeviceId, shareState.sharing) {
                     if (current == null || localDeviceId.isBlank()) return@LaunchedEffect
                     val deviceId = localDeviceId
                     ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -256,6 +260,10 @@ class MainActivity : ComponentActivity() {
                             if (!registered) {
                                 val registration = api.registerMobileDevice(current, deviceId, allowRemote = shareState.sharing)
                                 ensureActive()
+                                if (registration.exceptionOrNull() is SecurityException) {
+                                    sessionRejected = true
+                                    return@repeatOnLifecycle
+                                }
                                 if (registration.exceptionOrNull() is MobileDeviceOwnershipConflict) {
                                     val replacement = prefsStore.getOrCreateDeviceId(current, replaceConflicting = true)
                                     if (replacement != deviceId) {
@@ -266,20 +274,25 @@ class MainActivity : ComponentActivity() {
                                 registered = registration.isSuccess
                             }
                             if (registered) {
-                                val retry = api.watchDeviceStatus(current, deviceId, onAccountSync = { revision, devicesChanged ->
-                                    runOnUiThread {
-                                        if (accountSync.matches(current.token)) {
-                                            accountSync.refresh(revision)
-                                            if (devicesChanged) deviceUpdateTick++
+                                val retry = try {
+                                    api.watchDeviceStatus(current, deviceId, onAccountSync = { revision, devicesChanged ->
+                                        runOnUiThread {
+                                            if (accountSync.matches(current.token)) {
+                                                accountSync.refresh(revision)
+                                                if (devicesChanged) deviceUpdateTick++
+                                            }
+                                        }
+                                    }) { privateDeviceId ->
+                                        runOnUiThread {
+                                            if (session?.token == current.token) {
+                                                if (privateDeviceId != null) pendingPrivacy = pendingPrivacy + privateDeviceId
+                                                deviceUpdateTick++
+                                            }
                                         }
                                     }
-                                }) { privateDeviceId ->
-                                    runOnUiThread {
-                                        if (session?.token == current.token) {
-                                            if (privateDeviceId != null) pendingPrivacy = pendingPrivacy + privateDeviceId
-                                            deviceUpdateTick++
-                                        }
-                                    }
+                                } catch (_: SecurityException) {
+                                    sessionRejected = true
+                                    return@repeatOnLifecycle
                                 }
                                 if (!retry) return@repeatOnLifecycle
                             }
@@ -350,14 +363,16 @@ class MainActivity : ComponentActivity() {
                             },
                         ) { innerPadding ->
                             val handleLogout = {
-                                shareConsent.pending = null
-                                ScreenShareService.stop(this@MainActivity)
-                                accountSync.bind(null)
-                                prefsStore.clearSession()
-                                session = null
+                                if (session?.token == current.token) {
+                                    shareConsent.pending = null
+                                    ScreenShareService.stop(this@MainActivity)
+                                    accountSync.bind(null)
+                                    prefsStore.clearSession()
+                                    session = null
+                                }
                             }
-                            LaunchedEffect(expiredSession, current.token) {
-                                if (expiredSession == current.token) {
+                            LaunchedEffect(expiredSession, sessionRejected, current.token) {
+                                if (expiredSession == current.token || sessionRejected) {
                                     handleLogout()
                                     Toast.makeText(this@MainActivity, msgText(R.string.account_sync_session_expired), Toast.LENGTH_LONG).show()
                                 }
@@ -417,6 +432,14 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
                                         onLogout = handleLogout,
+                                        onSignOut = {
+                                            handleLogout()
+                                            app.appScope.launch {
+                                                api.revokeCurrentSession(current).onFailure {
+                                                    Toast.makeText(app, app.getString(R.string.sign_out_revoke_failed), Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        },
                                         modifier = Modifier.padding(innerPadding),
                                     )
                                     else -> DevicesScreen(

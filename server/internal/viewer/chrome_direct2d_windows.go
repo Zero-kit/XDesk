@@ -47,7 +47,7 @@ func rgbaChrome(color uintptr) [4]float32 {
 }
 
 func beginWinChrome(dc uintptr, size winRect, bg uintptr) bool {
-	if chrome.unavailable || chrome.dc != 0 || dc == 0 {
+	if unsafe.Sizeof(uintptr(0)) != 8 || chrome.unavailable || chrome.dc != 0 || dc == 0 {
 		return false
 	}
 	if chrome.factory == nil {
@@ -179,7 +179,7 @@ func chromeRoundBox(dc uintptr, rc winRect, radius int32, fill, border uintptr, 
 		shape.rx = max(0, shape.rx-0.5)
 		shape.ry = max(0, shape.ry-0.5)
 		if brush := chromeColorBrush(border); brush != nil {
-			chrome.target.call(18, unsafe.Pointer(&shape), brush, math.Float32bits(1), 0)
+			chrome.target.callWithABI(18, chromeRoundBoxEntry, unsafe.Pointer(&shape), brush, math.Float32bits(1), 0)
 		}
 	}
 	return true
@@ -218,7 +218,7 @@ func chromeLine(dc uintptr, x, y, x2, y2, width int32, color uintptr) bool {
 	}
 	if brush := chromeColorBrush(color); brush != nil {
 		offset := float32(width%2) * 0.5
-		chrome.target.call(15, packedChromePoint(float32(x)+offset, float32(y)+offset),
+		chrome.target.callWithABI(15, chromeLineEntry, packedChromePoint(float32(x)+offset, float32(y)+offset),
 			packedChromePoint(float32(x2)+offset, float32(y2)+offset), brush, math.Float32bits(float32(width)), 0)
 	}
 	return true
@@ -254,7 +254,7 @@ func chromeFormat(dc uintptr, flags uintptr) *comObj {
 	if key.english {
 		locale = "en-US"
 	}
-	f, err := chrome.writer.object("CreateTextFormat", 15, unsafe.Pointer(&font.face[0]), 0, font.weight, 0, 5, math.Float32bits(float32(size)), unsafe.Pointer(utf16Ptr(locale)))
+	f, err := chrome.writer.objectWithABI("CreateTextFormat", 15, chromeTextFormatEntry, unsafe.Pointer(&font.face[0]), 0, font.weight, 0, 5, math.Float32bits(float32(size)), unsafe.Pointer(utf16Ptr(locale)))
 	if err != nil {
 		return nil
 	}
@@ -301,7 +301,7 @@ func measureChromeText(dc uintptr, text []uint16) (int32, bool) {
 		return 0, false
 	}
 	limit := math.Float32bits(16384)
-	layout, err := chrome.writer.object("CreateTextLayout", 18, unsafe.Pointer(&text[0]), len(text)-1, format, limit, limit)
+	layout, err := chrome.writer.objectWithABI("CreateTextLayout", 18, chromeTextLayoutEntry, unsafe.Pointer(&text[0]), len(text)-1, format, limit, limit)
 	if err != nil {
 		return 0, false
 	}

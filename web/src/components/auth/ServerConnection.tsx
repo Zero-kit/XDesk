@@ -9,6 +9,11 @@ import {
 } from "../../lib/platform";
 import { Button, Input, Switch } from "../ui";
 
+// Native windows bind their CSP to the saved server when the document loads.
+function scopedNetwork() {
+  return isTauriRuntime() && "__XDESK_SCOPED_NETWORK__" in window;
+}
+
 interface ServerConnectionProps {
   health: HealthInfo | null;
   checking: boolean;
@@ -83,8 +88,9 @@ export function ServerConnection({
       }
       result = pin
         ? await invokeTauriStrict<HealthInfo>("test_pinned_server_health", { url: target, certificateSha256: pin })
-        // Check the address directly with the browser's TLS validation before saving.
-        : await fetchHealth(controller.signal, target, { direct: true });
+        : scopedNetwork()
+          ? await invokeTauriStrict<HealthInfo>("test_server_health", { url: target })
+          : await fetchHealth(controller.signal, target, { direct: true });
     } catch (e) {
       if (probe.current === controller) {
         const invalidResponse = e instanceof ApiError || e === "invalid_health_response" ||
@@ -120,6 +126,12 @@ export function ServerConnection({
       const changed = target !== server || previousPin !== pin;
       if (changed) setStoredToken("");
       setCustomServerUrl(custom);
+      // Saving also repairs a stale native origin after storage migration.
+      // The current document keeps the previous CSP until it is reloaded.
+      if (scopedNetwork()) {
+        window.location.reload();
+        return;
+      }
       onVerified(result, changed);
       onEditingChange(false);
     } catch {

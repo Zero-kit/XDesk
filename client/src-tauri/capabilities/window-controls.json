@@ -1,0 +1,12 @@
+{
+  "identifier": "window-controls",
+  "windows": [
+    "main",
+    "tool-*",
+    "stream-*"
+  ],
+  "permissions": [
+    "window-controls",
+    "open-session-windows"
+  ]
+}

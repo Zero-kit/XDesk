@@ -435,6 +435,13 @@ export function App() {
     const token = getStoredToken();
     const current = () => token && token === getStoredToken() && syncServer === getServerBaseUrl();
     if (!current() || !localDeviceId || !hostConfig.allow_remote_control) throw new Error(tr("serviceLoginRequired"));
+    // Persist the locally approved draft before the service reads it. The
+    // explicit service start below replaces the usual background host sync.
+    if (config) {
+      if (!await hostSettingsStore.save(config, async () => {})) throw new Error(tr("saveFailed"));
+      await deviceUpdates.current;
+      if (!current()) throw new Error(tr("serviceLoginRequired"));
+    }
     const { name, os } = await localIdentity();
     if (!current()) throw new Error(tr("serviceLoginRequired"));
     const { device } = await registerDevice({ id: localDeviceId, name, os, version: APP_VERSION });
@@ -442,7 +449,7 @@ export function App() {
     const credential = await startHost(localDeviceId, name);
     if (!credential || !current()) throw new Error(tr("serviceNotReady"));
     const result = await invokeTauriStrict<WinServiceStatus>("install_windows_service", {
-      config, session: { serverUrl: syncServer, deviceId: localDeviceId, token: credential },
+      session: { serverUrl: syncServer, deviceId: localDeviceId, token: credential },
     });
     if (!current()) throw new Error(tr("serviceLoginRequired"));
     setServiceSyncFailed(false);

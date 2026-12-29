@@ -146,13 +146,34 @@ pub fn probe_windows_encoders(app: &tauri::AppHandle) -> Option<Vec<&'static str
     Some(available)
 }
 
-pub fn open_external_url_os(url: &str) -> Result<bool, String> {
-    let clean = url.trim();
-    if clean.chars().any(char::is_control)
-        || (!clean.starts_with("https://") && !clean.starts_with("http://"))
-    {
-        return Err("unsupported URL scheme".to_string());
+fn external_target(raw: &str) -> Option<tauri::Url> {
+    let url = tauri::Url::parse(raw).ok()?;
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return None;
     }
+    let repo = format!("/{}", crate::product::GITHUB_REPO);
+    let release = url.scheme() == "https" && url.host_str() == Some("github.com") && url.port().is_none()
+        && (url.path() == repo || url.path().starts_with(&format!("{repo}/releases/")));
+    let forward = url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+        && url.port() != Some(0) && url.path() == "/";
+    (release || forward).then_some(url)
+}
+
+#[test]
+fn external_links_are_limited_to_releases_and_local_forwards() {
+    let repo = format!("https://github.com/{}", crate::product::GITHUB_REPO);
+    assert!(external_target(&repo).is_some());
+    assert!(external_target(&format!("{repo}/releases/latest")).is_some());
+    assert!(external_target("http://127.0.0.1:8000").is_some());
+    assert!(external_target("http://127.0.0.1:8000/other").is_none());
+    assert!(external_target("https://github.com/example/else").is_none());
+    assert!(external_target("https://github.com@other.invalid/").is_none());
+    assert!(external_target("file:///tmp/test").is_none());
+}
+
+pub fn open_external_url_os(url: &str) -> Result<bool, String> {
+    let target = external_target(url).ok_or("unsupported URL")?;
+    let clean = target.as_str();
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")

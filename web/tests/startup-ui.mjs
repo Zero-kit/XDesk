@@ -266,7 +266,10 @@ try {
             return true;
           }
           if (command === "get_host_config") return defaults;
-          if (command === "update_host_config") defaults = args.config;
+          if (command === "update_host_config") {
+            if (window.denyGrant) throw new Error("permission_denied");
+            defaults = args.config;
+          }
           if (command === "get_windows_service_status") return service;
           if (command === "local_device_identity") return { id: "win-local", credential: "fixture" };
           if (command === "get_device_info") return { hostname: "Workstation", os: "windows", arch: "x64" };
@@ -279,6 +282,7 @@ try {
           }
           if (command === "install_windows_service") {
             window.installs.push(args);
+            window.appliedTerminal = defaults.allow_terminal;
             return service;
           }
           return null;
@@ -365,6 +369,20 @@ try {
       assert.deepEqual(await win.evaluate(() => window.starts.map(s => s.serviceSync)), ["restore", undefined]);
       // The SCM success alone cannot mark a host online.
       await win.getByText("Host offline", { exact: true }).waitFor();
+      const apply = win.getByRole("button", { name: "Apply and restart service", exact: true });
+      const confirm = win.getByRole("dialog").getByRole("button", { name: "Apply and restart", exact: true });
+      await win.getByRole("switch", { name: "Allow remote terminal" }).click();
+      await win.evaluate(() => { window.denyGrant = true; });
+      await apply.click();
+      await confirm.click();
+      await win.getByText(/Save failed/).first().waitFor();
+      assert.equal(await win.evaluate(() => window.installs.length), 1);
+      await win.evaluate(() => { window.denyGrant = false; });
+      await apply.click();
+      await confirm.click();
+      await win.waitForFunction(() => window.installs.length === 2);
+      assert.equal(await win.evaluate(() => window.appliedTerminal), true);
+      assert.equal(await win.evaluate(() => "config" in window.installs.at(-1)), false);
     } else {
       const toggle = win.getByRole("switch", { name: "Allow remote control from this account" });
       for (const allowed of [false, true]) {

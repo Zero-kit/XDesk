@@ -128,13 +128,9 @@ export function LocalHostPage({
     setSvcBusy(true);
     setSvcMsg({ text: tr("applyingServiceSettings"), tone: "info" });
     try {
-      const next = await onInstallService(config);
+      const next = await onInstallService(pending ? config : undefined);
       if (!next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
-      if (pending && await onChange(config) === false) {
-        setSvcMsg({ text: tr("saveFailed"), tone: "error" });
-        return;
-      }
       setDraft(current => {
         const remaining = { ...current };
         for (const key of Object.keys(draft) as (keyof LocalHostConfig)[]) {

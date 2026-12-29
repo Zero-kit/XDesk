@@ -1,5 +1,7 @@
 #[macro_use]
 mod i18n;
+mod desktop_access;
+mod desktop_network;
 mod launcher;
 mod local_files;
 mod tool_window;
@@ -19,7 +21,7 @@ pub mod system_ops;
 pub mod tray;
 pub mod updater;
 
-use config::{effective_server_url, load_host_config, edit_host_config, HostConfig};
+use config::{effective_server_url, load_host_config, HostConfig};
 use host_manager::{HostLaunchParams, HostProcessManager, WinServiceStatus};
 use macos_permissions::{
     virtual_gamepad_granted, check_permissions, open_privacy_settings, request_permission,
@@ -66,19 +68,27 @@ async fn diagnose_https_certificate(url: String) -> Result<Option<String>, Strin
 }
 
 #[tauri::command]
-fn set_custom_server_url(
-    bridge: State<'_, server_tls::PinnedServerBridge>,
+async fn set_custom_server_url(
+    app: tauri::AppHandle,
     url: Option<String>,
     certificate_sha256: Option<String>,
 ) -> Result<server_tls::ServerTlsState, String> {
-    let clean_custom = url
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| config::normalize_server_url(&s));
-    let cfg = config::try_edit_host_config(|current| {
-        config::save_server(current, clean_custom, certificate_sha256)
-    })?;
-    Ok(bridge.state_for(&cfg))
+    tauri::async_runtime::spawn_blocking(move || {
+        let custom = url.as_deref().map(str::trim)
+            .filter(|s| !s.is_empty()).map(config::normalize_server_url);
+        let before = load_host_config();
+        let mut next = before.clone();
+        config::save_server(&mut next, custom, certificate_sha256)?;
+        desktop_access::approve_server(&app, &before, &next)?;
+        let cfg = config::try_edit_host_config(|current| {
+            if *current != before {
+                return Err("settings_changed".into());
+            }
+            *current = next;
+            Ok(())
+        })?;
+        Ok(app.state::<server_tls::PinnedServerBridge>().state_for(&cfg))
+    }).await.map_err(|e| e.to_string())?
 }
 
 // The login window and port forwarding manager own separate parts of this file.
@@ -92,10 +102,18 @@ fn merge_host_settings(current: &mut HostConfig, mut incoming: HostConfig) {
 }
 
 #[tauri::command]
-async fn update_host_config(config: HostConfig) -> Result<(), String> {
+async fn update_host_config(app: tauri::AppHandle, config: HostConfig) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let before = load_host_config();
+        desktop_access::approve_changes(&app, &before, &config)?;
         config::save_with_startup(config.auto_start, || {
-            edit_host_config(|current| merge_host_settings(current, config)).map(|_| ())
+            config::try_edit_host_config(|current| {
+                if *current != before {
+                    return Err("settings_changed".into());
+                }
+                merge_host_settings(current, config);
+                Ok(())
+            }).map(|_| ())
         })
     }).await.map_err(|e| e.to_string())?
 }
@@ -140,7 +158,7 @@ async fn start_host_agent(
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<HostProcessManager>();
-        let mut cfg = load_host_config();
+        let cfg = load_host_config();
         if !cfg.allow_remote_control {
             manager.stop();
             return Ok(false);
@@ -150,10 +168,8 @@ async fn start_host_agent(
             .filter(|s| !s.is_empty())
             .map(|s| config::normalize_server_url(&s))
             .unwrap_or_else(|| effective_server_url(&cfg));
-        if cfg.custom_server_url.as_deref() != Some(server.as_str())
-            && server != config::baked_server_url()
-        {
-            cfg = edit_host_config(|current| current.custom_server_url = Some(server.clone()))?;
+        if server != effective_server_url(&cfg) || !token.starts_with("xdh1.") {
+            return Err("host_credential_required".into());
         }
         let server_pin = config::server_pin(&cfg, &server);
         let resource_dir = app.path().resource_dir().ok();
@@ -193,10 +209,12 @@ async fn get_windows_service_status() -> Result<WinServiceStatus, String> {
 #[tauri::command]
 async fn install_windows_service(
     app: tauri::AppHandle,
-    config: Option<HostConfig>,
     session: host_manager::ServiceSession,
 ) -> Result<WinServiceStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().install_windows_service(config, session))
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop_access::confirm_service(&app)?;
+        app.state::<HostProcessManager>().install_windows_service(session)
+    })
         .await.map_err(|e| e.to_string())?
 }
 
@@ -357,8 +375,11 @@ pub fn run() {
         .manage(port_forward::ForwardProcess::default())
         .manage(server_tls::PinnedServerBridge::default())
         .setup(|app| {
-            #[cfg(windows)]
             app.handle().plugin(tauri_plugin_dialog::init())?;
+            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .on_web_resource_request(desktop_network::policy(app.handle().clone()))
+                .initialization_script("window.__XDESK_SCOPED_NETWORK__ = true;")
+                .build()?;
             tauri::async_runtime::spawn_blocking(|| {
                 if let Err(error) = config::sync_auto_start(false) {
                     eprintln!("XDesk startup registration: {error}");
@@ -417,7 +438,7 @@ pub fn run() {
             sync_auto_start,
             set_custom_server_url,
             get_server_tls_state,
-            test_pinned_server_health, saved_server_pin,
+            desktop_network::test_server_health, test_pinned_server_health, saved_server_pin,
             diagnose_https_certificate,
             start_host_agent,
             host_agent_running,

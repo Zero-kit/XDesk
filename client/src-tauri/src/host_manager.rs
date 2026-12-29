@@ -255,7 +255,7 @@ impl HostProcessManager {
         }
     }
 
-    pub fn install_windows_service(&self, _config: Option<crate::config::HostConfig>, _session: ServiceSession) -> Result<WinServiceStatus, String> {
+    pub fn install_windows_service(&self, _session: ServiceSession) -> Result<WinServiceStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
             Err(crate::i18n::text("仅 Windows 支持系统服务模式", "Service mode requires Windows").to_string())
@@ -273,7 +273,9 @@ impl HostProcessManager {
                 .filter(|params| saved.allow_remote_control && _session.matches(params)
                     && crate::config::effective_server_url(&saved) == crate::config::normalize_server_url(&params.server_url))
                 .ok_or_else(|| crate::i18n::text("请先登录并开启「允许同账号控制本设备」后再安装系统服务", "Sign in and allow remote control from this account before installing the service").to_string())?;
-            if let Some(cfg) = _config {
+            // Only locally approved, persisted settings may reach the service.
+            {
+                let cfg = &saved;
                 params.allow_terminal = cfg.allow_terminal;
                 params.disable_files = cfg.disable_files;
                 params.launchers = cfg.launcher_args();

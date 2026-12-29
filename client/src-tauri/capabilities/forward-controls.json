@@ -1,0 +1,10 @@
+{
+  "identifier": "forward-controls",
+  "windows": [
+    "main",
+    "tool-port_forward-*"
+  ],
+  "permissions": [
+    "forward-controls"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "identifier": "stream-tools",
+  "windows": [
+    "main",
+    "stream-*",
+    "tool-workspace-*"
+  ],
+  "permissions": [
+    "stream-tools"
+  ]
+}

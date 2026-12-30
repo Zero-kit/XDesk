@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.6.4-dev.6",
+    "changes": [
+      "macOS 原生 Viewer 的系统关闭操作先确认，默认保持连接。确认面板沿用 Viewer 的主题和按钮样式。",
+      "记录 Viewer 窗口、父进程管道和串流会话的退出状态，并补充 QUIC 回退与文件续传的双机验收。Android 构建号为 53。"
+    ],
+    "summaryEn": "The native macOS Viewer asks before ending the session from the window close control and defaults to keeping the connection. The confirmation uses the Viewer theme. Adds Viewer lifecycle logging and records dual-machine QUIC fallback and file resume checks. Android build 53."
+  },
+  {
     "version": "0.6.4-dev.5",
     "changes": [
       "改进原生串流恢复。短暂的信令断开时保持已经建立的 QUIC 串流。检测到 Host 仍在编码但 Viewer 收不到视频时，尝试切换到 WebSocket 中继。",

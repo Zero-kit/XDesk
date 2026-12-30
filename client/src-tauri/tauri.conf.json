@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "XDesk",
-  "version": "0.6.4-dev.4",
+  "version": "0.6.4-dev.5",
   "identifier": "io.xdesk.client",
   "build": {
     "beforeDevCommand": "npm --prefix ../web run dev",
@@ -66,7 +66,7 @@
     },
     "windows": {
       "wix": {
-        "version": "0.6.51",
+        "version": "0.6.52",
         "template": "windows/main.wxs",
         "dialogImagePath": "installer-assets/wix-dialog.bmp",
         "bannerPath": "installer-assets/wix-banner.bmp",

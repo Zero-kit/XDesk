@@ -69,6 +69,18 @@ func TestWindowsHardwareOnly(t *testing.T) {
 	}
 }
 
+func TestAMDRotatedReadbackKeepsDemandModeBeforeRefresh(t *testing.T) {
+	base := DXGICandidates(60, 8000, false, false, false, false, 0, 0)
+	got := PrioritizeAMDReadback(base)
+	if len(got) != len(base)+1 || got[0].Name != amdH264Readback || got[1].Name != amdH264Readback+"_refresh" {
+		t.Fatalf("unexpected preferred candidates: %v", got[:2])
+	}
+	if !strings.Contains(strings.Join(got[0].Args, " "), "dup_frames=0,hwdownload") ||
+		!strings.Contains(strings.Join(got[1].Args, " "), "dup_frames=1,hwdownload") {
+		t.Fatal("only the refresh retry should duplicate frames")
+	}
+}
+
 func TestWindowsGraphicsCaptureUsesMonitorAndCursorSetting(t *testing.T) {
 	for _, showCursor := range []bool{false, true} {
 		grab := GraphicsCaptureSource(65539, 120, showCursor, true)

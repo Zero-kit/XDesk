@@ -148,11 +148,14 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 				return
 			}
 			s.rxCount.Add(1)
-			s.handleControlText(data)
+			s.handleControlTextFor(a, data)
 		},
-		func(_ error) {
-			if s.live(a) && !s.gotFirstFrame.Load() {
-				s.retryViaRelay.Store(true)
+		func(err error) {
+			if s.live(a) {
+				log.Printf("[transport] session=%s QUIC media connection ended error_type=%T", a.id, err)
+				if !s.gotFirstFrame.Load() {
+					s.retryViaRelay.Store(true)
+				}
 			}
 			s.reconnectAttempt(a, Localized("QUIC 连接已断开，正在自动重连...", "QUIC disconnected. Reconnecting…"))
 		},
@@ -215,6 +218,9 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 	s.connected.Store(true)
 	bound = true
 	s.modeMu.Unlock()
+	a.watch.mu.Lock()
+	a.watch.windowsQUIC = strings.EqualFold(s.cfg.DeviceOS, "windows")
+	a.watch.mu.Unlock()
 	a.watch.start(time.Now())
 	if s.probeReady != nil {
 		// A probe inherits the active capture. The host accepts stream

@@ -47,14 +47,21 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	relayURL := stream.RelayURL(a.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
 
-	conn, _, err := stream.WSDialerForURL(relayURL).DialContext(rootCtx, relayURL, hdr)
+	conn, response, err := stream.WSDialerForURL(relayURL).DialContext(rootCtx, relayURL, hdr)
 	if err != nil {
-		log.Printf("[ws-relay] host dial failed: %v", err)
+		status := 0
+		if response != nil {
+			status = response.StatusCode
+		}
+		log.Printf("[ws-relay] host dial failed session=%q mode=%s status=%d reason=%s", env.SessionID, mode, status, stream.WSFailure(err))
 		return
 	}
 
 	secure, err := relaywire.Connect(rootCtx, conn, scope+"/"+env.SessionID, true, key)
 	if err != nil {
+		if headless {
+			log.Printf("[ws-relay] host handshake failed session=%q mode=%s reason=%s", env.SessionID, mode, stream.WSFailure(err))
+		}
 		conn.Close()
 		return
 	}
@@ -122,8 +129,11 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	go func() {
 		writeBin := func(msg []byte) bool {
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return secure.WriteMessage(websocket.BinaryMessage, msg) == nil
-
+			err := secure.WriteMessage(websocket.BinaryMessage, msg)
+			if err != nil && headless && sessCtx.Err() == nil {
+				log.Printf("[ws-relay] host write ended session=%q mode=%s reason=%s", env.SessionID, mode, stream.WSFailure(err))
+			}
+			return err == nil
 		}
 		for {
 			// Control and audio must not wait behind a backlog of pictures.
@@ -185,6 +195,9 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	for {
 		_, data, err := read()
 		if err != nil {
+			if headless && sessCtx.Err() == nil {
+				log.Printf("[ws-relay] host read ended session=%q mode=%s reason=%s", env.SessionID, mode, stream.WSFailure(err))
+			}
 			a.retirePeer(slot)
 			return
 		}

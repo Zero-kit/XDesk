@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,10 +23,12 @@ func allowWSOrigin(r *http.Request) bool {
 }
 
 type Message struct {
-	SyncRev int64  `json:"sync_rev,omitempty"`
-	Scope   string `json:"scope,omitempty"`
-	Type    string `json:"type"`
-	Purpose string `json:"purpose,omitempty"`
+	SyncRev        int64  `json:"sync_rev,omitempty"`
+	Scope          string `json:"scope,omitempty"`
+	QUICResume     bool   `json:"quic_resume,omitempty"`
+	ResumedSession string `json:"resumed_session_id,omitempty"`
+	Type           string `json:"type"`
+	Purpose        string `json:"purpose,omitempty"`
 
 	From               string          `json:"from,omitempty"`
 	To                 string          `json:"to,omitempty"`
@@ -78,6 +81,10 @@ type peer struct {
 	activeMode     string
 	activeAudit    *controllerAudit
 	candidateOf    *controllerAudit
+	quicHost       *peer
+	resumeUntil    time.Time
+	quicResume     bool
+	writeFailed    atomic.Bool
 	lastHBSig      string
 	conn           *websocket.Conn
 	sendCh         chan []byte
@@ -241,23 +248,23 @@ func (h *Hub) DisconnectSession(userID, sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	var toClose []*websocket.Conn
+	var toClose []*peer
 	h.mu.RLock()
 	if room := h.rooms[userID]; room != nil {
 		for _, p := range room.hosts {
 			if p.sessionID == sessionID {
-				toClose = append(toClose, p.conn)
+				toClose = append(toClose, p)
 			}
 		}
 		for _, p := range room.controllers {
 			if p.sessionID == sessionID {
-				toClose = append(toClose, p.conn)
+				toClose = append(toClose, p)
 			}
 		}
 	}
 	h.mu.RUnlock()
-	for _, conn := range toClose {
-		_ = conn.Close()
+	for _, p := range toClose {
+		h.revokeSignalPeer(p)
 	}
 }
 
@@ -275,23 +282,23 @@ func (h *Hub) DisconnectHost(userID, deviceID string) {
 
 // DisconnectUser closes all active signaling sockets for userID except keepSessionID (if non-empty).
 func (h *Hub) DisconnectUser(userID, keepSessionID string) {
-	var toClose []*websocket.Conn
+	var toClose []*peer
 	h.mu.RLock()
 	if room := h.rooms[userID]; room != nil {
 		for _, p := range room.hosts {
 			if keepSessionID == "" || p.sessionID != keepSessionID {
-				toClose = append(toClose, p.conn)
+				toClose = append(toClose, p)
 			}
 		}
 		for _, p := range room.controllers {
 			if keepSessionID == "" || p.sessionID != keepSessionID {
-				toClose = append(toClose, p.conn)
+				toClose = append(toClose, p)
 			}
 		}
 	}
 	h.mu.RUnlock()
-	for _, conn := range toClose {
-		_ = conn.Close()
+	for _, p := range toClose {
+		h.revokeSignalPeer(p)
 	}
 }
 
@@ -386,6 +393,15 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	quicResume := role == "controller" && mobileDeviceID == "" && query.Get("quic_resume") == "1" &&
+		!query.Has("ticket") && query.Get("assistance") != "1"
+	resumePeer, resumeSession := query.Get("resume_peer"), query.Get("resume_session")
+	resuming := resumePeer != "" || resumeSession != ""
+	if resuming && (!quicResume || resumePeer == "" || resumeSession == "") {
+		http.Error(w, `{"error":"invalid_resume"}`, http.StatusBadRequest)
+		return
+	}
+
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -418,6 +434,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		assistance:     query.Get("assistance") == "1",
 		sourceDevice:   sourceDevice,
 		remoteIP:       wsClientIP(r),
+		quicResume:     quicResume,
 		conn:           conn,
 		sendCh:         make(chan []byte, 64),
 		done:           make(chan struct{}),
@@ -428,23 +445,35 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		p.terminalAvailable = toolHint(query["terminal"])
 	}
 
-	// Queue the greeting before registration can enqueue a device update or offer.
-	welcome, _ := json.Marshal(Message{
-		Type: "ws.ready",
-
-		To:       p.id,
-		DeviceID: deviceID,
-	})
-	h.trySend(p, welcome)
-
-	h.registerPeer(p)
-	defer h.unregisterPeer(p)
+	if resuming && !h.resumeQUICSignal(p, resumePeer, resumeSession) {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, ""), time.Now().Add(time.Second))
+		_ = conn.Close()
+		return
+	}
+	if !resuming {
+		// Queue the greeting before registration can enqueue a device update.
+		welcome, _ := json.Marshal(Message{Type: "ws.ready", To: p.id, DeviceID: deviceID, QUICResume: quicResume})
+		h.trySend(p, welcome)
+		h.registerPeer(p)
+	}
+	parked := false
+	defer func() {
+		if !parked {
+			h.unregisterPeer(p)
+		}
+	}()
+	if quicResume {
+		if _, err := h.authMgr.VerifyRequestToken(r, role); err != nil {
+			p.stop()
+			return
+		}
+	}
 	// Close the race between checking the credential and publishing this peer.
 	if role == "host" && !h.store.HostGrantActive(claims.UserID, deviceID, claims.SessionID) {
 		_ = conn.Close()
 		return
 	}
-	expiry := time.AfterFunc(time.Until(p.expires), func() { _ = conn.Close() })
+	expiry := time.AfterFunc(time.Until(p.expires), p.stop)
 	defer expiry.Stop()
 
 	if role == "host" {
@@ -459,7 +488,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go h.writeLoop(p)
-	h.readLoop(p)
+	parked = h.parkQUICSignal(p, h.readLoop(p))
 }
 
 func (h *Hub) registerPeer(p *peer) {
@@ -506,13 +535,14 @@ func (h *Hub) unregisterPeer(p *peer) {
 				delete(h.metrics, key)
 				h.clearPreviewLocked(key)
 			}
-		} else {
+		} else if room.controllers[p.id] == p {
 			delete(room.controllers, p.id)
 		}
 		if len(room.hosts) == 0 && len(room.controllers) == 0 {
 			delete(h.rooms, p.userID)
 		}
 	}
+	h.retireQUICSignalLocked(p)
 	h.closePeerRelaysLocked(p)
 	h.mu.Unlock()
 
@@ -543,18 +573,20 @@ func (h *Hub) writeLoop(p *peer) {
 		case msg := <-p.sendCh:
 			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := p.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				p.writeFailed.Store(stream.WSFailure(err) != "")
 				return
 			}
 		case <-ticker.C:
 			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := p.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				p.writeFailed.Store(stream.WSFailure(err) != "")
 				return
 			}
 		}
 	}
 }
 
-func (h *Hub) readLoop(p *peer) {
+func (h *Hub) readLoop(p *peer) error {
 	p.conn.SetReadLimit(512 * 1024)
 	_ = p.conn.SetReadDeadline(time.Now().Add(65 * time.Second))
 	p.conn.SetPongHandler(func(string) error {
@@ -565,7 +597,12 @@ func (h *Hub) readLoop(p *peer) {
 	for {
 		_, data, err := p.conn.ReadMessage()
 		if err != nil {
-			return
+			return err
+		}
+		select {
+		case <-p.done:
+			return net.ErrClosed
+		default:
 		}
 		_ = p.conn.SetReadDeadline(time.Now().Add(65 * time.Second))
 
@@ -703,6 +740,15 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		return
 	}
 
+	if msg.Type == "quic.answer" && sender.role == "host" && target.quicResume {
+		h.mu.Lock()
+		room := h.rooms[sender.userID]
+		if room != nil && room.hosts[sender.deviceID] == sender && room.controllers[target.id] == target &&
+			target.auditTargetID == sender.deviceID && target.auditSessionID == msg.SessionID && target.activeMode == "QUIC 直连" {
+			target.quicHost = sender
+		}
+		h.mu.Unlock()
+	}
 	if msg.Type == "host.disconnect" || (sender.role == "host" && msg.Type == "rtc.hangup") {
 		h.mu.Lock()
 		room := h.rooms[sender.userID]
@@ -710,6 +756,7 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 			room.hosts[sender.deviceID] == sender && room.controllers[target.id] == target && msg.SessionID != "" &&
 			target.auditSessionID == msg.SessionID && target.auditTargetID == sender.deviceID
 		if valid {
+			target.quicHost = nil
 			h.closePeerRelaysLocked(target)
 		}
 		if valid && target.candidateOf != nil {

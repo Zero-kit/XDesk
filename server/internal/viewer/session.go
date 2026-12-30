@@ -473,7 +473,10 @@ func (s *Session) runAttempt() error {
 	}
 
 	wsURL := stream.ControllerSignalURL(s.cfg.ServerURL)
-	conn, err := stream.DialSignaling(s.ctx, wsURL, s.cfg.Token)
+	if s.handover != nil || s.candidateFor != "" {
+		wsURL += "&quic_resume=1"
+	}
+	conn, welcome, err := stream.DialSignalingWithWelcome(s.ctx, wsURL, s.cfg.Token)
 	if err != nil {
 		if rejection := dialRejection(err); rejection != nil {
 			return rejection
@@ -487,8 +490,8 @@ func (s *Session) runAttempt() error {
 		return nil
 	}
 	s.ws = conn
-	stop := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
-	defer stop()
+	stop := s.stopSignalWithContext(conn)
+	defer func() { stop() }()
 	s.wsMu.Unlock()
 
 	mode := s.preferredTransport()
@@ -517,7 +520,18 @@ func (s *Session) runAttempt() error {
 			if s.ctx.Err() != nil {
 				return nil
 			}
-			return err
+			next, rejection := s.resumeQUICSignaling(a, wsURL, conn, welcome, err)
+			if rejection != nil {
+				return rejection
+			}
+			if next == nil {
+				return err
+			}
+			stop()
+			conn = next
+			stop = s.stopSignalWithContext(conn)
+			read = stream.NewWSReader(conn)
+			continue
 		}
 		select {
 		case <-s.reconnectCh:

@@ -94,9 +94,15 @@ func (g *desktopGPU) open(ctx context.Context, fps, kbps int, id uint32) error {
 		return e
 	}
 	g.keep(g.dup)
-	var desc [9]uint32 // DXGI_OUTDUPL_DESC, including unrotated DXGI_MODE_DESC
+	var desc [9]uint32 // DXGI_OUTDUPL_DESC, including desktop DXGI_MODE_DESC
 	g.dup.Call(7, unsafe.Pointer(&desc))
 	g.w, g.h = desc[0], desc[1]
+	// AcquireNextFrame returns the unrotated surface, even when ModeDesc
+	// reports the rotated desktop dimensions. Keep rotation metadata for the viewer.
+	switch desc[7] { // DXGI_MODE_ROTATION
+	case 2, 4: // DXGI_MODE_ROTATION_ROTATE90 / ROTATE270
+		g.w, g.h = g.h, g.w
+	}
 	if g.w == 0 || g.h == 0 || g.w%2 != 0 || g.h%2 != 0 {
 		return fmt.Errorf("unsupported 4:2:0 dimensions %dx%d", g.w, g.h)
 	}
@@ -138,11 +144,9 @@ func (g *desktopGPU) open(ctx context.Context, fps, kbps int, id uint32) error {
 }
 
 func (g *desktopGPU) setupSourceFormat(format uint32) error {
-	// Cache only on the GPU. DXGI owns the acquired texture until ReleaseFrame.
-	// Note: BindFlags=0x20|0x08 bypasses AMD's E_INVALIDARG (0x80070057) but
-	// produces 1 KB solid-black frames in VideoProcessorBlt on AMD Radeon;
-	// keep SRV(8) so AMD falls back cleanly to the FFmpeg hardware pipeline.
-	tex := d3d11Texture2DDesc{Width: g.w, Height: g.h, MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1, BindFlags: 8}
+	// Only CopyResource and the video processor use this GPU texture. An
+	// unbound default-usage texture is valid for a processor input view.
+	tex := d3d11Texture2DDesc{Width: g.w, Height: g.h, MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1}
 	src, e := g.dev.GetObject("CreateTexture2D(desktop)", 5, unsafe.Pointer(&tex), 0)
 	if e != nil {
 		return e

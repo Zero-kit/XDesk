@@ -214,6 +214,11 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 		}
 		return encode.Rank(candidates[i].Name, preference, last) < encode.Rank(candidates[j].Name, preference, last)
 	})
+	if !graphicsCapture && !preferHEVC && !ctrl.AV1 && !ctrl.Chroma444 &&
+		d.vendor == 0x1002 && (rotation == 90 || rotation == 270) &&
+		(preference == "" || preference == "auto" || preference == "amf") {
+		candidates = encode.PrioritizeAMDReadback(candidates)
+	}
 	probeStarted := time.Now()
 	for _, cand := range candidates {
 		if cand.AV1 != ctrl.AV1 || locked && cand.HEVC != preferHEVC {

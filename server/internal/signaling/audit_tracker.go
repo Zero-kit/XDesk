@@ -175,7 +175,7 @@ func (h *Hub) logControllerDisconnect(p *peer, reason string) {
 // candidates and the old leg of a successful handover.
 func (p *peer) finishAudit(reason string) *store.AuditLog {
 	owner, mode := p.activeAudit, p.activeMode
-	p.activeAudit, p.candidateOf = nil, nil
+	p.activeAudit, p.candidateOf, p.quicHost = nil, nil, nil
 	p.auditSessionID, p.auditTargetID, p.activeMode = "", "", ""
 	if owner == nil {
 		return nil

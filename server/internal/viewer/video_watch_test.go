@@ -112,3 +112,57 @@ func TestVideoWatchDecodePresentLatency(t *testing.T) {
 		t.Fatalf("expected reset decodePresent count=0, got %+v", dec)
 	}
 }
+
+func TestWindowsQUICWatchdogAwaitsCaptureModeAndStillRecoversPendingVideo(t *testing.T) {
+	start := time.Unix(2000, 0)
+	w := videoWatch{windowsQUIC: true}
+	w.show(start)
+	if w.next(start.Add(3*time.Second)) != 1 || w.next(start.Add(6*time.Second)) != 0 ||
+		w.next(start.Add(10*time.Second)) != 2 || w.next(start.Add(15*time.Second)) != 3 {
+		t.Fatal("unknown mode must allow a snapshot without suppressing recovery indefinitely")
+	}
+	w.show(start)
+	w.mu.Lock()
+	w.captureModeKnown, w.demandOnly = true, true
+	w.mu.Unlock()
+	afterIdle := start.Add(time.Minute)
+	if w.next(afterIdle) != 0 {
+		t.Fatal("a static demand-driven desktop must not reconnect")
+	}
+	w.packet(afterIdle)
+	if w.next(afterIdle.Add(time.Second)) != 1 || w.next(afterIdle.Add(6*time.Second)) != 2 ||
+		w.next(afterIdle.Add(10*time.Second)) != 3 {
+		t.Fatal("demand-driven capture must still recover a real presentation stall")
+	}
+}
+
+func TestWindowsQUICWatchdogUsesFreshEncoderReportsWhenVideoStops(t *testing.T) {
+	start := time.Unix(2000, 0)
+	w := videoWatch{windowsQUIC: true, demandOnly: true, captureModeKnown: true}
+	w.show(start)
+	// An in-flight or stale report must not cut a quiet desktop off.
+	w.hostEncoded(start.Add(time.Second))
+	idle := start.Add(time.Minute)
+	if got := w.next(idle); got != 0 {
+		t.Fatalf("idle desktop: unexpected action %d", got)
+	}
+	for second := 0; second <= 11; second++ {
+		now := idle.Add(time.Duration(second) * time.Second)
+		w.hostEncoded(now)
+		want := 0
+		switch second {
+		case 3:
+			want = 1
+		case 10:
+			want = reconnectHostVideoSilent
+		}
+		if got := w.next(now); got != want {
+			t.Fatalf("after %ds of encoder output without video: action %d, want %d", second, got, want)
+		}
+	}
+	w.packet(idle.Add(12 * time.Second))
+	w.show(idle.Add(12 * time.Second))
+	if got := w.next(idle.Add(time.Minute)); got != 0 {
+		t.Fatalf("fresh frame followed by idle: unexpected action %d", got)
+	}
+}

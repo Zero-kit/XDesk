@@ -57,6 +57,29 @@ type Candidate struct {
 	Args []string
 }
 
+const amdH264Readback = "ddagrab+hwdownload+h264_amf_vbr"
+
+// Rotated AMD outputs can reject direct BGRA submission. Try the NV12
+// readback path first, with a separate retry for a quiet desktop that
+// supplies too few frames to initialize the encoder.
+func PrioritizeAMDReadback(candidates []Candidate) []Candidate {
+	for i, original := range candidates {
+		if original.Name != amdH264Readback {
+			continue
+		}
+		refresh := original
+		refresh.Name += "_refresh"
+		refresh.Args = slices.Clone(original.Args)
+		for j, arg := range refresh.Args {
+			if strings.HasPrefix(arg, "ddagrab=") {
+				refresh.Args[j] = strings.Replace(arg, ":dup_frames=0,", ":dup_frames=1,", 1)
+				return slices.Concat([]Candidate{original, refresh}, candidates[:i], candidates[i+1:])
+			}
+		}
+	}
+	return candidates
+}
+
 func buildFFmpegEncoderArgs(gopStr, brStr, bufStr string, isHEVC bool) (
 	amfArgs func(string) []string,
 	amfMinArgs func(string) []string,
@@ -357,7 +380,7 @@ func WindowsCandidates(fps, bitrateKbps int, preferHEVC, preferAV1, chroma444 bo
 	}
 	all = append(all,
 		Candidate{
-			Name: "ddagrab+hwdownload+h264_amf_vbr",
+			Name: amdH264Readback,
 			HEVC: false,
 			Args: []string{
 				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",

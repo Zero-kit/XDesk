@@ -40,6 +40,7 @@ export function useHeadlessSession({
   const relayWsRef = useRef<SecureRelay | null>(null);
   const sessionIdRef = useRef("");
   const handshake = useRef<{ timer: ReturnType<typeof setTimeout>; controller: AbortController }>();
+  const retryTimer = useRef<ReturnType<typeof setTimeout>>();
   const [sender] = useState(() => new RelaySender());
   const decoderRef = useRef(new TextDecoder());
 
@@ -48,6 +49,8 @@ export function useHeadlessSession({
   }, [sender]);
 
   const cleanup = useCallback(() => {
+    clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
     clearTimeout(handshake.current?.timer);
     handshake.current?.controller.abort();
     handshake.current = undefined;
@@ -67,7 +70,7 @@ export function useHeadlessSession({
     }
   }, [deviceId]);
 
-  const connect = useCallback(() => {
+  const dial = useCallback(function dial(retryAvailable: boolean) {
     cleanup();
     setStatus("connecting");
     setError("");
@@ -117,9 +120,11 @@ export function useHeadlessSession({
         const url = `${getWsBaseUrl()}/ws/relay?session_id=${encodeURIComponent(sid)}&role=controller&ticket=${encodeURIComponent(res.ticket)}`;
         const ws = new SecureRelay(url, initialMode + "/" + sid, key);
         relayWsRef.current = ws;
+        let relayOpened = false;
 
         ws.onopen = () => {
           if (relayWsRef.current !== ws) return;
+          relayOpened = true;
           const requested = sock.send({
             type: "relay.request",
             to: deviceId,
@@ -171,6 +176,16 @@ export function useHeadlessSession({
 
         ws.onerror = (authentication) => {
           if (relayWsRef.current !== ws) return;
+          console.warn("[ws-relay] controller transport error", {
+            session: sid, mode: initialMode, stage: relayOpened ? "open" : "upgrade", authentication: !!authentication,
+          });
+          // No offer was sent before onopen. Retry a transient upgrade failure
+          // once with a fresh ticket and session, without replaying tool work.
+          if (retryAvailable && initialMode === "files" && !relayOpened && !authentication) {
+            cleanup();
+            retryTimer.current = setTimeout(() => dial(false), 350);
+            return;
+          }
           setStatus("error");
           setError(() => tr(authentication ? "pairMismatch" : "relayConnectionFailed"));
           cleanup();
@@ -207,6 +222,8 @@ export function useHeadlessSession({
 
     sock.connect();
   }, [cleanup, deviceId, initialMode, sendCtrl]);
+
+  const connect = useCallback(() => dial(true), [dial]);
 
   useEffect(() => {
     connect();

@@ -137,8 +137,10 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
 void xdeskShowShadcnSubmenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items);
 void xdeskDismissShadcnMenu(void);
 void xdeskDismissShadcnConfirm(void);
+BOOL xdeskShadcnConfirmVisible(void);
 BOOL xdeskShadcnMenuContainsPointer(void);
 void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void));
+void xdeskShowShadcnConfirmDefaultCancel(NSWindow *parentWindow, NSString *title, NSString *message, NSString *cancelTitle, NSString *confirmTitle, void (^onCancel)(void), void (^onConfirm)(void));
 
 @interface XDeskMetricsCardView : NSView
 - (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh hdr10:(BOOL)hdr10;

@@ -18,6 +18,7 @@
 
 @interface XDeskViewerController : NSObject <NSWindowDelegate, NSMenuDelegate>
 @property (nonatomic, strong) NSWindow *window;
+@property (nonatomic, copy) NSString *closeSource;
 @property (nonatomic, strong) XDeskVideoView *videoView;
 @property (nonatomic, strong) XDeskTitleBar *titleBar;
 @property (nonatomic, strong) XDeskPassthroughBox *toolbarBackdrop;
@@ -357,7 +358,33 @@
         xdeskViewerSaveWindowState((int)llround(f.origin.x), (int)llround(f.origin.y), (int)llround(f.size.width), (int)llround(f.size.height), self.window.isZoomed ? 1 : 0);
     }
 }
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (xdeskShadcnConfirmVisible()) return NO;
+    NSEvent *event = NSApp.currentEvent;
+    NSLog(@"[viewer-lifecycle] event=window_close_requested app_event=%ld", event ? (long)event.type : -1L);
+
+    __weak typeof(self) weakSelf = self;
+    xdeskShowShadcnConfirmDefaultCancel(
+        sender,
+        XDText(@"关闭串流窗口？", @"Close the stream window?"),
+        XDText(@"关闭窗口会断开当前连接。", @"Closing this window ends the current connection."),
+        XDText(@"保持连接", @"Keep connection"),
+        XDText(@"断开连接", @"Disconnect"),
+        ^{
+            NSLog(@"[viewer-lifecycle] event=window_close_cancelled");
+            [weakSelf.window makeKeyAndOrderFront:nil];
+        },
+        ^{
+            weakSelf.closeSource = @"window_close_confirmed";
+            [weakSelf.window close];
+        }
+    );
+    return NO;
+}
 - (void)windowWillClose:(NSNotification *)notification {
+    NSEvent *event = NSApp.currentEvent;
+    NSLog(@"[viewer-lifecycle] event=window_will_close source=%@ app_event=%ld",
+        self.closeSource ?: @"unknown", event ? (long)event.type : -1L);
     [self saveCurrentWindowGeometry];
     xdeskDismissShadcnMenu();
     xdeskDismissShadcnConfirm();
@@ -368,6 +395,7 @@
         subtype:0 data1:0 data2:0] atStart:NO];
 }
 - (void)disconnectAndClose:(id)sender {
+    self.closeSource = [sender isKindOfClass:[NSMenuItem class]] ? @"disconnect_menu" : @"disconnect_button";
     [self.window close];
 }
 - (void)requestQuality:(const char *)quality fps:(int)fps {
@@ -1468,6 +1496,7 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
 
 void xdesk_viewer_close(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        gController.closeSource = @"context_cancelled";
         [gController.window close];
     });
 }

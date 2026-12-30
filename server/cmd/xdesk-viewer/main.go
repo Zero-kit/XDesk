@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -97,14 +99,25 @@ func main() {
 		os.Exit(2)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, cancel := context.WithCancelCause(signalCtx)
+	defer cancel(nil)
 	managed := os.Getenv("XDESK_PARENT_PIPE") == "1"
+	log.Printf("[viewer-lifecycle] pid=%d parent_pid=%d event=started managed=%t", os.Getpid(), os.Getppid(), managed)
 	if managed {
 		go func() {
 			var b [1]byte
-			_, _ = os.Stdin.Read(b[:])
-			cancel()
+			n, err := os.Stdin.Read(b[:])
+			reason := "parent_pipe_read_error"
+			switch {
+			case n > 0:
+				reason = "parent_pipe_message"
+			case errors.Is(err, io.EOF):
+				reason = "parent_pipe_eof"
+			}
+			log.Printf("[viewer-lifecycle] pid=%d parent_pid=%d event=%s", os.Getpid(), os.Getppid(), reason)
+			cancel(errors.New(reason))
 		}()
 	}
 	endpointKey, err := viewerAccessKey(ctx, *serverURL, *token, *deviceID, managed)
@@ -216,14 +229,16 @@ func main() {
 	})
 
 	go func() {
-		if err := sess.Start(ctx); err != nil && ctx.Err() == nil {
+		err := sess.Start(ctx)
+		log.Printf("[viewer-lifecycle] pid=%d event=session_return error_type=%T context_cause=%v", os.Getpid(), err, context.Cause(ctx))
+		if err != nil && ctx.Err() == nil {
 			log.Printf("[viewer] session stopped: %v", err)
 			viewer.SetNativeStatus(viewer.Localized("连接已断开: ", "Disconnected: ")+err.Error(), "\x00")
 		}
 	}()
-
 	title := fmt.Sprintf("XDesk — %s", *deviceName)
 	viewer.RunNativeUI(ctx, title, sess)
+	log.Printf("[viewer-lifecycle] pid=%d event=native_ui_return context_cause=%v", os.Getpid(), context.Cause(ctx))
 	sess.Close()
 }
 

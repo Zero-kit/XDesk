@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -44,6 +45,10 @@ type relayPeer struct {
 	conn          *websocket.Conn
 	userID        string
 	authSessionID string
+	sessionID     string
+	role          string
+	connectionID  uint64
+	openedAt      time.Time
 	hiCh          chan relayMsg
 	bulkCh        chan relayMsg
 	videoCh       chan relayMsg
@@ -51,26 +56,42 @@ type relayPeer struct {
 	doneCh        chan struct{}
 	queued        atomic.Int64
 	once          sync.Once
+	endOnce       sync.Once
 }
 
-func newRelayPeer(conn *websocket.Conn, userID, authSessionID string) *relayPeer {
-	p := &relayPeer{
+var relayConnectionID atomic.Uint64
+
+func newRelayPeer(conn *websocket.Conn, userID, authSessionID, sessionID, role string) *relayPeer {
+	return &relayPeer{
 		conn:          conn,
 		userID:        userID,
 		authSessionID: authSessionID,
+		sessionID:     sessionID,
+		role:          role,
+		connectionID:  relayConnectionID.Add(1),
+		openedAt:      time.Now(),
 		hiCh:          make(chan relayMsg, wsRelayHiQueueCap),
 		bulkCh:        make(chan relayMsg, wsRelayBulkQueueCap),
 		videoCh:       make(chan relayMsg, wsRelayVideoQueueCap),
 		doneCh:        make(chan struct{}),
 	}
-	go p.writeLoop()
-	return p
 }
 
 var traceRelayStats = os.Getenv("XDESK_RECOVERY_STATS") == "1"
 
+// Record at most one cause per socket, before closing it and waking its reader.
+func (p *relayPeer) logEnd(stage, reason string) {
+	p.endOnce.Do(func() {
+		if reason != "" {
+			log.Printf("[ws-relay] connection ending session=%q role=%s conn=%d stage=%s reason=%s age_ms=%d queued_bytes=%d hi_depth=%d bulk_depth=%d video_depth=%d",
+				p.sessionID, p.role, p.connectionID, stage, reason, time.Since(p.openedAt).Milliseconds(), p.queued.Load(), len(p.hiCh), len(p.bulkCh), len(p.videoCh))
+		}
+	})
+}
+
 func (p *relayPeer) close() {
 	p.once.Do(func() {
+		p.logEnd("", "")
 		if traceRelayStats {
 			st := p.video.Stats()
 			if st.Dwell.Count > 0 || st.Dropped > 0 {
@@ -96,16 +117,20 @@ func (p *relayPeer) requestKeyframe(refresh stream.RelayRefresh) {
 	p.enqueueClass(websocket.BinaryMessage, []byte{relaywire.Feedback, byte(refresh)}, nil, relaywire.Feedback, 0)
 }
 
-func (p *relayPeer) enqueueClass(msgType int, data []byte, sender *relayPeer, lane, flags byte) bool {
+// Enqueue methods return an empty string on success and a close reason on failure.
+func (p *relayPeer) enqueueClass(msgType int, data []byte, sender *relayPeer, lane, flags byte) string {
 	if p.isClosed() {
-		return false
+		return "peer_closed"
 	}
 	if lane == relaywire.Video {
 		msg := relayMsg{msgType: msgType, data: data, at: time.Now(), sender: sender}
 		if refresh := p.video.PushClassified(p.videoCh, &p.queued, msg, flags&relaywire.Key != 0, flags&relaywire.Independent != 0, flags&relaywire.Disposable != 0); refresh != stream.RelayOK && sender != nil {
 			sender.requestKeyframe(refresh)
 		}
-		return !p.isClosed()
+		if p.isClosed() {
+			return "peer_closed"
+		}
+		return ""
 	}
 
 	if lane == relaywire.Ordered {
@@ -118,27 +143,33 @@ func (p *relayPeer) enqueueClass(msgType int, data []byte, sender *relayPeer, la
 	n := int64(len(data))
 	if p.queued.Add(n) > wsRelayMaxQueued {
 		p.queued.Add(-n)
-		return false
+		return "queue_bytes_limit"
 	}
 	select {
 	case <-p.doneCh:
 		p.queued.Add(-n)
-		return false
+		return "peer_closed"
 	case targetCh <- relayMsg{msgType: msgType, data: data}:
-		return true
+		return ""
 	default:
 		p.queued.Add(-n)
-		return false
+		if lane == relaywire.Bulk {
+			return "bulk_queue_full"
+		}
+		return "high_queue_full"
 	}
 }
 
 // Tool sessions and desktop file transfers must preserve packet order.
-func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) bool {
+func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) string {
 	if msgType != websocket.BinaryMessage || len(data) == 0 || len(data) > wsRelayCtrlReadMax {
-		return false
+		return "invalid_ordered_frame"
 	}
-	if p.isClosed() || (sender != nil && sender.isClosed()) {
-		return false
+	if p.isClosed() {
+		return "peer_closed"
+	}
+	if sender != nil && sender.isClosed() {
+		return "sender_closed"
 	}
 	n := int64(len(data))
 	msg := relayMsg{msgType: msgType, data: data}
@@ -155,7 +186,7 @@ func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) 
 	if reserved {
 		select {
 		case p.bulkCh <- msg:
-			return true
+			return ""
 		default:
 		}
 	}
@@ -171,25 +202,29 @@ func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) 
 		for !reserved {
 			select {
 			case <-senderDone:
-				return false
+				return "sender_closed"
 			case <-p.doneCh:
-				return false
+				return "peer_closed"
 			case <-deadline.C:
-				return false
+				return "ordered_bytes_timeout"
 			case <-retry.C:
 				reserved = reserve()
 			}
 		}
 	}
+	var reason string
 	select {
 	case p.bulkCh <- msg:
-		return true
+		return ""
 	case <-senderDone:
+		reason = "sender_closed"
 	case <-p.doneCh:
+		reason = "peer_closed"
 	case <-deadline.C:
+		reason = "ordered_queue_timeout"
 	}
 	p.queued.Add(-n)
-	return false
+	return reason
 }
 
 func (p *relayPeer) writeMsg(msg relayMsg) bool {
@@ -204,8 +239,16 @@ func (p *relayPeer) writeMsg(msg relayMsg) bool {
 	} else {
 		p.queued.Add(-int64(len(msg.data)))
 	}
+	return p.write("write_message", msg.msgType, msg.data)
+}
+
+func (p *relayPeer) write(stage string, kind int, data []byte) bool {
 	_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return p.conn.WriteMessage(msg.msgType, msg.data) == nil
+	if err := p.conn.WriteMessage(kind, data); err != nil {
+		p.logEnd(stage, stream.WSFailure(err))
+		return false
+	}
+	return true
 }
 
 func (p *relayPeer) writeLoop() {
@@ -241,8 +284,7 @@ func (p *relayPeer) writeLoop() {
 				return
 			}
 		case <-ticker.C:
-			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := p.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if !p.write("write_ping", websocket.PingMessage, nil) {
 				return
 			}
 		}
@@ -264,16 +306,18 @@ func (s *wsRelaySession) markReady() {
 	})
 }
 
-func (s *wsRelaySession) closeBoth() {
+func (s *wsRelaySession) closeBoth(reason string) {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		h := s.host
 		c := s.controller
 		s.mu.Unlock()
 		if h != nil {
+			h.logEnd("policy", reason)
 			h.close()
 		}
 		if c != nil {
+			c.logEnd("policy", reason)
 			c.close()
 		}
 	})
@@ -327,7 +371,7 @@ func (r *WSRelay) DisconnectSession(userID, authSessionID string) {
 	}
 	r.mu.Unlock()
 	for _, sess := range toClose {
-		sess.closeBoth()
+		sess.closeBoth("auth_session_revoked")
 	}
 }
 
@@ -349,7 +393,7 @@ func (r *WSRelay) DisconnectUser(userID, keepSessionID string) {
 	}
 	r.mu.Unlock()
 	for _, sess := range toClose {
-		sess.closeBoth()
+		sess.closeBoth("user_sessions_revoked")
 	}
 }
 
@@ -388,8 +432,12 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
-	expiry := time.AfterFunc(time.Until(time.Unix(claims.ExpiresAt, 0)), func() { _ = conn.Close() })
+	me := newRelayPeer(conn, claims.UserID, claims.SessionID, sessionID, role)
+	defer me.close()
+	expiry := time.AfterFunc(time.Until(time.Unix(claims.ExpiresAt, 0)), func() {
+		me.logEnd("policy", "token_expired")
+		_ = conn.Close()
+	})
 	defer expiry.Stop()
 	if !forward {
 		// Existing controllers open this WebSocket before requesting relay over signaling.
@@ -403,6 +451,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			case <-req.Context().Done():
 				return
 			case <-timer.C:
+				me.logEnd("pair", "authorization_wait_timeout")
 				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "relay authorization required"), time.Now().Add(time.Second))
 				return
 			case <-ticker.C:
@@ -414,6 +463,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		go func() {
 			select {
 			case <-desktopDone:
+				me.logEnd("policy", "desktop_authorization_ended")
 				_ = conn.Close()
 			case <-finished:
 			}
@@ -430,7 +480,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		return nil
 	})
 
-	me := newRelayPeer(conn, claims.UserID, claims.SessionID)
+	go me.writeLoop()
 	key := relayRouteKey{user: claims.UserID, session: sessionID}
 	pairTimeout := wsRelayPairTimeout
 	if strings.HasPrefix(sessionID, "assist_") {
@@ -455,6 +505,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	sess.mu.Unlock()
 	r.mu.Unlock()
 	if displaced != nil {
+		displaced.logEnd("pair", fmt.Sprintf("replaced_by_conn=%d", me.connectionID))
 		displaced.close()
 	}
 
@@ -468,7 +519,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		sess.mu.Unlock()
 		r.mu.Unlock()
 		if current {
-			sess.closeBoth()
+			sess.closeBoth("")
 		} else {
 			me.close()
 		}
@@ -482,6 +533,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		case <-sess.readyCh:
 			timer.Stop()
 		case <-timer.C:
+			me.logEnd("pair", "peer_wait_timeout")
 			return
 		case <-me.doneCh:
 			timer.Stop()
@@ -492,19 +544,13 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	log.Printf("[ws-relay] paired session=%s role=%s user=%s", sessionID, role, claims.UserID)
+	log.Printf("[ws-relay] paired session=%s role=%s user=%s conn=%d", sessionID, role, claims.UserID, me.connectionID)
 	toolSession := strings.HasPrefix(sessionID, "hl_")
 
 	for {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
-			if toolSession && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				if closeErr, ok := err.(*websocket.CloseError); ok {
-					log.Printf("[ws-relay] tool connection closed session=%s role=%s code=%d", sessionID, role, closeErr.Code)
-				} else {
-					log.Printf("[ws-relay] tool read failed session=%s role=%s err=%v", sessionID, role, err)
-				}
-			}
+			me.logEnd("read", stream.WSFailure(err))
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
@@ -514,24 +560,39 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			sender, peer = peer, sender
 		}
 		sess.mu.Unlock()
-		ok := sender == me && peer != nil && msgType == websocket.BinaryMessage && relaywire.Valid(data)
-		if ok {
-			if toolSession {
-				ok = (data[0] == relaywire.Hello || data[0] == relaywire.Confirm || data[0] == relaywire.Control || data[0] == relaywire.Bulk || data[0] == relaywire.Ordered) && peer.enqueueOrdered(msgType, data, sender)
+		lane := -1
+		var reason string
+		switch {
+		case sender != me:
+			reason = "sender_replaced"
+		case peer == nil:
+			reason = "peer_missing"
+		case msgType != websocket.BinaryMessage || !relaywire.Valid(data):
+			reason = "invalid_frame"
+		default:
+			lane = int(data[0])
+			if !toolSession {
+				reason = peer.enqueueClass(msgType, data, sender, data[0], data[1])
 			} else {
-				ok = peer.enqueueClass(msgType, data, sender, data[0], data[1])
-			}
-		}
-		if !ok {
-			if toolSession {
-				var queued int64
-				if peer != nil {
-					queued = peer.queued.Load()
+				switch data[0] {
+				case relaywire.Hello, relaywire.Confirm, relaywire.Control, relaywire.Bulk, relaywire.Ordered:
+					reason = peer.enqueueOrdered(msgType, data, sender)
+				default:
+					reason = "invalid_tool_lane"
 				}
-				log.Printf("[ws-relay] tool forwarding failed session=%s role=%s peer_present=%t frame_type=%d frame_bytes=%d queued_bytes=%d",
-					sessionID, role, peer != nil, msgType, len(data), queued)
 			}
-			return
 		}
+		if reason == "" {
+			continue
+		}
+		var peerID uint64
+		var peerQueued int64
+		if peer != nil {
+			peerID = peer.connectionID
+			peerQueued = peer.queued.Load()
+		}
+		me.logEnd("forward", fmt.Sprintf("%s peer_conn=%d lane=%d frame_type=%d frame_bytes=%d peer_queued_bytes=%d",
+			reason, peerID, lane, msgType, len(data), peerQueued))
+		return
 	}
 }

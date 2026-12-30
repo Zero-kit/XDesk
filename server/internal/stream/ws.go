@@ -1,10 +1,38 @@
 package stream
 
 import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+// WSFailure describes abnormal closure without logging peer-provided text.
+// An empty result means the socket was shut down normally or locally.
+func WSFailure(err error) string {
+	var closeErr *websocket.CloseError
+	var netErr net.Error
+	switch {
+	case err == nil, errors.Is(err, net.ErrClosed):
+		return ""
+	case errors.As(err, &closeErr):
+		if closeErr.Code == websocket.CloseNormalClosure || closeErr.Code == websocket.CloseGoingAway {
+			return ""
+		}
+		return fmt.Sprintf("close_code=%d", closeErr.Code)
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected_eof"
+	case errors.Is(err, io.EOF):
+		return "eof"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	default:
+		return fmt.Sprintf("error_type=%T", err)
+	}
+}
 
 // NewWSReader installs the ping handler once per connection, not once per
 // video frame or mouse report. Only the connection's reader invokes the

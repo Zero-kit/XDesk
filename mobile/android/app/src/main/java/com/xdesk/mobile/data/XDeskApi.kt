@@ -126,12 +126,18 @@ class XDeskApi(
     private var cachedPin: ServerPin? = null
     private var cachedPinnedClient: OkHttpClient? = null
 
+    private fun evictIdleConnections(client: OkHttpClient) {
+        // Closing an idle TLS socket can write close_notify. OkHttp's worker
+        // executor keeps that network operation off Compose's main thread.
+        baseClient.dispatcher.executorService.execute { client.connectionPool.evictAll() }
+    }
+
     private fun clientFor(url: HttpUrl): OkHttpClient {
         if (!url.isHttps) return cleartextClient
         return synchronized(tlsLock) {
             val pin = serverPin()
             if (pin != cachedPin) {
-                cachedPinnedClient?.connectionPool?.evictAll()
+                cachedPinnedClient?.let(::evictIdleConnections)
                 cachedPinnedClient = pin?.let { buildPinnedClient(baseClient, it) }
                 cachedPin = pin
             }
@@ -227,7 +233,7 @@ class XDeskApi(
             } ?: Result.failure(SocketTimeoutException("XDesk health check timed out"))
         } finally {
             if (draft && pin != null && activeClient !== baseClient) {
-                activeClient.connectionPool.evictAll()
+                evictIdleConnections(activeClient)
             }
         }
     }

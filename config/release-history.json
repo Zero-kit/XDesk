@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.6.4-dev.4",
+    "changes": [
+      "增加 WebSocket 桌面中继断链诊断。服务端记录连接一侧、关闭阶段和原因，帮助区分信令关闭、连接替换、写入失败与转发队列背压。原生查看器记录 WebSocket 读取结束，便于和服务端日志对照。",
+      "Android 构建号为 51。"
+    ],
+    "summaryEn": "Adds desktop WebSocket relay disconnect diagnostics. The server records the connection side, close stage, and reason, and the native viewer logs when its WebSocket read ends. Android build 51."
+  },
+  {
     "version": "0.6.4-dev.3",
     "changes": [
       "同账号连接改为在本机确认一次用途。请同步升级服务端和两端客户端，旧主机完成本机确认前保持离线。升级前请备份数据和配置，本版使用 SQLite 结构 8。",

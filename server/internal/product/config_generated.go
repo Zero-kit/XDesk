@@ -2,7 +2,7 @@
 
 package product
 
-const Version = "0.6.4-dev.5"
+const Version = "0.6.4-dev.6"
 const DefaultServerURL = "http://localhost:8080"
 const MaxTransferFileMB = 512
 const FileChunkBytes = 32768

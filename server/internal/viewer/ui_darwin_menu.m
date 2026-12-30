@@ -376,23 +376,34 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
 }
 
 @interface XDeskKeyPanel : NSPanel
+@property (nonatomic, copy) void (^onEscape)(void);
 @end
 
 @implementation XDeskKeyPanel
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return NO; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.onEscape && [event.charactersIgnoringModifiers isEqualToString:@"\033"]) {
+        self.onEscape();
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
 @end
 
 @interface XDeskShadcnConfirmTarget : NSObject
 @property (nonatomic, strong) NSPanel *panel;
 @property (nonatomic, copy) void (^onConfirm)(void);
+@property (nonatomic, copy) void (^onCancel)(void);
 @end
 
 static XDeskShadcnConfirmTarget *gConfirmTarget = nil;
 
 @implementation XDeskShadcnConfirmTarget
 - (void)cancelAction:(id)sender {
+    void (^fn)(void) = self.onCancel;
     [self closeDialog];
+    if (fn) fn();
 }
 - (void)confirmAction:(id)sender {
     void (^fn)(void) = self.onConfirm;
@@ -412,7 +423,11 @@ void xdeskDismissShadcnConfirm(void) {
     [gConfirmTarget closeDialog];
 }
 
-void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void)) {
+BOOL xdeskShadcnConfirmVisible(void) {
+    return gConfirmTarget.panel.isVisible;
+}
+
+static void showShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *safeCancelTitle, NSString *confirmTitle, BOOL danger, void (^onCancel)(void), void (^onConfirm)(void)) {
     if (!parentWindow) return;
     xdeskDismissShadcnConfirm();
 
@@ -421,7 +436,7 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
     NSRect pf = parentWindow.frame;
     NSRect frame = NSMakeRect(NSMidX(pf) - w * 0.5, NSMidY(pf) - h * 0.5, w, h);
 
-    NSPanel *panel = [[XDeskKeyPanel alloc] initWithContentRect:frame
+    XDeskKeyPanel *panel = [[XDeskKeyPanel alloc] initWithContentRect:frame
                                                       styleMask:NSWindowStyleMaskBorderless
                                                         backing:NSBackingStoreBuffered
                                                           defer:NO];
@@ -434,6 +449,7 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
     XDeskShadcnConfirmTarget *target = [XDeskShadcnConfirmTarget new];
     target.panel = panel;
     target.onConfirm = onConfirm;
+    target.onCancel = onCancel;
     gConfirmTarget = target;
 
     NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
@@ -468,18 +484,34 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
     [box addSubview:mLbl];
 
     CGFloat okWidth = XDUseEnglish() ? 120.0 : 74.0;
-    NSButton *cancelBtn = makeChromeBtn(XDText(@"取消", @"Cancel"), NSMakeRect(w - 98 - okWidth, 16, 70, 30), target, @selector(cancelAction:));
+    CGFloat cancelWidth = safeCancelTitle ? (XDUseEnglish() ? 120.0 : 86.0) : 70.0;
+    NSButton *cancelBtn = makeChromeBtn(safeCancelTitle ?: XDText(@"取消", @"Cancel"), NSMakeRect(w - 28 - okWidth - cancelWidth, 16, cancelWidth, 30), target, @selector(cancelAction:));
     styleActionButton(cancelBtn, NO, dark);
-    cancelBtn.keyEquivalent = @"\033";
+    cancelBtn.keyEquivalent = safeCancelTitle ? @"\r" : @"\033";
     [box addSubview:cancelBtn];
 
     NSButton *okBtn = makeChromeBtn(confirmTitle ?: XDText(@"确认", @"Confirm"), NSMakeRect(w - 20 - okWidth, 16, okWidth, 30), target, @selector(confirmAction:));
     styleActionButton(okBtn, danger, dark);
-    okBtn.keyEquivalent = @"\r";
+    okBtn.keyEquivalent = safeCancelTitle ? @"" : @"\r";
     [box addSubview:okBtn];
 
     panel.animationBehavior = NSWindowAnimationBehaviorNone;
     panel.contentView = box;
+    if (safeCancelTitle) {
+        __weak XDeskShadcnConfirmTarget *weakTarget = target;
+        panel.onEscape = ^{ [weakTarget cancelAction:nil]; };
+        panel.defaultButtonCell = cancelBtn.cell;
+        panel.initialFirstResponder = cancelBtn;
+    }
     xdeskAnimatePanelEntry(box);
     [panel makeKeyAndOrderFront:nil];
+    if (safeCancelTitle) [panel makeFirstResponder:cancelBtn];
+}
+
+void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void)) {
+    showShadcnConfirm(parentWindow, title, message, nil, confirmTitle, danger, nil, onConfirm);
+}
+
+void xdeskShowShadcnConfirmDefaultCancel(NSWindow *parentWindow, NSString *title, NSString *message, NSString *cancelTitle, NSString *confirmTitle, void (^onCancel)(void), void (^onConfirm)(void)) {
+    showShadcnConfirm(parentWindow, title, message, cancelTitle, confirmTitle, YES, onCancel, onConfirm);
 }

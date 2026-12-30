@@ -24,8 +24,8 @@ const fixture = await buildFixture(`
       },
     });
     const queue = {
-      tasks: [{ id: "file", name: "test.txt", source: {path: "/test.txt"}, state: "completed" }],
-      limit: 0, finished: () => true, setRate() {},
+      tasks: [{ id: "file", name: "test.txt", source: {path: "/test.txt"}, state: "transferring", bytes: 512, total: 1024 }],
+      limit: 0, finished: () => false, setRate() {},
     };
     const device = {
       id: "remote", name: "${deviceName}", os: "darwin",

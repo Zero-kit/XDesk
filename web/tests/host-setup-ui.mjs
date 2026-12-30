@@ -39,12 +39,13 @@ try {
         if (command === "get_host_config") return JSON.parse(localStorage.getItem("savedRole")) ?? config;
         if (command === "update_host_config") localStorage.setItem("savedRole", JSON.stringify(args.config));
         if (command === "local_device_identity") return { id: "local", credential: "fixture" };
-        if (command === "get_macos_permissions") return window.grants;
+        // Native IPC returns a snapshot of permissions on every response.
+        if (command === "get_macos_permissions") return structuredClone(window.grants);
         if (command === "open_macos_privacy_settings") window.pane = args.kind;
         if (command === "request_macos_permission") {
           window.requests.push(args.kind);
           if (args.kind === "both") window.grants.screen_recording = true;
-          return window.grants;
+          return structuredClone(window.grants);
         }
         if (command === "host_agent_running") return true;
         if (command === "start_host_agent") { window.starts++; return true; }

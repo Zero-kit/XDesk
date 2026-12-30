@@ -66,7 +66,7 @@
     },
     "windows": {
       "wix": {
-        "version": "0.6.49",
+        "version": "0.6.50",
         "template": "windows/main.wxs",
         "dialogImagePath": "installer-assets/wix-dialog.bmp",
         "bannerPath": "installer-assets/wix-banner.bmp",

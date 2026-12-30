@@ -76,8 +76,14 @@ def verify_preview(preview, tag, repo):
     if not re.fullmatch(re.escape(tag) + r"-dev\.[1-9][0-9]*", preview):
         raise ValueError(f"Verified-From must name a {tag}-dev.N tag")
     commit = git("rev-parse", "--verify", f"refs/tags/{preview}^{{commit}}").strip()
-    if commit not in git("rev-list", "--first-parent", "origin/dev").splitlines():
-        raise ValueError(f"{preview} is not on the first-parent history of dev")
+    # Published preview tags from before the dev history cleanup still point
+    # to their original commits. Accept the matching release tree on dev.
+    releases = git("rev-list", "--first-parent", "origin/dev").splitlines()
+    if commit not in releases and not any(
+        git("rev-parse", f"{head}^{{tree}}").strip() == git("rev-parse", f"{commit}^{{tree}}").strip()
+        for head in releases
+    ):
+        raise ValueError(f"{preview} has no matching release tree on dev")
     published = gh("release", "view", preview, "--repo", repo, "--json", "tagName,isDraft,isPrerelease")
     if published != {"tagName": preview, "isDraft": False, "isPrerelease": True}:
         raise ValueError(f"{preview} must be a public prerelease")

@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.6.4-dev.5",
+    "changes": [
+      "改进原生串流恢复。短暂的信令断开时保持已经建立的 QUIC 串流。检测到 Host 仍在编码但 Viewer 收不到视频时，尝试切换到 WebSocket 中继。",
+      "修复 Windows 旋转屏幕的采集尺寸与部分 AMD 编码器出画问题。",
+      "独立文件管理在 WebSocket 建连前遇到短暂故障时重试一次，并增加诊断日志。Android 构建号为 52。"
+    ],
+    "summaryEn": "Keeps active QUIC streams running during brief signaling outages and switches to WebSocket when the host is encoding but video stops arriving. Fixes rotated Windows display capture and an AMD encoder startup issue. Retries transient file manager connection failures once before the WebSocket upgrade. Android build 52."
+  },
+  {
     "version": "0.6.4-dev.4",
     "changes": [
       "增加 WebSocket 桌面中继断链诊断。服务端记录连接一侧、关闭阶段和原因，帮助区分信令关闭、连接替换、写入失败与转发队列背压。原生查看器记录 WebSocket 读取结束，便于和服务端日志对照。",

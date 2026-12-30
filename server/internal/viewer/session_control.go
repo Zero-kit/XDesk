@@ -16,6 +16,10 @@ import (
 )
 
 func (s *Session) handleControlText(raw []byte) {
+	s.handleControlTextFor(s.attempt.Load(), raw)
+}
+
+func (s *Session) handleControlTextFor(a *attempt, raw []byte) {
 	var pkt struct {
 		TS                int64                     `json:"ts"`
 		AudioFailed       bool                      `json:"audio_failed"`
@@ -32,6 +36,7 @@ func (s *Session) handleControlText(raw []byte) {
 		TargetKbps        int                       `json:"target_kbps"`
 		EncoderKbps       int                       `json:"encoder_kbps"`
 		Capture           *int                      `json:"capture_fps"`
+		Encode            *int                      `json:"encode_fps"`
 		Send              *int                      `json:"send_fps"`
 		OS                string                    `json:"os"`
 		Quality           string                    `json:"quality"`
@@ -161,6 +166,9 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "stream.metrics" {
+		if pkt.Encode != nil && *pkt.Encode > 0 && s.live(a) && !s.hidden.Load() {
+			a.watch.hostEncoded(time.Now())
+		}
 		s.modeMu.Lock()
 		s.hostAudioFailed = pkt.AudioFailed
 		s.hostSendKbps = -1
@@ -245,9 +253,12 @@ func (s *Session) handleControlText(raw []byte) {
 				s.cb.OnChroma444(pkt.Requested444, pkt.Chroma444)
 			}
 		}
-		w := &s.attempt.Load().watch
+		w := &a.watch
 		w.mu.Lock()
-		w.demandOnly = strings.Contains(pkt.Pipeline, "ddagrab")
+		if pkt.Pipeline != "" {
+			w.captureModeKnown = true
+			w.demandOnly = strings.Contains(pkt.Pipeline, "ddagrab") && !strings.HasSuffix(pkt.Pipeline, "_refresh)")
+		}
 		w.idleRefresh = strings.HasPrefix(pkt.Pipeline, "ScreenCaptureKit + VideoToolbox")
 		w.failed = pkt.Error != ""
 		if w.failed {

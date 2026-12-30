@@ -407,6 +407,9 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	}
 	claims, err := r.authMgr.VerifyRequestToken(req, role)
 	if err != nil {
+		if traceRelayStats && strings.HasPrefix(sessionID, "hl_") && len(sessionID) <= 128 {
+			log.Printf("[ws-relay] upgrade rejected session=%q role=%s reason=unauthorized", sessionID, role)
+		}
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
@@ -423,6 +426,9 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			desktopDone = r.AuthorizeDesktop(claims.UserID, claims.SessionID, sessionID, role)
 		}
 		if r.AuthorizeDesktop == nil || (role == "host" && desktopDone == nil) {
+			if strings.HasPrefix(sessionID, "hl_") && len(sessionID) <= 128 {
+				log.Printf("[ws-relay] upgrade rejected session=%q role=%s reason=invalid_relay_session", sessionID, role)
+			}
 			http.Error(w, `{"error":"invalid_relay_session"}`, http.StatusForbidden)
 			return
 		}
@@ -430,6 +436,9 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 
 	conn, err := r.upgrader.Upgrade(w, req, nil)
 	if err != nil {
+		if strings.HasPrefix(sessionID, "hl_") && len(sessionID) <= 128 {
+			log.Printf("[ws-relay] upgrade rejected session=%q role=%s reason=websocket_upgrade_failed", sessionID, role)
+		}
 		return
 	}
 	me := newRelayPeer(conn, claims.UserID, claims.SessionID, sessionID, role)
@@ -449,6 +458,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		for desktopDone == nil {
 			select {
 			case <-req.Context().Done():
+				me.logEnd("pair", "request_ended_before_authorization")
 				return
 			case <-timer.C:
 				me.logEnd("pair", "authorization_wait_timeout")
@@ -540,6 +550,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			return
 		case <-req.Context().Done():
 			timer.Stop()
+			me.logEnd("pair", "request_ended_before_peer_joined")
 			return
 		}
 	}
@@ -550,7 +561,11 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	for {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
-			me.logEnd("read", stream.WSFailure(err))
+			reason := stream.WSFailure(err)
+			if toolSession && websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+				reason = "peer_sent_close"
+			}
+			me.logEnd("read", reason)
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))

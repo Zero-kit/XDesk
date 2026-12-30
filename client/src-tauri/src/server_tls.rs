@@ -479,7 +479,13 @@ async fn handle_bridge_connection(
     }
     let mut upstream = match connect_bridge_tls(&target).await {
         Ok(stream) => stream,
-        Err(_) => {
+        Err(error) => {
+            if is_ws {
+                eprintln!(
+                    "[server-tls] websocket bridge upstream connection failed kind={:?}",
+                    error.kind()
+                );
+            }
             reject(&mut client, "502 Bad Gateway").await;
             return Ok(());
         }
@@ -491,7 +497,13 @@ async fn handle_bridge_connection(
     })
     .await??;
     if is_ws {
-        tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
+        if let Err(error) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
+            eprintln!(
+                "[server-tls] websocket bridge forwarding failed kind={:?}",
+                error.kind()
+            );
+            return Err(error);
+        }
     } else {
         let remaining = (request.content_len - request.prefix.len()) as u64;
         if copy_http(&mut (&mut client).take(remaining), &mut upstream).await? != remaining {

@@ -24,16 +24,28 @@ func (e *SignalingHTTPError) Unwrap() error { return e.cause }
 // DialSignaling returns a connection only after both peers have completed the
 // signaling handshake. No heartbeat, offer or application command may precede ws.ready.
 func DialSignaling(ctx context.Context, endpoint, token string) (*websocket.Conn, error) {
+	conn, _, err := DialSignalingWithWelcome(ctx, endpoint, token)
+	return conn, err
+}
+
+type SignalWelcome struct {
+	Type           string `json:"type"`
+	To             string `json:"to"`
+	QUICResume     bool   `json:"quic_resume"`
+	ResumedSession string `json:"resumed_session_id"`
+}
+
+func DialSignalingWithWelcome(ctx context.Context, endpoint, token string) (*websocket.Conn, SignalWelcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	header := http.Header{"Authorization": {"Bearer " + token}}
 	conn, response, err := WSDialerForURL(endpoint).DialContext(ctx, endpoint, header)
 	if err != nil {
 		if response == nil {
-			return nil, err
+			return nil, SignalWelcome{}, err
 		}
 		defer response.Body.Close()
-		return nil, &SignalingHTTPError{StatusCode: response.StatusCode, cause: err}
+		return nil, SignalWelcome{}, &SignalingHTTPError{StatusCode: response.StatusCode, cause: err}
 	}
 
 	// A proxy can complete the upgrade without forwarding the greeting.
@@ -43,20 +55,17 @@ func DialSignaling(ctx context.Context, endpoint, token string) (*websocket.Conn
 	if !stop() || err != nil {
 		_ = conn.Close()
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, SignalWelcome{}, ctx.Err()
 		}
-		return nil, err
+		return nil, SignalWelcome{}, err
 	}
-	var ready struct {
-		Type string `json:"type"`
-		To   string `json:"to"`
-	}
+	var ready SignalWelcome
 	if kind != websocket.TextMessage || json.Unmarshal(raw, &ready) != nil || ready.Type != "ws.ready" || strings.TrimSpace(ready.To) == "" {
 		_ = conn.Close()
-		return nil, ErrProtocolMismatch
+		return nil, SignalWelcome{}, ErrProtocolMismatch
 	}
 	conn.SetReadLimit(0)
-	return conn, nil
+	return conn, ready, nil
 }
 
 // RelayTool returns the tool scope shared by the hub and desktop host.

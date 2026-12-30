@@ -118,7 +118,12 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			log.Printf("[transport] host session=%s candidate promoted via %s", ps.recoveryID, route)
 			// A probing controller can discard control snapshots before
 			// switching to this channel. Report the current state again.
-			go a.sendCurrentPrivacy(ps)
+			go func() {
+				a.sendCurrentPrivacy(ps)
+				if ps.quicConn != nil {
+					a.publishCaptureState(ps, nil)
+				}
+			}()
 			if displayChanged {
 				a.sendDisplayList(ps)
 			}

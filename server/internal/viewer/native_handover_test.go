@@ -83,6 +83,15 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 	promoted := make(chan struct{}, 1)
 	standby := make(chan bool, 4)
 	frames := make(chan byte, 8)
+	type relayInput struct {
+		Session string
+		Kind    string `json:"type"`
+		Key     uint16 `json:"vk"`
+		KeyDown bool   `json:"down"`
+		Button  int    `json:"btn"`
+		BtnDown bool   `json:"dn"`
+	}
+	inputs := make(chan relayInput, 8)
 	upgrader := websocket.Upgrader{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
@@ -191,6 +200,14 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 				continue
 			}
 			switch packet.Type {
+			case "key", "mb":
+				var input relayInput
+				if err := json.Unmarshal(data[1:], &input); err != nil {
+					t.Error(err)
+					return
+				}
+				input.Session = r.URL.Query().Get("session_id")
+				inputs <- input
 			case "relay.ping":
 				pong, _ := json.Marshal(map[string]any{"type": "relay.pong", "ts": packet.TS})
 				send(append([]byte{3}, pong...))
@@ -339,6 +356,28 @@ func testNativeRelayHandover(t *testing.T, hevc, stall, retire bool) {
 			}
 		case <-time.After(1500 * time.Millisecond):
 			t.Fatal("unexpected reconnect backoff after retiring a live relay")
+		}
+		root.VideoPresented()
+		root.SetViewOnly(false)
+		root.SendKey(0x41, true)
+		root.SendKey(0x41, false)
+		root.SendMouseButton(0, true, 0.5, 0.5)
+		root.SendMouseButton(0, false, 0.5, 0.5)
+		wsSession := root.attempt.Load().id
+		for _, want := range []relayInput{
+			{Session: wsSession, Kind: "key", Key: 0x41, KeyDown: true},
+			{Session: wsSession, Kind: "key", Key: 0x41},
+			{Session: wsSession, Kind: "mb", BtnDown: true},
+			{Session: wsSession, Kind: "mb"},
+		} {
+			select {
+			case got := <-inputs:
+				if got != want {
+					t.Fatalf("replacement relay input = %+v, want %+v", got, want)
+				}
+			case <-ctx.Done():
+				t.Fatalf("replacement relay did not receive input %+v", want)
+			}
 		}
 		return
 	}

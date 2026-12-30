@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"log"
 	"sync"
 	"time"
 
@@ -10,15 +11,17 @@ import (
 // Track presentation independently of transport readiness. DDAgrab can be
 // silent indefinitely when the desktop is static (dup_frames=0).
 type videoWatch struct {
-	freezes                                uint64
-	frozen                                 time.Duration
-	decodePresent                          stream.LatencyWindow
-	mu                                     sync.Mutex
-	last, pendingSince                     time.Time
-	shown                                  int // consumed by the stats loop
-	stage                                  int
-	presented, demandOnly, pending, failed bool
-	idleRefresh                            bool
+	freezes                                 uint64
+	frozen                                  time.Duration
+	decodePresent                           stream.LatencyWindow
+	mu                                      sync.Mutex
+	last, pendingSince, lastPacket, stageAt time.Time
+	encodeSince, lastEncodeReport           time.Time
+	shown                                   int // consumed by the stats loop
+	stage                                   int
+	presented, demandOnly, pending, failed  bool
+	idleRefresh                             bool
+	windowsQUIC, captureModeKnown           bool
 }
 
 func (w *videoWatch) start(now time.Time) {
@@ -39,7 +42,8 @@ func (w *videoWatch) resume(now time.Time) {
 	if w.pending {
 		w.pendingSince = now
 	}
-	w.stage = 0
+	w.stage, w.stageAt = 0, time.Time{}
+	w.encodeSince, w.lastEncodeReport = time.Time{}, time.Time{}
 }
 
 // Resuming a stopped capture must produce a fresh keyframe, including
@@ -50,6 +54,7 @@ func (w *videoWatch) expectFrame(now time.Time) {
 	w.last, w.stage = now, 0
 	w.pendingSince = now
 	w.pending, w.presented, w.failed = true, false, false
+	w.encodeSince, w.lastEncodeReport = time.Time{}, time.Time{}
 }
 
 func (w *videoWatch) reset() {
@@ -57,11 +62,13 @@ func (w *videoWatch) reset() {
 	defer w.mu.Unlock()
 	w.freezes, w.frozen, w.shown = 0, 0, 0
 	w.decodePresent.Reset()
-	w.last, w.pendingSince = time.Time{}, time.Time{}
+	w.last, w.pendingSince, w.lastPacket, w.stageAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+	w.encodeSince, w.lastEncodeReport = time.Time{}, time.Time{}
 	w.stage = 0
 	w.presented = false
 	w.demandOnly = false
 	w.idleRefresh = false
+	w.windowsQUIC, w.captureModeKnown = false, false
 	w.pending = false
 	w.failed = false
 }
@@ -80,6 +87,10 @@ func (w *videoWatch) stats(now time.Time) (freezes uint64, frozen time.Duration,
 func (w *videoWatch) packet(now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if !w.encodeSince.IsZero() {
+		w.encodeSince, w.lastEncodeReport = time.Time{}, time.Time{}
+		w.stage, w.stageAt = 0, time.Time{}
+	}
 	if !w.pending {
 		w.pendingSince = now
 		if w.demandOnly && w.presented {
@@ -87,6 +98,27 @@ func (w *videoWatch) packet(now time.Time) {
 		}
 	}
 	w.pending = true
+	w.lastPacket = now
+}
+
+// The host reports encoded output roughly once a second on QUIC control.
+// Control and video arrive independently, so a single report can precede
+// its frame. Only sustained encoder activity without video is a stall.
+const hostEncodeReportTTL = 3 * time.Second
+
+const reconnectHostVideoSilent = 4
+
+func (w *videoWatch) hostEncoded(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.windowsQUIC || !w.demandOnly || !w.presented || w.pending || w.failed {
+		return
+	}
+	if w.encodeSince.IsZero() || now.Sub(w.lastEncodeReport) >= hostEncodeReportTTL {
+		w.encodeSince = now
+		w.stage, w.stageAt = 0, time.Time{}
+	}
+	w.lastEncodeReport = now
 }
 
 // Measure from the first unpresented frame, never from the last change on a
@@ -137,7 +169,8 @@ func (w *videoWatch) show(now time.Time) bool {
 	}
 	clear := !w.presented || w.stage != 0
 	w.last = now
-	w.stage = 0
+	w.encodeSince, w.lastEncodeReport = time.Time{}, time.Time{}
+	w.stage, w.stageAt = 0, time.Time{}
 	w.presented = true
 	w.pending = false
 	w.pendingSince = time.Time{}
@@ -147,18 +180,46 @@ func (w *videoWatch) show(now time.Time) bool {
 func (w *videoWatch) next(now time.Time) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.failed || w.last.IsZero() || w.demandOnly && w.presented && !w.pending {
+	if w.failed || w.last.IsZero() {
 		return 0
 	}
-	if w.stage == 0 && w.presented && w.pending && !w.pendingSince.IsZero() && now.Sub(w.pendingSince) >= 600*time.Millisecond {
-		w.stage++
-		return w.stage
+	age := now.Sub(w.last)
+	if w.demandOnly && w.presented && !w.pending {
+		if w.encodeSince.IsZero() || now.Sub(w.lastEncodeReport) >= hostEncodeReportTTL {
+			return 0
+		}
+		age = now.Sub(w.encodeSince)
+		// Capture is already producing video. Request a keyframe, then
+		// switch routes if it still doesn't reach the viewer.
+		if w.stage == 0 && age >= 3*time.Second {
+			w.stage, w.stageAt = 1, now
+			return 1
+		}
+		if w.stage == 1 && age >= 10*time.Second && now.Sub(w.stageAt) >= 2*time.Second {
+			w.stage = 3
+			return reconnectHostVideoSilent
+		}
+		return 0
 	}
-	delay := [...]time.Duration{3, 6, 10}
-	if w.stage >= len(delay) || now.Sub(w.last) < delay[w.stage]*time.Second {
+	if w.presented && w.pending && !w.pendingSince.IsZero() {
+		// A first frame after an idle desktop starts its own decode budget.
+		age = now.Sub(w.pendingSince)
+	}
+	delay := [...]time.Duration{3 * time.Second, 6 * time.Second, 10 * time.Second}
+	if w.presented && w.pending {
+		delay[0] = 600 * time.Millisecond
+	}
+	if w.windowsQUIC && w.presented && !w.pending && !w.captureModeKnown {
+		// The promoted Windows capture may be demand-driven. Ask for a
+		// keyframe while awaiting the snapshot before restarting capture.
+		delay[1], delay[2] = 10*time.Second, 15*time.Second
+	}
+	if w.stage >= len(delay) || age < delay[w.stage] ||
+		(w.stage > 0 && now.Sub(w.stageAt) < 2*time.Second) {
 		return 0
 	}
 	w.stage++
+	w.stageAt = now
 	return w.stage
 }
 
@@ -207,8 +268,18 @@ func (s *Session) watchVideo(now time.Time) {
 			s.cb.OnStatus(Localized("画面停滞，正在恢复采集…", "Video stalled. Restarting capture…"))
 		}
 		s.sendControlPacket(map[string]any{"type": "capture.restart"})
-	case 3:
-		if s.getMode() != "ws-relay" && !s.gotFirstFrame.Load() {
+	case 3, reconnectHostVideoSilent:
+		a.watch.mu.Lock()
+		last, packet, pending, known := a.watch.last, a.watch.lastPacket, a.watch.pending, a.watch.captureModeKnown
+		a.watch.mu.Unlock()
+		hostVideoWithoutPackets := action == reconnectHostVideoSilent
+		packetAge := "none"
+		if !packet.IsZero() {
+			packetAge = now.Sub(packet).Round(time.Millisecond).String()
+		}
+		log.Printf("[transport] session=%s video watchdog reconnect route=%s last_frame_age=%s last_packet_age=%s pending=%t capture_known=%t host_video_without_packets=%t",
+			a.id, s.getMode(), now.Sub(last).Round(time.Millisecond), packetAge, pending, known, hostVideoWithoutPackets)
+		if s.getMode() != "ws-relay" && (!s.gotFirstFrame.Load() || hostVideoWithoutPackets) {
 			s.retryViaRelay.Store(true)
 		}
 		s.reconnectAttempt(a, Localized("未收到可显示的视频帧，正在重新连接…", "No video frames received. Reconnecting…"))

@@ -174,11 +174,34 @@ func TestRelayMediaByteBudget(t *testing.T) {
 		doneCh:  make(chan struct{}),
 	}
 	p.queued.Store(wsRelayMaxQueued - 1)
-	if !p.enqueue(websocket.BinaryMessage, []byte{0x03}, nil) || p.enqueue(websocket.BinaryMessage, []byte{0x03}, nil) {
-		t.Fatal("relay queue exceeded byte budget")
+	if !p.enqueue(websocket.BinaryMessage, []byte{0x03}, nil) {
+		t.Fatal("failed to enqueue within relay byte budget")
+	}
+	if reason := p.enqueueClass(websocket.BinaryMessage, []byte{0x03}, nil, relaywire.Control, 0); reason != "queue_bytes_limit" {
+		t.Fatalf("relay byte budget reason = %q", reason)
 	}
 	if p.queued.Load() != wsRelayMaxQueued {
 		t.Fatal("rejected frame leaked reservation")
+	}
+}
+
+func TestRelayForwardingQueueFailureReasons(t *testing.T) {
+	p := &relayPeer{hiCh: make(chan relayMsg, 1), bulkCh: make(chan relayMsg, 1), doneCh: make(chan struct{})}
+	for _, tc := range []struct {
+		lane byte
+		want string
+	}{
+		{relaywire.Control, "high_queue_full"},
+		{relaywire.Bulk, "bulk_queue_full"},
+	} {
+		packet := []byte{tc.lane}
+		if reason := p.enqueueClass(websocket.BinaryMessage, packet, nil, tc.lane, 0); reason != "" {
+			t.Fatalf("first packet on lane %d failed: %s", tc.lane, reason)
+		}
+		before := p.queued.Load()
+		if reason := p.enqueueClass(websocket.BinaryMessage, packet, nil, tc.lane, 0); reason != tc.want || p.queued.Load() != before {
+			t.Fatalf("full queue on lane %d: reason=%q queued=%d, want %q and %d", tc.lane, reason, p.queued.Load(), tc.want, before)
+		}
 	}
 }
 
@@ -187,11 +210,11 @@ func TestOrderedToolRelay(t *testing.T) {
 	peer := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1)}
 	large := append([]byte{3}, bytes.Repeat([]byte{1}, 32768)...)
 	small := []byte{3, 2}
-	if !peer.enqueueOrdered(websocket.BinaryMessage, large, sender) {
+	if peer.enqueueOrdered(websocket.BinaryMessage, large, sender) != "" {
 		t.Fatal("first packet")
 	}
 	sent := make(chan bool, 1)
-	go func() { sent <- peer.enqueueOrdered(websocket.BinaryMessage, small, sender) }()
+	go func() { sent <- peer.enqueueOrdered(websocket.BinaryMessage, small, sender) == "" }()
 	select {
 	case <-sent:
 		t.Fatal("full queue did not apply backpressure")
@@ -260,7 +283,7 @@ func TestOrderedRelayRejectsClosedSenderBeforeReservation(t *testing.T) {
 	p := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1)}
 	sender := &relayPeer{doneCh: make(chan struct{})}
 	close(sender.doneCh)
-	if p.enqueueOrdered(websocket.BinaryMessage, []byte{3, 2}, sender) || len(p.bulkCh) != 0 || p.queued.Load() != 0 {
+	if p.enqueueOrdered(websocket.BinaryMessage, []byte{3, 2}, sender) != "sender_closed" || len(p.bulkCh) != 0 || p.queued.Load() != 0 {
 		t.Fatal("accepted a canceled sender into the fast path")
 	}
 }
@@ -272,7 +295,7 @@ func BenchmarkOrderedRelayUncongested(b *testing.B) {
 	data[0] = 3
 	b.ReportAllocs()
 	for b.Loop() {
-		if !p.enqueueOrdered(websocket.BinaryMessage, data, sender) {
+		if p.enqueueOrdered(websocket.BinaryMessage, data, sender) != "" {
 			b.Fatal("frame rejected")
 		}
 		p.queued.Add(-int64(len((<-p.bulkCh).data)))

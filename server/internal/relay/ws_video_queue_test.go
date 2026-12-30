@@ -13,7 +13,7 @@ import (
 // Classify test access units at the sender boundary.
 func (p *relayPeer) enqueue(kind int, data []byte, sender *relayPeer) bool {
 	lane, flags := relaywire.Class(data)
-	return p.enqueueClass(kind, data, sender, lane, flags)
+	return p.enqueueClass(kind, data, sender, lane, flags) == ""
 }
 
 func testVideoPeer() *relayPeer {

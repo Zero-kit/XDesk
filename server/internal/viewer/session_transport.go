@@ -365,7 +365,8 @@ func (s *Session) startWSRelay(a *attempt) {
 	defer conn.Close()
 
 	s.sendCurrentPrefs()
-	a.watch.start(time.Now())
+	connectedAt := time.Now()
+	a.watch.start(connectedAt)
 	relayReady := false
 
 	read := secure.ReadMessage
@@ -373,6 +374,9 @@ func (s *Session) startWSRelay(a *attempt) {
 		_, data, err := read()
 		if err != nil {
 			if s.ctx.Err() == nil {
+				if reason := stream.WSFailure(err); s.live(a) && !a.userReconnect.Load() && reason != "" {
+					log.Printf("[transport] session=%s WS relay read ended connected_ms=%d reason=%s", a.id, time.Since(connectedAt).Milliseconds(), reason)
+				}
 				s.reconnectAttempt(a, Localized("单端口中继已断开，正在自动重连...", "Single-port relay disconnected. Reconnecting…"))
 			}
 			return

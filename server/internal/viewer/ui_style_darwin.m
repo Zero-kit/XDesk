@@ -309,9 +309,44 @@ static void trackChromeHover(NSView *view) {
 @implementation XDeskChromePill
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
-    if (self) trackChromeHover(self);
+    if (!self) return nil;
+    trackChromeHover(self);
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 6;
+    self.layer.borderWidth = 1;
+
+    _statusDot = [[NSView alloc] initWithFrame:NSZeroRect];
+    _statusDot.wantsLayer = YES;
+    _statusDot.layer.backgroundColor = [NSColor colorWithWhite:0.55 alpha:1].CGColor;
+    [self addSubview:_statusDot];
+
+    _label = makeHudTextField(@"", 11, NSColor.secondaryLabelColor);
+    _label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    _label.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self addSubview:_label];
+
+    _infoIcon = [[NSImageView alloc] initWithFrame:NSZeroRect];
+    _infoIcon.image = [NSImage imageWithSystemSymbolName:@"info.circle" accessibilityDescription:nil];
+    _infoIcon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [self addSubview:_infoIcon];
     return self;
 }
+
+- (void)fitAtX:(CGFloat)x availableWidth:(CGFloat)available {
+    self.hidden = available < 96;
+    if (self.hidden) return;
+
+    // Reserve both ends first. Only the summary can truncate.
+    const CGFloat pad = 8, gap = 7, dot = 7, icon = 14, height = 26;
+    CGFloat fixed = 2 * (pad + gap) + dot + icon;
+    CGFloat width = MIN(available, MAX(96, ceil(self.label.cell.cellSize.width) + fixed));
+    self.frame = NSMakeRect(x, 7, width, height);
+    self.statusDot.frame = NSMakeRect(pad, (height - dot) / 2, dot, dot);
+    self.statusDot.layer.cornerRadius = dot / 2;
+    self.label.frame = NSMakeRect(pad + dot + gap, 5, width - fixed, 16);
+    self.infoIcon.frame = NSMakeRect(width - pad - icon, (height - icon) / 2, icon, icon);
+}
+
 - (void)mouseEntered:(NSEvent *)event { chromeHover(self, YES); }
 - (void)mouseExited:(NSEvent *)event { chromeHover(self, NO); }
 @end

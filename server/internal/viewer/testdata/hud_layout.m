@@ -13,6 +13,27 @@ int main(void) {
         assert(xdeskDeviceNameWidth(220, 116, YES) + 8 + 24 + 8 + 96 <= 220);
         assert(xdeskDeviceNameWidth(282, 116, YES) == 116);
 
+        XDeskChromePill *pill = [[XDeskChromePill alloc] initWithFrame:NSZeroRect];
+        assert(pill.infoIcon.image != nil);
+        assert(pill.infoIcon.imageScaling == NSImageScaleProportionallyUpOrDown);
+        for (NSString *summary in @[@"局域网直连 · 39 ms · 10 FPS", @"LAN direct · 102 ms · 144 FPS"]) {
+            pill.label.stringValue = summary;
+            [pill fitAtX:50 availableWidth:95];
+            assert(pill.hidden);
+            for (CGFloat room = 96; room <= 320; room += 8) {
+                [pill fitAtX:50 availableWidth:room];
+                NSRect dot = pill.statusDot.frame, text = pill.label.frame, icon = pill.infoIcon.frame;
+                assert(!pill.hidden && NSMaxX(pill.frame) <= 50 + room);
+                assert(NSContainsRect(pill.bounds, icon) && NSWidth(icon) == 14 && NSHeight(icon) == 14);
+                assert(NSMidY(icon) == NSMidY(dot) && NSMidY(icon) == NSMidY(text));
+                assert(NSMinX(dot) == 8 && NSWidth(pill.bounds) - NSMaxX(icon) == 8);
+                assert(NSMinX(text) - NSMaxX(dot) == 7 && NSMinX(icon) - NSMaxX(text) == 7);
+                assert(NSWidth(text) > 0);
+                // The cell includes text insets omitted by intrinsicContentSize.
+                if (room == 320) assert(NSWidth(text) >= pill.label.cell.cellSize.width);
+            }
+        }
+
         BOOL hidden = YES;
         CGFloat plainHeight = xdeskMetricsPanelHeight(NO);
         CGFloat fallbackHeight = xdeskMetricsPanelHeight(YES);

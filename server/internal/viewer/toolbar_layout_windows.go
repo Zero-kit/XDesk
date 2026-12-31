@@ -38,6 +38,21 @@ func winLeftGroupWidths(available, nameWidth int32, displays bool, dpi int32) (n
 	return name, display
 }
 
+// Reserve the measured info glyph (including room for font overhang) before
+// fitting the summary. Only the text can shrink when display tabs take space.
+func winStatusPill(bounds winRect, textWidth, glyphWidth, dpi int32) (pill, dot, text, info winRect) {
+	pad, gap, size := scaleDPI(8, dpi), scaleDPI(7, dpi), scaleDPI(7, dpi)
+	icon := max(scaleDPI(14, dpi), glyphWidth+scaleDPI(2, dpi))
+	fixed := 2*(pad+gap) + size + icon
+	pill = bounds
+	pill.Right = min(bounds.Right, bounds.Left+max(scaleDPI(96, dpi), fixed+textWidth))
+	y := pill.Top + (pill.Bottom-pill.Top-size)/2
+	dot = winRect{pill.Left + pad, y, pill.Left + pad + size, y + size}
+	info = winRect{pill.Right - pad - icon, pill.Top, pill.Right - pad, pill.Bottom}
+	text = winRect{dot.Right + gap, pill.Top, info.Left - gap, pill.Bottom}
+	return
+}
+
 // All inputs are physical pixels on the virtual desktop, including negative
 // monitor origins. Clamp the size before positioning either edge.
 func fitWinBounds(x, y, w, h int32, work winRect, margin int32) winRect {

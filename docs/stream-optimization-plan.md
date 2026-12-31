@@ -122,7 +122,19 @@
 | Windows DXGI/MFT 场景节流 | **实验可用** | 主机设置 `XDESK_SCENE_PACING=1` 启用，`XDESK_RECOVERY_BASELINE=1` 优先关闭。带宽触发降分辨率时，连续两个 500 ms 窗口各至多 5 次桌面变化则暂缓缩放，编码提交上限为 30 fps（≤3500 kbps 时为 20 fps），同时遵守用户帧率上限。窗口内第 6 次变化恢复原策略。 |
 | QUIC 梯度/震荡拥塞检测升级 | **默认生效** | 已接入 `qstream/host.go` 生产路径 |
 | 中继非参考帧精准丢弃 | **默认生效** | 已接入 `stream/relay_video.go`，队满时优先丢弃可丢非参考帧 |
+| WS 中继缓冲复用 | **默认生效** | Gorilla 写缓冲池和有限容量的读缓冲池。转发队列持有缓冲直到写出或丢弃。协议与队列上限沿用原配置 |
+| SQLite WAL 读写分离 | **默认生效（磁盘 WAL 库）** | 写事务仍走单连接。热路径单条读语句走最多四连接的只读池。内存库共用原连接。TURN 固定密钥在进程内复用，会话和设备授权仍从库读取 |
+| macOS Core Audio Tap 重采样 | **默认生效** | 复用 ScreenCaptureKit 的 `AudioConverter`，转换在工作线程执行。48 kHz 直通 |
+| macOS Core Audio Tap 事件唤醒 | **实验可用** | `XDESK_COREAUDIO_TAP_WAKE=1` 开启。夹具验证等待、收包和退出，实际音频设备仍待核验 |
+| Windows Viewer 异步 MFT 事件唤醒 | **实验可用** | `XDESK_MFT_EVENT_WAKE=1` 开启。由 Media Foundation 回调通知渲染线程，Windows GPU 仍待验收 |
+| Android 视频帧分类 | **默认生效** | Go 端共用 Annex B 分类，跨 JNI 传递关键帧、配置或普通帧标记。Android 继续使用系统 MediaCodec |
+| Web 下载校验 | **默认生效** | 大于 1 MiB 的文件在 Worker 分批校验 SHA-256。浏览器无法启动 Worker 时分批在主线程校验 |
+| 桌面文件落盘 IPC | **默认生效 / 待桌面实机验证** | 优先使用 Tauri 原生二进制请求。仅支持 postMessage 的 WebView 自动改用 JSON/Base64。每块带文件偏移，同一块重试只追加一次 |
+| Web OPFS 下载暂存 | **实验可用** | 在支持 OPFS 的浏览器上用页面参数 `?xdeskDownloadSpool=1` 启用，适用于至少 32 MiB 的文件。写入失败时继续保留内存数据和已成功写入的分块。浏览器异常退出后可能残留站点私有临时文件 |
 | Linux YUV444P→RGBA32 查表+展开优化 | **默认生效** | 已接入 `viewer/ui_linux_decode.c`（硬件解码 GPU→CPU 回读仍待阶段 5 消除） |
+| Linux libyuv CPU 色彩转换 | **实验可用 / 待实机验证** | Host 在 `XDESK_MEDIA_X11=1` 内自动尝试 MIT-SHM 和 libyuv BT.709 BGRX→NV12。可分别用 `XDESK_X11_SHM=0`、`XDESK_LINUX_LIBYUV=0` 关闭。Viewer 仅在 `XDESK_LINUX_LIBYUV=1` 时尝试限幅 8 位 BT.709 4:4:4。系统库、符号或转换不可用时回退 |
+| Linux Host X11 活动显示器探测 | **默认生效** | 用 xgb/randr 查询活动输出、CRTC 和模式时钟。保留已有显示 ID，优先使用主输出 |
+| Linux Host Wayland Portal 直连 | **实验可用** | 启用进程内 Wayland 媒体时自动使用 godbus，其余路径默认 Python/Gio。`XDESK_WAYLAND_GODBUS=1` 或 `0` 分别强制选择 Go 或 Python。Sway 无头环境已验证 ScreenCast 首帧，RemoteDesktop 设备授权与键鼠还需 GNOME/KDE 实测 |
 | 协议 v2 能力交换框架 | **默认生效（框架） / 待接入（单项能力）** | `quic.offer`/`quic.answer` 已交换能力字段，目前 `PerFrameQUIC` 已消费协商结果，其余能力随对应阶段逐项接入 |
 | QUIC 每帧独立 Stream + 超时 `CancelWrite` | **实验可用** | 已接通双端能力协商（`PerFrameQUIC`）；需在 host 侧设置 `XDESK_QUIC_PER_FRAME=1` 开启，旧接收端自动回退 GOP 流 |
 | 双轨建连选轨与防抖降级 | **规划中** | 先用弱网实测数据确定选轨与重连阈值，现有三级传输与中继升级逻辑保持生效 |
@@ -130,6 +142,23 @@
 | 进程内 LGPL `libavcodec`（`xdesk_media`） | **实验可用 / 待实机验证** | 常规 Windows 64 位和 Linux CGO Host 在安装对应媒体库后可通过 `XDESK_MEDIA_D3D11=1`、`XDESK_MEDIA_X11=1` 或 `XDESK_MEDIA_WAYLAND=1` 开启，硬件编码待逐设备验收 |
 | Cisco OpenH264 按需下载与离线镜像 | **规划中** | 生产接入需完成各平台发行物来源和完整性验证 |
 | 跨平台弱网矩阵实测 & VMAF 画质实机回归 | **待实机验证** | `scripts/stream-baseline.sh` 与 `scripts/vmaf-baseline.sh` 已备好，按[双设备验收矩阵](stream-performance.md#双设备验收矩阵)在目标设备上执行 |
+
+### 本机组件对比
+
+Apple M1 Pro 上，以下数据取三次测量的中位数。
+
+| 测量项 | 原路径 | 新路径 |
+| --- | --- | --- |
+| 回环 WS 单条 64 KiB 消息接收 | 73.2 µs，138,193 B 分配，19 次分配 | 45.7 µs，118 B 分配，3 次分配 |
+| SQLite 会话存在性查询，8 个并发执行者 | 9.43 µs/op | 6.42 µs/op |
+| PCM 环形缓冲写入并读回 1,920 个样本 | 14.1 µs | 0.14 µs |
+| Chromium 校验 64 MiB 文件期间的主线程计时器最长间隔 | 约 472 ms | 约 5.6 ms |
+| 同一 Chromium 文件的 SHA-256 总耗时 | 约 471 ms | 约 550 ms |
+| Chromium 编码一块 384 KiB 数据为 Base64 | 7.53 ms | 0.026 ms |
+
+WS 测试使用同一 Gorilla 回环连接比较读消息方式。SQLite 对比使用同一磁盘数据库和同一条查询，测试期间只有读操作。Web 校验测试使用相同的哈希实现比较主线程和 Worker。Base64 测试比较旧的字符串转换和浏览器原生字节数组编码，桌面二进制 IPC 可直接传原始 384 KiB 数据。串流端到端延迟、音频播放延迟和文件实际传输吞吐仍需双机测试。
+
+Linux 的 RandR 查询和 Portal 建连有独立对比，见 [Linux 显示与 Portal 基准](stream-performance.md#linux-显示与-portal-基准)。
 
 ---
 

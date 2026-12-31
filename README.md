@@ -27,7 +27,7 @@ Web controller v0.6.1 with demo data. [Watch the device search demo GIF](docs/me
 
 For WebRTC timing, queue recovery, and input behavior during route changes, see [stream recovery](docs/stream-recovery.md).
 
-[Idle server RSS](docs/stream-performance.md#服务端空闲内存) had a median of 10.59 MiB over 60 seconds on an M1 Pro running 0.6.4-dev.3 with an empty database, no users and TURN disabled. Two-computer connection, latency and endurance tests are pending.
+[Idle server RSS](docs/stream-performance.md#服务端空闲内存) had a median of 10.59 MiB over 60 seconds on an M1 Pro running 0.6.4-dev.3 with an empty database, no users and TURN disabled. In a [Windows-to-Mac test](docs/v0.6.4-acceptance.md#1308-可控真机断链通过), the native Viewer automatically fell back to WebSocket after a controlled QUIC disconnect. It presented a new frame after 1.102 seconds, and Windows received the subsequent click and keypress. Repeated recovery under impaired network conditions, input-to-display latency, and endurance still need verification.
 
 ## Quick Start
 
@@ -69,7 +69,7 @@ New desktop installations disable terminal, files, port forwarding, autostart an
 
 ## Why XDesk?
 
-> **Validation status**　144 FPS is a selectable frame rate cap. Hardware decoding, AV1 and experimental HDR10 depend on the host, viewer, drivers and display. This branch has no published two-device results for 1080p144, 4K60 or a eight-hour impaired-network run. See [local checks](docs/v0.6.4-acceptance.md) and [measurement procedure](docs/stream-performance.md).
+> **Validation status**　144 FPS is a selectable frame rate cap. Hardware decoding, AV1 and experimental HDR10 depend on the host, viewer, drivers and display. Two-device results for 1080p144, 4K60 and eight-hour streaming are pending. See the [acceptance record](docs/v0.6.4-acceptance.md) and [measurement procedure](docs/stream-performance.md).
 
 - **Single-Binary Self-Hosting** — Pure Go server embedding the Web UI, SQLite, built-in STUN/TURN, and a single-port WebSocket relay on `:8080`. Works even behind a single forwarded TCP port (e.g. `frp`).
 - **Native clients and browser access** — Hardware decoding paths for macOS (VideoToolbox + Cocoa), Windows (Media Foundation + D3D11), and Linux (VA-API/NVDEC + SDL2), alongside a WebCodecs/WebRTC/WebGL2 browser client and Android app.

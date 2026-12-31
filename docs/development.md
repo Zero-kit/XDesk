@@ -10,6 +10,12 @@
 
 ### 版本和共用设置
 
+运行配置同步、版本更新或发布脚本前，在当前 Python 环境安装 [锁定的发布依赖](../scripts/requirements-release.txt)。CI 统一使用 Python 3.12。
+
+```bash
+python3 -m pip install --only-binary=:all: --require-hashes -r scripts/requirements-release.txt
+```
+
 | 要调整的内容 | 维护入口 |
 | --- | --- |
 | 发布版本、Android 构建号、GitHub 更新仓库、桌面及 Android 默认服务地址 | [config/release.json](../config/release.json) |

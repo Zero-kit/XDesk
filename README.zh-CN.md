@@ -27,7 +27,7 @@ Web 控制端 v0.6.1 实际运行画面（演示数据）。[观看设备搜索�
 
 WebRTC 媒体时钟、积压恢复和切线期间的输入行为见[串流恢复对照测试](docs/stream-recovery.md)。
 
-0.6.4-dev.3 在 M1 Pro 上的[空闲服务进程 RSS 实测](docs/stream-performance.md#服务端空闲内存)中位数为 10.59 MiB。空库、关闭 TURN、无用户，连续采样 60 秒。双机连接、延迟及长稳待验。
+0.6.4-dev.3 在 M1 Pro 上的[空闲服务进程 RSS 实测](docs/stream-performance.md#服务端空闲内存)中位数为 10.59 MiB。空库、关闭 TURN、无用户，连续采样 60 秒。[Windows 到 Mac 双机测试](docs/v0.6.4-acceptance.md#1308-可控真机断链通过)中，原生 Viewer 在一次可控 QUIC 断链后自动切回 WS，1.102 秒呈现新画面，Windows 确认收到回退后的鼠标点击和按键。自然弱网下的多轮恢复、端到端输入延迟和长稳仍待验收。
 
 ## 快速部署
 
@@ -71,7 +71,7 @@ WebRTC 媒体时钟、积压恢复和切线期间的输入行为见[串流恢复
 
 ## 为什么选 XDesk
 
-> **当前验证范围**　144 FPS 是可配置的帧率上限。硬件编解码、AV1 和实验性 HDR10 取决于主机、查看器、驱动及显示设备。当前分支尚无可发布的 1080p144、4K60 或 8 小时连续串流的双机结果。详见[本机验收记录](docs/v0.6.4-acceptance.md)和[实测方法](docs/stream-performance.md)。
+> **当前验证范围**　144 FPS 是可配置的帧率上限。硬件编解码、AV1 和实验性 HDR10 取决于主机、查看器、驱动及显示设备。当前分支尚无可发布的 1080p144、4K60 或 8 小时连续串流的双机结果。详见[验收记录](docs/v0.6.4-acceptance.md)和[实测方法](docs/stream-performance.md)。
 
 - **单二进制轻量化自建** — 纯 Go 服务端内嵌 Web 控制端、SQLite 数据库、内置 STUN/TURN 与单端口 `/ws/relay` 中转（默认 `:8080`）；仅映射 1 个 TCP 端口（如 `frp`）也能开箱使用。
 - **原生客户端与网页端** — macOS（VideoToolbox + Cocoa）、Windows（Media Foundation + D3D11）、Linux（VA-API/NVDEC + SDL2）均有原生解码路径，实际使用的解码器以运行记录为准；内置网页端基于 `WebRTC / WebCodecs + Worker + OffscreenCanvas WebGL2` 与 `AudioWorklet`，打开浏览器即可远控。

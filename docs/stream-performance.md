@@ -22,6 +22,47 @@
 
 在 `server` 目录运行 `go test -run '^$' -bench '^BenchmarkReassembleVideo$' -count=5 -benchmem ./internal/viewer/reassembly`。本机负载未隔离，24 KiB H.264 的跨轮波动较大。测试不含网络、解码、渲染或输入。
 
+## Linux 显示与 Portal 基准
+
+Apple M1 Pro 上运行 Alpine Linux ARM64 虚拟机，分配两个虚拟 CPU。X11 使用同一 Xvfb 实例，同一认证配置下运行三轮。Wayland 使用 headless Sway、xdg-desktop-portal-wlr 和 PipeWire。两种 Portal 客户端交替打开会话，排除第一轮服务启动后取中位数。
+
+| 局部操作 | 原路径 | 新路径 |
+| --- | ---: | ---: |
+| X11 活动显示查询 | `xrandr --current` 子进程 1.33 ms | xgb/randr 完成查询及输出选择 0.23 ms |
+| Wayland ScreenCast 建立 Portal 会话 | Python + Gio + 本地套接字约 173 ms | godbus 约 21 ms |
+
+X11 的 Go 进程分配从约 40 KB 增到 99 KB。原路径的统计只包含启动命令的一侧，未计入 `xrandr` 子进程自身的分配。Wayland 计时到收到授权流信息，后续获取 PipeWire 描述符、GStreamer 取帧和远端显示延迟分别核验。
+
+```sh
+cd server
+XDESK_TEST_X11_DISPLAY=:71 go test ./internal/hostagent -run 'Test(NativeX11Display|XModeRefreshRate|VideoPreferencesRecheckDisplayAfterRefreshQuery)' -bench '^BenchmarkX11DisplayProbe$' -benchmem -count=3
+XDESK_TEST_PORTAL_BUS=1 dbus-run-session -- go test -race ./internal/hostagent/portaldbus
+```
+
+`:71` 需指向专用的 Xvfb 实例。真实 Portal 测试应在隔离的 Wayland 会话运行 `XDESK_TEST_REAL_PORTAL=1 go test ./internal/hostagent -run '^TestWaylandPortalRealPipeWire$' -v`。测试两种客户端都能从同一个授权会话取得两个已连接的 PipeWire 套接字。设 `XDESK_TEST_PORTAL_FRAMES=1` 并用子用例名称分别在新会话运行，还可验证 GStreamer 出一帧。该步骤会共享测试桌面。
+
+当前最值得继续验证的是 GNOME/KDE 的 RemoteDesktop 授权键鼠和持续采集。X11 隐私黑屏的 gamma 恢复、桌面面板的虚拟输出探测仍有各自的 `xrandr` 调用。前者需要覆盖独立恢复进程及输出热插拔，后者可单独比较 Rust 原生 RandR 绑定。Linux X11 的 MIT-SHM 采集、桌面音频后端以及 GPU 零拷贝应分别测完整链路的帧时、CPU 占用和画质。
+
+### 进程内 X11 取帧与转色
+
+2026-12-31，M1 Pro 上新建 Alpine 3.24 ARM64 虚拟机，2 vCPU、2 GiB。CGO 动态链接测试程序在同一个静态 Xvfb 1920×1080×24 桌面读取根窗口。每轮 30 次，三轮中位。
+
+| 路径 | 每帧耗时 | Go 每帧分配 |
+| --- | ---: | ---: |
+| 普通 GetImage | 6.305 ms | 16,597,569 B |
+| MIT-SHM | 0.594 ms | 560 B |
+
+MIT-SHM 复用一块 8,294,400 B 的私有共享内存。表中只计稳态取帧。三次逐字节比较通过，主动分离 X server 上的共享段后当帧回退成功。另一台禁用扩展的 Xvfb 同样通过。测试退出后虚拟机内未发现残留共享段。独立无 CGO 对照的中位数为 7.599 ms 和 1.005 ms。以上不含编码、网络、显示或 GPU 导入。
+
+在两个独立测试显示器上复测，先开启 24 位静态 Xvfb，第二个实例带 `-extension MIT-SHM`。在 `server` 目录执行以下命令。
+
+```sh
+XDESK_TEST_X11_DISPLAY=:71 go test ./internal/hostagent/capture -run '^TestX11SharedFrame$' -bench '^BenchmarkX11Frames$' -benchtime=30x -benchmem -count=3
+XDESK_TEST_X11_DISPLAY=:72 XDESK_TEST_NO_SHM=1 go test ./internal/hostagent/capture -run '^TestX11SharedFrame$' -count=1
+```
+
+另取项目 C 转色函数与 Alpine libyuv 0.0.1928 对照。GCC -O2，固定种子合成 1080p 输入，50 帧一轮，三轮每帧 CPU 时间中位数。Host BGRX→NV12 为 4.121 → 0.786 ms，最大差 1 级，中性黑白 Y 为 16/235，UV 为 128/128。Viewer YUV444→RGBA 为 6.322 → 0.732 ms，随机全字节输入最大差 15 级，包含标称限幅以外的输入。保留 Viewer 显式启用策略。生产路径与回退开关见[媒体库说明](../server/media/xdesk_media/README.md)。
+
 ## 测试条件
 
 - 记录服务端、Host 和 Viewer 的版本。记录两端的系统、硬件、显示器刷新率及实际使用的编解码器。
@@ -139,7 +180,7 @@ Windows 原生面板在九项指标下方显示 30 秒 FPS 趋势图。有回退
 
 记录探针序号和控制端实际看到输出的时刻。恢复后批量出现的主机时间戳可能来自缓冲，仅凭时间戳序列无法确认终端一直可用。若掉线期间终端仍实时回显，可以把排查范围缩到当时的串流路径。若两边均停顿，保留服务端与两端日志再定位。macOS 原生 Viewer 的线路事件可在 `~/.xdesk/viewer.log` 查看。`direct path lost, opening replacement relay` 只记录重建尝试，恢复判定以画面和键鼠为准。续测时先用当前会话的起止时间筛选日志，再归档脱敏片段。
 
-原生窗口无法直接采集界面动作时，可用桌面端「多屏与应用 → 无线副屏（新窗口）」打开 WebView 串流，随后切回主屏并恢复控制。分别记录控制、仅观看和恢复控制三种状态，使用同一个空白文本框及可见点击计数核对逐键回显和鼠标响应。关闭测试窗口后检查临时副屏已回收。该路径的 P2P 和自动恢复结果单独记录。macOS 原生 Viewer 的可控 QUIC 断链使用专用测试构建执行。测试范围、画面回调和 Windows 输入证据见[真机断链记录](v0.6.4-acceptance.md#1308-可控真机断链通过)。
+原生窗口无法直接采集界面动作时，可用桌面端「多屏与应用 → 无线副屏（新窗口）」打开 WebView 串流，随后切回主屏并恢复控制。分别记录控制、仅观看和恢复控制三种状态，使用同一个空白文本框及可见点击计数核对逐键回显和鼠标响应。关闭测试窗口后检查临时副屏已回收。该路径的 P2P 和自动恢复结果单独记录。macOS 原生 Viewer 的可控 QUIC 断链可用 `xdesk_quic_diagnostic` 测试构建执行，启用方式、画面回调和 Windows 输入证据见[真机断链记录](v0.6.4-acceptance.md#1308-可控真机断链通过)。
 
 ### 现场验收目标
 

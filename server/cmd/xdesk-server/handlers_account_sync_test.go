@@ -56,18 +56,18 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 	request("PATCH", account, a, map[string]any{"port_forward": true}, 400)
 	request("PATCH", account, a, map[string]any{"fps_cap": 61}, 400)
 	wsURL := stream.ControllerSignalURL(ts.URL)
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + a}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.Close()
-	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// The HTTP upgrade completes before the controller is registered.
+	// Wait for ws.ready so the first PATCH cannot outrun the subscription.
+	ws := dialAccountPeer(t, wsURL, a)
 	waitForSync := func(revision int64, scope string) {
 		t.Helper()
+		if err := ws.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 		for {
 			var msg signaling.Message
 			if err := ws.ReadJSON(&msg); err != nil {
-				t.Fatal(err)
+				t.Fatalf("waiting for account.sync revision %d (%s): %v", revision, scope, err)
 			}
 			if msg.Type == "account.sync" && msg.SyncRev == revision {
 				if msg.Scope != scope {

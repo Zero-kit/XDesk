@@ -14,7 +14,7 @@ type SecondFactor struct {
 
 func (s *Store) SecondFactor(uid string) (SecondFactor, error) {
 	var f SecondFactor
-	err := s.db.QueryRow("SELECT sealed,last_step,recovery FROM user_totp WHERE user_id=?", uid).Scan(&f.Sealed, &f.LastStep, &f.Recovery)
+	err := s.readDB().QueryRow("SELECT sealed,last_step,recovery FROM user_totp WHERE user_id=?", uid).Scan(&f.Sealed, &f.LastStep, &f.Recovery)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, nil
 	}

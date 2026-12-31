@@ -1,6 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import { tr } from "../i18n/index.ts";
+import { encodeBase64 } from "./base64.ts";
 
 // The base64 payload plus the JSON envelope must fit in a 64 KiB DataChannel message.
 export const CLIP_IMAGE_CHUNK = 36 * 1024;
@@ -47,10 +48,8 @@ export async function sendClipboardImagePayload(
     }
     for (let i = 0; i < chunks; i++) {
       const slice = buf.subarray(i * chunkSize, Math.min((i + 1) * chunkSize, buf.length));
-      let bin = "";
-      for (let j = 0; j < slice.length; j += 8192) bin += String.fromCharCode(...slice.subarray(j, j + 8192));
       const paste_id = i === chunks - 1 ? pasteId : undefined;
-      if (!sendCtrl(JSON.stringify({ type: "clipboard.image.chunk", id, index: i, data: btoa(bin), paste_id }))) {
+      if (!sendCtrl(JSON.stringify({ type: "clipboard.image.chunk", id, index: i, data: encodeBase64(slice), paste_id }))) {
         return notify(tr("controlChannelDisconnected"));
       }
     }

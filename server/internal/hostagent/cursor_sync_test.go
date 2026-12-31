@@ -8,6 +8,7 @@ import (
 	"time"
 
 	hostinput "xdesk/server/internal/hostagent/input"
+	"xdesk/server/internal/stream"
 )
 
 func TestCursorQueueAndThrottleKeepCacheAligned(t *testing.T) {
@@ -17,7 +18,7 @@ func TestCursorQueueAndThrottleKeepCacheAligned(t *testing.T) {
 	at := time.Unix(100, 0)
 	sample := hostinput.Observation{Shape: "default", Image: hostinput.CursorImage{Hash: "first", PNG: "png", W: 16, H: 16}}
 	sync.send(ctx, ps, sample, at)
-	if len(ps.relayCtrlCh) != 1 || !bytes.Contains(<-ps.relayCtrlCh, []byte("cursor.shape")) || len(sync.order) != 0 || sync.hash != "" {
+	if len(ps.relayCtrlCh) != 1 || !bytes.Contains(<-ps.relayCtrlCh, []byte("cursor.shape")) || sync.sent != nil || sync.hash != "" {
 		t.Fatal("image treated as delivered despite full queue")
 	}
 	next := func(want string) {
@@ -29,18 +30,18 @@ func TestCursorQueueAndThrottleKeepCacheAligned(t *testing.T) {
 		}
 	}
 	next(`"png":"png"`)
-	for i := 1; i < maxHostCursorCache; i++ {
+	for i := 1; i < stream.CursorCacheSize; i++ {
 		sample.Image.Hash = fmt.Sprint(i)
 		next(`"png":"png"`)
 	}
 	sample.Image.Hash = "throttled"
 	sync.send(ctx, ps, sample, at.Add(time.Millisecond))
-	if len(ps.relayCtrlCh) != 0 || len(sync.order) != maxHostCursorCache || sync.order[0] != "first" {
+	if len(ps.relayCtrlCh) != 0 || sync.sent.Len() != stream.CursorCacheSize || sync.sent.Keys()[0] != "first" {
 		t.Fatal("throttled image evicted live entry")
 	}
 	sample.Image.Hash = "first"
 	next(`"cached":true`)
-	if sync.order[0] != "1" || sync.order[len(sync.order)-1] != "first" {
+	if keys := sync.sent.Keys(); keys[0] != "1" || keys[len(keys)-1] != "first" {
 		t.Fatal("cache hit did not refresh LRU")
 	}
 }

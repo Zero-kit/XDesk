@@ -41,6 +41,7 @@ export function useHeadlessSession({
   const sessionIdRef = useRef("");
   const handshake = useRef<{ timer: ReturnType<typeof setTimeout>; controller: AbortController }>();
   const retryTimer = useRef<ReturnType<typeof setTimeout>>();
+  const keepalive = useRef<ReturnType<typeof setInterval>>();
   const [sender] = useState(() => new RelaySender());
   const decoderRef = useRef(new TextDecoder());
 
@@ -49,6 +50,8 @@ export function useHeadlessSession({
   }, [sender]);
 
   const cleanup = useCallback(() => {
+    clearInterval(keepalive.current);
+    keepalive.current = undefined;
     clearTimeout(retryTimer.current);
     retryTimer.current = undefined;
     clearTimeout(handshake.current?.timer);
@@ -120,11 +123,11 @@ export function useHeadlessSession({
         const url = `${getWsBaseUrl()}/ws/relay?session_id=${encodeURIComponent(sid)}&role=controller&ticket=${encodeURIComponent(res.ticket)}`;
         const ws = new SecureRelay(url, initialMode + "/" + sid, key);
         relayWsRef.current = ws;
-        let relayOpened = false;
+        let stage: "upgrade" | "handshake" | "connected" = "upgrade";
 
         ws.onopen = () => {
           if (relayWsRef.current !== ws) return;
-          relayOpened = true;
+          stage = "handshake";
           const requested = sock.send({
             type: "relay.request",
             to: deviceId,
@@ -151,6 +154,7 @@ export function useHeadlessSession({
           const text = decoderRef.current.decode(bytes.subarray(1));
           try {
             const pkt = JSON.parse(text) as HeadlessControlPacket;
+            if (pkt.type === "relay.pong") return;
             if (pkt.error_code || pkt.message_code) localizeControl(pkt);
             if (pkt.type === "session.denied") {
               setError(() => controlError(pkt) || tr("hostAccessDenied"));
@@ -159,8 +163,19 @@ export function useHeadlessSession({
               return;
             }
             if (pkt.type === "session.ready" && pkt.mode === initialMode) {
+              if (stage === "connected") return;
+              stage = "connected";
               clearTimeout(handshake.current?.timer);
               handshake.current = undefined;
+              // Signaling owns the grant. Tool traffic only refreshes the
+              // separate relay socket. Neither ping represents user activity.
+              keepalive.current = setInterval(() => {
+                if (sockRef.current !== sock || relayWsRef.current !== ws) return;
+                sock.send({ type: "ping" });
+                if (ws.bufferedAmount === 0) {
+                  sendCtrl(JSON.stringify({ type: "relay.ping", ts: performance.now() }));
+                }
+              }, 20_000);
               if (initialMode === "files") sendCtrl(JSON.stringify({ type: "tool.active" }));
               setStatus("connected");
               setError("");
@@ -177,22 +192,24 @@ export function useHeadlessSession({
         ws.onerror = (authentication) => {
           if (relayWsRef.current !== ws) return;
           console.warn("[ws-relay] controller transport error", {
-            session: sid, mode: initialMode, stage: relayOpened ? "open" : "upgrade", authentication: !!authentication,
+            session: sid, mode: initialMode, stage, authentication: !!authentication,
           });
           // No offer was sent before onopen. Retry a transient upgrade failure
           // once with a fresh ticket and session, without replaying tool work.
-          if (retryAvailable && initialMode === "files" && !relayOpened && !authentication) {
+          if (retryAvailable && initialMode === "files" && stage === "upgrade" && !authentication) {
             cleanup();
             retryTimer.current = setTimeout(() => dial(false), 350);
             return;
           }
           setStatus("error");
-          setError(() => tr(authentication ? "pairMismatch" : "relayConnectionFailed"));
+          const errorKey = authentication ? "pairMismatch" : stage === "connected" ? "connectionInterrupted" : "relayConnectionFailed";
+          setError(() => tr(errorKey));
           cleanup();
         };
 
         ws.onclose = () => {
           if (relayWsRef.current !== ws) return;
+          console.warn("[ws-relay] controller transport closed", { session: sid, mode: initialMode, stage });
           setStatus("error");
           setError(() => tr("disconnected"));
           cleanup();

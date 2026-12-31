@@ -61,6 +61,8 @@ type mftOutputStreamInfo struct {
 // The caller retains the DXGI manager and all presentation resources.
 type Transform struct {
 	mft, events      *wincom.Object
+	eventShutdown    *wincom.Object
+	eventCallback    *mftEventCallback
 	info             mftOutputStreamInfo
 	chroma444, hdr10 bool
 }
@@ -99,6 +101,15 @@ func (d *Transform) Async() bool { return d != nil && d.events != nil }
 func (d *Transform) Close() {
 	if d == nil {
 		return
+	}
+	if d.eventCallback != nil {
+		d.eventCallback.stop()
+		d.eventCallback = nil
+	}
+	if d.eventShutdown != nil {
+		_ = d.eventShutdown.Invoke("IMFShutdown::Shutdown", 3)
+		d.eventShutdown.Release()
+		d.eventShutdown = nil
 	}
 	d.events.Release()
 	d.mft.Release()
@@ -166,6 +177,7 @@ func (d *Transform) configure(mft *wincom.Object, cfg TransformConfig) (err erro
 		return err
 	}
 	d.mft, d.events = mft, evGen
+	d.enableEventWake()
 	log.Printf("[viewer/win] MFT ready (codec=%s, chroma444=%v, hdr10=%v, async=%v, d3d11=%v, outFlags=0x%x)", codec, want444, hdr10, isAsync, d3dSet, d.info.DwFlags)
 	return nil
 }

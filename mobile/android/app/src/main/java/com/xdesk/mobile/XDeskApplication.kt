@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Build
 import android.os.LocaleList
+import androidx.annotation.ArrayRes
 import androidx.annotation.StringRes
 import java.util.Locale
 import com.xdesk.core.mobilecore.Mobilecore
@@ -76,5 +77,7 @@ class XDeskApplication : Application() {
 
 fun msgText(@StringRes id: Int, vararg args: Any?): String =
     if (args.isEmpty()) strings.getString(id) else strings.getString(id, *args)
+
+fun msgArray(@ArrayRes id: Int): Array<String> = strings.getStringArray(id)
 
 fun messageLocale(): Locale = strings.configuration.locales[0]

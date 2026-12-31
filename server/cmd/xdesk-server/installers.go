@@ -35,6 +35,15 @@ var desktopFilename = regexp.MustCompile(`(?i)^xdesk[-_a-z0-9.]{0,148}(-setup\.e
 var rpmRelease = regexp.MustCompile(`(?i)^[0-9]+\.[a-z0-9_]+\.rpm$`)
 
 func installerOS(name, version string) string {
+	prefix, plain, sorted := strings.Cut(name, "-")
+	switch prefix {
+	case "01", "02", "03":
+		if sorted {
+			name = plain
+		}
+	default:
+		prefix = ""
+	}
 	m := desktopFilename.FindStringSubmatch(name)
 	if m == nil || version == "" {
 		return ""
@@ -48,14 +57,19 @@ func installerOS(name, version string) string {
 			return ""
 		}
 	}
+	var wantPrefix, platform string
 	switch strings.ToLower(m[1]) {
 	case "-setup.exe", ".msi":
-		return "Windows"
+		wantPrefix, platform = "01", "Windows"
 	case ".dmg":
-		return "macOS"
+		wantPrefix, platform = "02", "macOS"
 	default:
-		return "Linux"
+		wantPrefix, platform = "03", "Linux"
 	}
+	if prefix != "" && prefix != wantPrefix {
+		return ""
+	}
+	return platform
 }
 
 // Administrators publish a dedicated version directory and a checksum list.
@@ -86,7 +100,8 @@ func newInstallerStore(base, version string) installerStore {
 	}
 	defer folder.Close()
 	entries := map[string]string{}
-	for _, list := range []string{"SHA256SUMS", "SHA256SUMS-windows.txt", "SHA256SUMS-macos.txt", "SHA256SUMS-linux.txt"} {
+	for _, list := range []string{"SHA256SUMS", "SHA256SUMS-windows.txt", "SHA256SUMS-macos.txt", "SHA256SUMS-linux.txt",
+		"90-SHA256SUMS-windows.txt", "90-SHA256SUMS-macos.txt", "90-SHA256SUMS-linux.txt"} {
 		stat, err := folder.Lstat(list)
 		if err != nil || !stat.Mode().IsRegular() || stat.Size() > 64<<10 {
 			continue

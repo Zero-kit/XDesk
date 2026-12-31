@@ -71,6 +71,27 @@ type desktopRelayFixture struct {
 
 func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *websocket.Dialer) desktopRelayFixture {
 	t.Helper()
+	r := startRelayFixture(t, hostURL, controllerURL, dialer, "desktop-fixture", "desktop-fixture", nil)
+	// One live connection must preserve codec and dynamic range flags,
+	// including the transition back to SDR.
+	for _, frame := range [][]byte{
+		{2, 127, 1},
+		{1, 5, 0, 0, 0, 1, 10, 1, 0, 0x32, 1, 0x10},
+		{1, 3 | stream.RelayFlagHDR10, 0, 0, 0, 2, 0, 0, 1, 0x26, 1, 0x80},
+		{1, 1, 0, 0, 0, 3, 0, 0, 1, 0x65, 0x80},
+	} {
+		if err := r.host.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := r.controller.ReadMessage(); err != nil || string(got) != string(frame) {
+			t.Fatalf("authorized relay did not forward the fixture: %v %v", got, err)
+		}
+	}
+	return r
+}
+
+func startRelayFixture(t *testing.T, hostURL, controllerURL string, dialer *websocket.Dialer, session, scope string, payload []byte) desktopRelayFixture {
+	t.Helper()
 	request := func(method, path, token string, body any) map[string]any {
 		t.Helper()
 		status, data := doJSON(t, method, hostURL+path, token, body)
@@ -100,7 +121,7 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 		_ = conn.SetReadDeadline(time.Now().Add(7 * time.Second))
 		return conn
 	}
-	route := base + "/ws/relay?session_id=desktop-fixture&role="
+	route := base + "/ws/relay?session_id=" + session + "&role="
 	hostSignal := dial(stream.HostSignalURL(hostURL, "relay-fixture-host"), hostToken)
 	controllerSignal := dial(stream.ControllerSignalURL(controllerURL), controllerToken)
 	var parent string
@@ -124,8 +145,8 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 		}
 	}
 	requireForbidden(hostToken)
-	controller := dial(stream.RelayURL(controllerURL, "desktop-fixture", "controller"), controllerToken)
-	if err := controllerSignal.WriteJSON(signaling.Message{Type: "relay.request", To: "relay-fixture-host", SessionID: "desktop-fixture"}); err != nil {
+	controller := dial(stream.RelayURL(controllerURL, session, "controller"), controllerToken)
+	if err := controllerSignal.WriteJSON(signaling.Message{Type: "relay.request", To: "relay-fixture-host", SessionID: session, Payload: payload}); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -141,31 +162,16 @@ func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *webs
 	host := dial(route+"host", hostToken)
 	hostCh := make(chan *relaywire.Conn, 1)
 	go func() {
-		c, _ := relaywire.Connect(t.Context(), host, "desktop-fixture", true, relayTestPairingKey)
+		c, _ := relaywire.Connect(t.Context(), host, scope, true, relayTestPairingKey)
 		hostCh <- c
 	}()
-	receiver, err := relaywire.Connect(t.Context(), controller, "desktop-fixture", false, relayTestPairingKey)
+	receiver, err := relaywire.Connect(t.Context(), controller, scope, false, relayTestPairingKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sender := <-hostCh
 	if sender == nil {
 		t.Fatal("host handshake")
-	}
-	// One live connection must preserve codec and dynamic range flags,
-	// including the transition back to SDR.
-	for _, frame := range [][]byte{
-		{2, 127, 1},
-		{1, 5, 0, 0, 0, 1, 10, 1, 0, 0x32, 1, 0x10},
-		{1, 3 | stream.RelayFlagHDR10, 0, 0, 0, 2, 0, 0, 1, 0x26, 1, 0x80},
-		{1, 1, 0, 0, 0, 3, 0, 0, 1, 0x65, 0x80},
-	} {
-		if err := sender.WriteMessage(websocket.BinaryMessage, frame); err != nil {
-			t.Fatal(err)
-		}
-		if _, got, err := receiver.ReadMessage(); err != nil || string(got) != string(frame) {
-			t.Fatalf("authorized relay did not forward the fixture: %v %v", got, err)
-		}
 	}
 	return desktopRelayFixture{
 		hostSignal: hostSignal, controllerSignal: controllerSignal, host: sender, controller: receiver,

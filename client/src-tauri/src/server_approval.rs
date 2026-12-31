@@ -110,6 +110,11 @@ pub(crate) fn confirm(app: &tauri::AppHandle, change: ServerChange) -> Result<()
                 }
             }
         });
+        // On macOS, disabling the parent opens a translucent AppKit sheet
+        // above its child windows, which intercepts the approval dialog's input.
+        // The pending approval and the editor's busy state already prevent
+        // submitting another server change while the dialog is open.
+        #[cfg(not(target_os = "macos"))]
         let disabled = main.set_enabled(false).is_ok();
         let shown = dialog.show().and_then(|_| dialog.set_focus());
         let decision = if shown.is_err() {
@@ -119,6 +124,7 @@ pub(crate) fn confirm(app: &tauri::AppHandle, change: ServerChange) -> Result<()
                 .recv_timeout(Duration::from_secs(180))
                 .map_err(|_| "approval_timeout")
         };
+        #[cfg(not(target_os = "macos"))]
         if disabled {
             let _ = main.set_enabled(true);
         }

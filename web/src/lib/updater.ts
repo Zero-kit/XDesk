@@ -63,8 +63,10 @@ function pickPlatformAsset(
   const os = localPlatform();
   const defaultArch = os === "macos" ? "arm64" : "amd64";
   const arch = desktopArch(architecture) || defaultArch;
+  const prefix = { windows: "01-", macos: "02-", linux: "03-" }[os];
   assets = assets.filter(asset => {
-    if (!/^xdesk(?:[-_.]|$)/i.test(asset.name) || /^xdesk[-_](?:server|host|viewer|android)(?:[-_.]|$)/i.test(asset.name)) return false;
+    const name = asset.name.startsWith(prefix) ? asset.name.slice(prefix.length) : asset.name;
+    if (!/^xdesk(?:[-_.]|$)/i.test(name) || /^xdesk[-_](?:server|host|viewer|android)(?:[-_.]|$)/i.test(name)) return false;
     const tokens = asset.name.toLowerCase().replaceAll("x86_64", "amd64").split(/[-_.]/);
     if (tokens.includes("universal")) return arch === "amd64" || arch === "arm64";
     if (tokens.some(token => ["amd64", "x64"].includes(token))) return arch === "amd64";

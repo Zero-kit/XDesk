@@ -78,9 +78,9 @@ OpenH264 对请求的 profile 578 发出回退警告。测试检查两段首包�
 
 ## Linux Viewer 的 DMA-BUF 验收
 
-设置 `XDESK_LINUX_DMABUF=1` 启动编译时具备 EGL、GLES2、SDL2 和 FFmpeg 开发头文件的 Linux Viewer。要求 VAAPI 解码输出 NV12，SDL 的 GLES2 渲染器支持外部 OES 纹理，EGL 支持相应缓冲区布局和修饰符。成功导入时日志出现 `VAAPI DMA-BUF import active`。此路径持有解码表面直至 GPU 完成读取，切换帧时使用 glFinish 同步，需实测同步开销。导入失败时本次会话回退到原有上传路径。
+设置 `XDESK_LINUX_DMABUF=1` 启动编译时具备 EGL、GLES2、SDL2 和 FFmpeg 开发头文件的 Linux Viewer。要求 VAAPI 解码输出 NV12，SDL 的 GLES2 渲染器支持外部 OES 纹理，EGL 支持相应缓冲区布局和修饰符。成功导入时日志出现 `VAAPI DMA-BUF import active`。驱动支持 EGL fence 时，Viewer 把旧纹理和对应解码表面保留到 fence 完成，队列上限为四组。缺少扩展、EGL 出错、队列满或关闭窗口时使用 `glFinish`。导入失败时本次会话回退到原有上传路径。 [EGL_KHR_fence_sync](https://github.com/KhronosGroup/EGL-Registry/blob/main/extensions/KHR/EGL_KHR_fence_sync.txt)
 
-同一台设备、视频与码率分别关闭和开启开关。保留驱动、SDL、FFmpeg 版本、导入日志及 GPU 跟踪。检查稳定播放阶段没有视频帧回读或 CPU 纹理上传，验证旋转、截图、分辨率切换、重连、色彩和长稳显存。无 GPU 的回归只检查描述符、修饰符、帧交接和回退，尚无硬件验收结果。
+同一台设备、视频与码率对比普通上传、DMA-BUF 导入及 `XDESK_LINUX_DMABUF_FENCE=0` 的同步回收。保留驱动、SDL、FFmpeg 版本、导入日志及 GPU 跟踪。检查稳定播放阶段没有视频帧回读或 CPU 纹理上传，记录渲染线程 CPU、帧时 P95 和丢帧，验证旋转、截图、分辨率切换、重连、色彩、显存及关闭窗口后的资源释放。无 GPU 的回归使用模拟 fence 检查完成前的帧引用、队列上限和失败回退，硬件路径的性能和画面正确性仍待测。
 
 ## v0.6.4 本机回归记录
 

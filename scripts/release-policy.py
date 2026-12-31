@@ -14,6 +14,7 @@ from release_metadata import check_published_baseline, semver, stable_ci_succeed
 
 SENSITIVE = (
     ".github/workflows/*release*.yml", ".github/workflows/build-*.yml", ".github/workflows/ci.yml",
+    ".github/actions/setup-release-python/*", "scripts/requirements-release.txt",
     "scripts/*release*.py", "scripts/upload-release-assets.sh", "scripts/build-update-manifests.py",
     "scripts/fetch-windows-ffmpeg.py", "config/windows-ffmpeg.json",
     "scripts/sync-config.py", "scripts/build-macos-app.sh", "scripts/build-desktop.mjs", "scripts/build-android-aar.sh", "server/Dockerfile",
@@ -68,8 +69,11 @@ def changed_files(start, end):
 
 def generated_from(ref, release):
     generator = runpy.run_path(str(Path(__file__).with_name("sync-config.py")))["outputs"]
-    generator.__globals__["read"] = lambda path: git("show", f"{ref}:{path}")
-    return generator(release, json.loads(git("show", f"{ref}:config/stream.json")))
+
+    def read_at_ref(path):
+        return git("show", f"{ref}:{path}")
+
+    return generator(release, json.loads(read_at_ref("config/stream.json")), reader=read_at_ref)
 
 
 def verify_preview(preview, tag, repo):
@@ -117,7 +121,7 @@ def requires_approval(tag, repo):
     code = json.loads(Path(RELEASE_CONFIG).read_text(encoding="utf-8"))["androidVersionCode"]
     pages = gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100")
     history = check_published_baseline(pages, tag, code)
-    if not version[3]:
+    if version.prerelease is not None:
         return False
 
     trailers = git("log", "-1", "--format=%(trailers:only,unfold=true)").splitlines()
@@ -129,7 +133,7 @@ def requires_approval(tag, repo):
         raise ValueError("Declare exactly one Verified-From trailer, or Release-Hotfix: true for a manual hotfix")
     verify_preview(preview[0], tag, repo)
 
-    previous = [(candidate, name) for candidate, name in history if candidate[3] and candidate < version]
+    previous = [(candidate, name) for candidate, name in history if candidate.prerelease is None and candidate < version]
     if not previous:
         return True
     _, base = max(previous)
@@ -148,7 +152,7 @@ def requires_approval(tag, repo):
 
 
 def check_prepare_ci(tag, repo):
-    if (version := semver(tag)) and version[3]:
+    if (version := semver(tag)) is not None and version.prerelease is None:
         commit = git("rev-parse", "HEAD").strip()
         if not stable_ci_succeeded(repo, commit, gh, require_run=True):
             print(f"Main CI for {commit} is still pending; publication will wait for success")

@@ -8,6 +8,7 @@ import { readDisplayEvent, type DisplayEvent, type RemoteDisplay } from "./displ
 import { ControllerPreferences, SmartMouseMode } from "./prefs";
 import type { CursorImages, CursorSprite } from "./cursorImages";
 import { VideoWatch } from "./videoWatch";
+import { decodeBase64 } from "./base64.ts";
 
 const viewOnlyControls = new Set([
   "stream.prefs", "stream.visibility", "keyframe.req", "capture.restart", "relay.ping", "audio.prefs",
@@ -269,14 +270,14 @@ export async function dispatchControlMessage(
           ctx.clipImgAsmRef.current = null;
           return;
         }
-        const bin = atob(pkt.data);
-        if (bin.length !== expected) {
+        const bytes = decodeBase64(pkt.data);
+        if (bytes.length !== expected) {
           ctx.clipImgAsmRef.current = null;
           return;
         }
-        for (let i = 0; i < bin.length; i++) asm.image[offset + i] = bin.charCodeAt(i);
+        asm.image.set(bytes, offset);
         asm.next++;
-        if (offset + bin.length !== asm.image.length) return;
+        if (offset + bytes.length !== asm.image.length) return;
         const hash = await clipboardDigest(asm.image);
         if (ctx.clipImgAsmRef.current !== asm || ctx.viewOnlyRef.current) return;
         ctx.clipImgAsmRef.current = null;

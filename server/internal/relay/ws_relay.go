@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"net/http"
@@ -30,16 +31,47 @@ const (
 	wsRelayVideoQueueCap = stream.RelayVideoQueueFrames
 	wsRelayMaxQueued     = stream.RelayQueueBytes
 	wsRelayCtrlReadMax   = 1<<20 + relaywire.Overhead
+	wsRelayPooledReadMax = 256 << 10
 )
+
+var wsRelayReadBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 type relayMsg struct {
 	msgType int
 	data    []byte
 	at      time.Time
 	sender  *relayPeer
+	buffer  *bytes.Buffer
 }
 
 func (m relayMsg) RelayVideoInfo() ([]byte, time.Time) { return m.data, m.at }
+
+func (m relayMsg) release() {
+	if m.buffer != nil && m.buffer.Cap() <= wsRelayPooledReadMax {
+		m.buffer.Reset()
+		wsRelayReadBuffers.Put(m.buffer)
+	}
+}
+
+func readRelayMessage(conn *websocket.Conn) (relayMsg, error) {
+	kind, reader, err := conn.NextReader()
+	if err != nil {
+		return relayMsg{}, err
+	}
+	buffer := wsRelayReadBuffers.Get().(*bytes.Buffer)
+	if _, err := buffer.ReadFrom(reader); err != nil {
+		relayMsg{buffer: buffer}.release()
+		return relayMsg{}, err
+	}
+	msg := relayMsg{msgType: kind, data: buffer.Bytes(), buffer: buffer}
+	// A small queued control packet should not pin an oversized video buffer.
+	if buffer.Cap() > max(4096, 4*len(msg.data)) && buffer.Cap() <= wsRelayPooledReadMax {
+		msg.data = bytes.Clone(msg.data)
+		msg.release()
+		msg.buffer = nil
+	}
+	return msg, nil
+}
 
 type relayPeer struct {
 	conn          *websocket.Conn
@@ -73,6 +105,7 @@ func newRelayPeer(conn *websocket.Conn, userID, authSessionID, sessionID, role s
 		hiCh:          make(chan relayMsg, wsRelayHiQueueCap),
 		bulkCh:        make(chan relayMsg, wsRelayBulkQueueCap),
 		videoCh:       make(chan relayMsg, wsRelayVideoQueueCap),
+		video:         stream.RelayVideoQueue[relayMsg]{OnDiscard: relayMsg.release},
 		doneCh:        make(chan struct{}),
 	}
 }
@@ -119,11 +152,17 @@ func (p *relayPeer) requestKeyframe(refresh stream.RelayRefresh) {
 
 // Enqueue methods return an empty string on success and a close reason on failure.
 func (p *relayPeer) enqueueClass(msgType int, data []byte, sender *relayPeer, lane, flags byte) string {
+	return p.enqueueClassMessage(relayMsg{msgType: msgType, data: data}, sender, lane, flags)
+}
+
+// Takes ownership of msg on every path, including rejection and queue drops.
+func (p *relayPeer) enqueueClassMessage(msg relayMsg, sender *relayPeer, lane, flags byte) string {
 	if p.isClosed() {
+		msg.release()
 		return "peer_closed"
 	}
 	if lane == relaywire.Video {
-		msg := relayMsg{msgType: msgType, data: data, at: time.Now(), sender: sender}
+		msg.at, msg.sender = time.Now(), sender
 		if refresh := p.video.PushClassified(p.videoCh, &p.queued, msg, flags&relaywire.Key != 0, flags&relaywire.Independent != 0, flags&relaywire.Disposable != 0); refresh != stream.RelayOK && sender != nil {
 			sender.requestKeyframe(refresh)
 		}
@@ -134,25 +173,28 @@ func (p *relayPeer) enqueueClass(msgType int, data []byte, sender *relayPeer, la
 	}
 
 	if lane == relaywire.Ordered {
-		return p.enqueueOrdered(msgType, data, sender)
+		return p.enqueueOrderedMessage(msg, sender)
 	}
 	targetCh := p.hiCh
 	if lane == relaywire.Bulk {
 		targetCh = p.bulkCh
 	}
-	n := int64(len(data))
+	n := int64(len(msg.data))
 	if p.queued.Add(n) > wsRelayMaxQueued {
 		p.queued.Add(-n)
+		msg.release()
 		return "queue_bytes_limit"
 	}
 	select {
 	case <-p.doneCh:
 		p.queued.Add(-n)
+		msg.release()
 		return "peer_closed"
-	case targetCh <- relayMsg{msgType: msgType, data: data}:
+	case targetCh <- msg:
 		return ""
 	default:
 		p.queued.Add(-n)
+		msg.release()
 		if lane == relaywire.Bulk {
 			return "bulk_queue_full"
 		}
@@ -162,7 +204,16 @@ func (p *relayPeer) enqueueClass(msgType int, data []byte, sender *relayPeer, la
 
 // Tool sessions and desktop file transfers must preserve packet order.
 func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) string {
-	if msgType != websocket.BinaryMessage || len(data) == 0 || len(data) > wsRelayCtrlReadMax {
+	return p.enqueueOrderedMessage(relayMsg{msgType: msgType, data: data}, sender)
+}
+
+func (p *relayPeer) enqueueOrderedMessage(msg relayMsg, sender *relayPeer) (reason string) {
+	defer func() {
+		if reason != "" {
+			msg.release()
+		}
+	}()
+	if msg.msgType != websocket.BinaryMessage || len(msg.data) == 0 || len(msg.data) > wsRelayCtrlReadMax {
 		return "invalid_ordered_frame"
 	}
 	if p.isClosed() {
@@ -171,8 +222,7 @@ func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) 
 	if sender != nil && sender.isClosed() {
 		return "sender_closed"
 	}
-	n := int64(len(data))
-	msg := relayMsg{msgType: msgType, data: data}
+	n := int64(len(msg.data))
 	reserve := func() bool {
 		if p.queued.Add(n) <= wsRelayMaxQueued {
 			return true
@@ -212,7 +262,6 @@ func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) 
 			}
 		}
 	}
-	var reason string
 	select {
 	case p.bulkCh <- msg:
 		return ""
@@ -228,6 +277,7 @@ func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) 
 }
 
 func (p *relayPeer) writeMsg(msg relayMsg) bool {
+	defer msg.release()
 	if !msg.at.IsZero() {
 		send, refresh := p.video.Take(p.videoCh, &p.queued, msg, time.Now())
 		if refresh != stream.RelayOK && msg.sender != nil {
@@ -347,6 +397,7 @@ func NewWSRelay(authMgr *auth.Manager) *WSRelay {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  64 * 1024,
 			WriteBufferSize: 64 * 1024,
+			WriteBufferPool: &sync.Pool{},
 			CheckOrigin:     allowRelayOrigin,
 		},
 		sessions: make(map[relayRouteKey]*wsRelaySession),
@@ -559,7 +610,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	toolSession := strings.HasPrefix(sessionID, "hl_")
 
 	for {
-		msgType, data, err := conn.ReadMessage()
+		msg, err := readRelayMessage(conn)
 		if err != nil {
 			reason := stream.WSFailure(err)
 			if toolSession && websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
@@ -575,25 +626,30 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			sender, peer = peer, sender
 		}
 		sess.mu.Unlock()
+		msgType, data := msg.msgType, msg.data
 		lane := -1
 		var reason string
 		switch {
 		case sender != me:
 			reason = "sender_replaced"
+			msg.release()
 		case peer == nil:
 			reason = "peer_missing"
+			msg.release()
 		case msgType != websocket.BinaryMessage || !relaywire.Valid(data):
 			reason = "invalid_frame"
+			msg.release()
 		default:
 			lane = int(data[0])
 			if !toolSession {
-				reason = peer.enqueueClass(msgType, data, sender, data[0], data[1])
+				reason = peer.enqueueClassMessage(msg, sender, data[0], data[1])
 			} else {
 				switch data[0] {
 				case relaywire.Hello, relaywire.Confirm, relaywire.Control, relaywire.Bulk, relaywire.Ordered:
-					reason = peer.enqueueOrdered(msgType, data, sender)
+					reason = peer.enqueueOrderedMessage(msg, sender)
 				default:
 					reason = "invalid_tool_lane"
+					msg.release()
 				}
 			}
 		}

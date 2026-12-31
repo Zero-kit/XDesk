@@ -6,7 +6,7 @@
 
 ## 客户端安装包签名
 
-桌面和 Android 的本地更新与远程安装任务共用 Ed25519 验签。公钥随当前客户端编译，下载源不能更换它。每个新安装包必须附带同名 `.ed25519` 文件。公钥、签名、版本、文件名、构建号或摘要任一校验失败，客户端终止安装。旧版本同目录的 `SHA256SUMS-*.txt` 仍用于发现桌面重建，不能授权安装。Android 同时保留系统 APK 签名和版本检查，缓存命中也要验签并重算文件摘要。
+桌面和 Android 的本地更新与远程安装任务共用 Ed25519 验签。公钥随当前客户端编译，下载源不能更换它。每个安装包必须附带 `.ed25519` 签名。公钥、签名、版本、文件名、构建号或摘要任一校验失败，客户端终止安装。桌面校验清单只用于发现重建。Android 同时检查系统 APK 签名和版本，缓存命中也要验签并重算文件摘要。
 
 ### 发布配置
 
@@ -37,17 +37,18 @@ XDesk-Update-v1
 
 ## 2. 静态更新清单（GitHub Pages）
 
-- **生成与部署**：由 `.github/workflows/publish-update-manifests.yml` 通过 GitHub Actions 部署 `manifest-stable.json` 和 `manifest-preview.json` 到 GitHub Pages（不新增 `gh-pages` 分支，仓库保持 `main` + `dev`）。
+- **生成与部署**：由 `.github/workflows/publish-update-manifests.yml` 部署稳定和预览清单。现有 `manifest-{stable,preview}.json` 只列旧命名版本；`manifest-v2-{stable,preview}.json` 同时收录两种命名的版本。两组清单均使用 `schema: 1`。
   - 预览版和正式版公开后，`release.yml` 分别从 `dev` 和 `main` 异步触发清单部署。旧草稿手动公开时仍由 `release: published` 事件触发。可手动重跑 Pages 工作流并填写要确认的已公开标签。
   - Pages 工作流逐字节核验公网清单和官网资源。清单校验失败时记录预期首版本、公网实际首版本和最后一次响应头。校验结果属于 Pages 工作流。
   - 正式版以 `Verified-From` 绑定已验收的预览标签。发布流水线会在公开之前核对 APK 摘要、构建标记与预期构建号，高风险版本须先通过 `release-approval` 审批。详细规则见[发布流水线契约](engineering-standards.md#4-运维升级与构建产物红线)。
-  - 全局串行锁 `update-manifests-pages`（`cancel-in-progress: false`），每次全量重生成两份清单，防旧发布覆盖新清单。
+  - 全局串行锁 `update-manifests-pages`（`cancel-in-progress: false`），每次全量重生成四份清单，防旧发布覆盖新清单。
 - **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版，预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。重要更新额外附带 `important: true` 和可选的 `important_reason`，普通更新默认省略这两个字段。
 - **客户端读取与缓存**：
   - 桌面原生更新器和 Android 直接读取发布清单。Web 登录后通过同源 `GET /api/releases/{channel}` 读取。服务端只接受 `stable` 和 `preview`，与更新任务共用固定上游和短时缓存。浏览器保持 `connect-src 'self'`，账号会话只发送给本机配置的 XDesk 服务端。
   - 客户端本地缓存最近一次成功读取的清单及时间戳；网络异常时展示「检查失败 + 上次缓存时间」，仍可查看历史版本信息；新建任务和安装前校验都必须使用当次联网取得并通过校验的清单，安装包仍从官方 GitHub Release 下载并走现有校验。
 
-- **上线门禁**：先启用 Pages 的 GitHub Actions 发布源，部署现有稳定与预览版本的两份清单，从公网验证 HTTP 状态、JSON 校验和预期版本，再发布使用静态清单的客户端。
+- **附件排序迁移**：新布局给 Windows、macOS、Linux、Android 安装包依次加 `01-`、`02-`、`03-`、`04-`，服务端加 `10-`，校验清单和 Android 构建标记加 `90-`。签名附件用 `91-<安装包完整文件名>.ed25519`，签名仍绑定安装包的真实文件名。旧布局继续使用 `<安装包文件名>.ed25519`。
+- **上线顺序**：先用旧命名发布兼容版并部署四份清单。启用新命名前，在各渠道验证旧客户端能先升级到兼容版，并在兼容版上验证新布局的下载、验签和安装。远程任务还须验证被控端已升级到兼容版。保留兼容版的 Release 及附件，让跳过中间版本的客户端仍能通过旧清单升级。
 
 ## 3. 两层渠道模型（账号默认 + 单设备覆盖）
 

@@ -10,9 +10,22 @@ try {
     const page = await browser.newPage({ viewport: { width: 272, height: 140 } });
     await page.addInitScript(theme => {
       localStorage.setItem("xdesk_theme_mode", theme);
-      window.__TAURI_INTERNALS__ = { invoke: async command => command === "list_host_sessions"
-        ? [{ session: "session", peer: "peer", source: "Test controller" }]
-        : null };
+      window.sessions = [{ session: "session", peer: "peer", source: "Test controller" }];
+      window.reads = 0;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: callback => callback,
+        invoke: async (command, args) => {
+          if (command === "plugin:event|listen" && args.event === "xdesk-host-sessions-changed") {
+            window.changed = args.handler;
+            return 1;
+          }
+          if (command === "list_host_sessions") {
+            window.reads++;
+            return window.sessions.slice();
+          }
+          return null;
+        },
+      };
     }, theme);
     await page.route("http://xdesk.test/**", route => {
       const path = new URL(route.request().url()).pathname;
@@ -30,6 +43,13 @@ try {
         "rgba(0, 0, 0, 0)", `${selector} should be transparent in ${theme} mode`);
     }
     assert.notEqual(await capsule.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+    await page.evaluate(() => {
+      window.sessions.push({ session: "two", peer: "second", source: "Second controller" });
+      window.changed({});
+    });
+    await capsule.getByText("· 2", { exact: true }).waitFor({ timeout: 2000 });
+    await page.waitForTimeout(650);
+    assert.equal(await page.evaluate(() => window.reads), 2);
     const opposite = theme === "light" ? "dark" : "light";
     await page.evaluate(theme => {
       const channel = new BroadcastChannel("xdesk-host-badge-appearance");

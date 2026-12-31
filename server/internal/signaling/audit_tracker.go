@@ -83,6 +83,7 @@ func (h *Hub) trackControllerConnect(sender, target *peer, dev store.Device, msg
 		return "invalid_relay_session"
 	}
 	var closed, opened *store.AuditLog
+	var ended endedTools
 	if msg.Candidate {
 		parent := room.auditPeer(sender, dev.ID, msg.CandidateFor)
 		route := h.relays[forwardKey{sender.userID, msg.CandidateFor}]
@@ -94,13 +95,17 @@ func (h *Hub) trackControllerConnect(sender, target *peer, dev store.Device, msg
 		}
 		msg.CandidatePeer = parent.id
 		sender.candidateOf = parent.activeAudit
-	} else if msg.Type == "relay.request" && !h.openDesktopRelayLocked(sender, target, msg.SessionID) {
-		h.mu.Unlock()
-		return "invalid_relay_session"
-	} else if msg.Type != "relay.request" && sender.activeAudit != nil {
+	} else if msg.Type == "relay.request" {
+		var ok bool
+		ended, ok = h.openDesktopRelayLocked(sender, target, msg.SessionID)
+		if !ok {
+			h.mu.Unlock()
+			return "invalid_relay_session"
+		}
+	} else if sender.activeAudit != nil {
 		// A foreground offer on this socket replaces its old WS route.
 		// Background probes on a separate socket keep their parent's WS.
-		h.closePeerRelaysLocked(sender)
+		ended = h.closePeerRelaysLocked(sender)
 	}
 	if !msg.Candidate && !same {
 		reason := "远程连接已断开"
@@ -117,6 +122,7 @@ func (h *Hub) trackControllerConnect(sender, target *peer, dev store.Device, msg
 	}
 	sender.auditSessionID, sender.auditTargetID, sender.activeMode = msg.SessionID, dev.ID, mode
 	h.mu.Unlock()
+	ended.log("controller", "route_replaced")
 	h.writeControllerAudit(closed)
 	h.writeControllerAudit(opened)
 	return ""
@@ -157,17 +163,19 @@ func (h *Hub) trackControllerHangup(p *peer, msg Message) {
 			p.activeAudit = nil
 		}
 	}
-	h.closePeerRelaysLocked(p)
+	ended := h.closePeerRelaysLocked(p)
 	entry := p.finishAudit("主动断开远程连接")
 	h.mu.Unlock()
+	ended.log("controller", "hangup")
 	h.writeControllerAudit(entry)
 }
 
 func (h *Hub) logControllerDisconnect(p *peer, reason string) {
 	h.mu.Lock()
-	h.closePeerRelaysLocked(p)
+	ended := h.closePeerRelaysLocked(p)
 	entry := p.finishAudit(reason)
 	h.mu.Unlock()
+	ended.log("controller", "disconnect")
 	h.writeControllerAudit(entry)
 }
 

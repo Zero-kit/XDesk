@@ -72,16 +72,13 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository (SHA-256 compatible)
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          format=sha1
-          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
-          git init --object-format="$format" .
-          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-          git checkout --detach "$GITHUB_SHA"
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-release-python
 
       - name: Verify shared settings and release tag
         shell: bash
@@ -126,21 +123,14 @@ jobs:
       XDESK_UPDATE_PUBLIC_KEY: ${{ vars.XDESK_UPDATE_PUBLIC_KEY }}
       XDESK_UPDATE_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - name: Checkout repository (SHA-256 compatible)
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          format=sha1
-          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
-          git init --object-format="$format" .
-          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-          git checkout --detach "$GITHUB_SHA"
-
-      - uses: actions/setup-python@v5
-        id: build-python
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          python-version: "3.12"
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-release-python
+        id: build-python
 
       - name: Verify shared settings and release tag
         shell: bash

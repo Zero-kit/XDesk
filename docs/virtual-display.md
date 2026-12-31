@@ -4,7 +4,7 @@
 
 ## 自动模式
 
-- 主机默认启用自动模式，默认分辨率为 2560 × 1440，刷新率为 60 Hz。选用 120 Hz 时会尝试回退到 60 Hz。Windows 两种模式均不可用时保持驱动默认模式。
+- 新装桌面客户端默认关闭自动模式，可在「显示与隐私」中开启。默认分辨率为 2560 × 1440，刷新率为 60 Hz。选用 120 Hz 时会尝试回退到 60 Hz。Windows 两种模式均不可用时保持驱动默认模式。
 - 仅在成功枚举且活动输出为空时创建。已有可用虚拟输出也会阻止创建。手动「无线副屏」单独管理引用，多个控制端可共用。命令行显式传入 `-virtual-display` 会强制创建，桌面自动模式使用 `-auto-virtual-display`。
 - macOS 使用 Core Graphics 重配置通知和定期复查，Windows 按活动输出轮询。输出变化后至少稳定 750 ms 才执行操作。自动创建的屏幕按 ID 排除。
 - 物理屏恢复时优先选择物理主屏，并行迁移受影响的会话。每个迁移中的会话必须通过 WebRTC、QUIC 或 WebSocket 成功写出新采集任务的关键帧，再次确认拓扑后才释放自动屏。确认点在主机写出端，客户端解码显示仍可能有短暂停顿。等待超过 6 秒会保留虚拟屏，尝试将失败的会话切回，10 秒后重试。若此时再次拔线，新的显示状态会解除等待。
@@ -13,6 +13,8 @@
 - MacBook 合盖时请接通电源并确保机器保持唤醒。虚拟显示器依赖系统提供的 CGVirtualDisplay 和屏幕录制权限。
 
 ## Windows
+
+显示器熄屏时，Windows 仍可能把它列为活动输出，自动模式不会因此新增虚拟屏。普通物理屏串流会向系统请求点亮并保持显示，可能让现场人员看到桌面。需要保持现场隐私时，请在连接前配置隐私模式。详见[显示电源请求](platform-implementation.md#2-隐私模式电源操作与进程生命周期)。
 
 1. 在「显示与隐私」中点「安装驱动」并确认管理员授权。客户端从 [VirtualDrivers 26.12.3](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3) 下载对应架构的 Driver Only 包。
 2. 安装程序先核对[官方 SHA-256](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/expanded_assets/26.12.3)，再检查 MttVDD.cat 的 Authenticode 信任状态和 SignPath Foundation 发布者。通过后调用 PnPUtil 将 INF 加入驱动库。升级版本时需同时复核两个资产和签名主体。

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   accountPreferenceFields, accountScope, accountSyncError, accountSyncRevision, forwardTemplates, openAccountSync,
-  refreshAccountSync, updateAccountSync,
+  refreshAccountSync, subscribeAccountSync, updateAccountSync,
 } from "../src/lib/accountSync.ts";
 import { loadControllerPrefs, saveControllerPrefs } from "../src/lib/prefs.ts";
 
@@ -141,4 +141,42 @@ test("a response from a former server or account cannot populate the current cac
     await until(() => accountSyncRevision() === 1);
     assert.equal(accountPreferenceFields().theme, "light");
   } finally { closeNew(); }
+});
+
+test("concurrent unversioned refreshes coalesce and unchanged snapshots stay silent", async () => {
+  let resolveFirst;
+  let requests = 0;
+  const close = openAccountSync("https://desk.example", "coalesce", {
+    fetch: async () => ++requests === 1 ? new Promise(resolve => { resolveFirst = resolve; }) : snapshot(3),
+    patch: async () => ({ sync_rev: 4 }),
+  });
+  let updates = 0;
+  const unsubscribe = subscribeAccountSync(() => updates++);
+  try {
+    await until(() => resolveFirst);
+    for (let i = 0; i < 10; i++) refreshAccountSync();
+    await wait(110);
+    resolveFirst(snapshot(3));
+    await until(() => requests === 2);
+    await wait(100);
+    assert.equal(requests, 2);
+    assert.equal(updates, 1);
+  } finally {
+    unsubscribe();
+    close();
+  }
+});
+
+test("retry a snapshot lagging behind a known revision without another notification", async () => {
+  let requests = 0;
+  const close = openAccountSync("https://desk.example", "lagging", {
+    fetch: async () => snapshot(++requests < 3 ? 1 : 2),
+    patch: async () => ({ sync_rev: 2 }),
+  });
+  try {
+    await until(() => accountSyncRevision() === 1);
+    refreshAccountSync(2);
+    await until(() => accountSyncRevision() === 2);
+    assert.equal(requests, 3);
+  } finally { close(); }
 });

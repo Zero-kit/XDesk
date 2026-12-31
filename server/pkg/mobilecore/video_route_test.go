@@ -10,6 +10,29 @@ import (
 	"xdesk/server/internal/viewer"
 )
 
+func TestVideoFrameKind(t *testing.T) {
+	h264Config := []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1}
+	h265Config := []byte{0, 0, 0, 1, 0x40, 1, 0, 0, 1, 0x42, 1, 0, 0, 1, 0x44, 1}
+	for _, tc := range []struct {
+		codec string
+		data  []byte
+		kind  int32
+	}{
+		{"H.264", h264Config, videoConfig},
+		{"H.264", append(h264Config, 0, 0, 1, 0x21, 1), videoDelta},
+		{"H.264", append(h264Config, 0, 0, 1, 0x65, 1), videoKey},
+		{"H.265", h265Config, videoConfig},
+		{"H.265", append(h265Config, 0, 0, 1, 0x02, 1), videoDelta},
+		{"H.265", append(h265Config, 0, 0, 1, 0x26, 1), videoKey},
+		{"AV1", []byte{0x0a, 1, 0}, videoDelta},
+		{"AV1", []byte{0x0a, 1, 0, 0x32, 1, 0}, videoKey},
+	} {
+		if got := videoFrameKind(tc.data, tc.codec); got != tc.kind {
+			t.Errorf("%s frame %x: kind %d, want %d", tc.codec, tc.data, got, tc.kind)
+		}
+	}
+}
+
 // Exercise the same public Config and relay.request as the Android binding.
 // Device OS includes the architecture reported by the desktop host.
 func TestMobileVideoNegotiation(t *testing.T) {

@@ -24,9 +24,9 @@ test("Session activity uses seconds and tolerates clock skew", () => {
 });
 
 test("session identities use the saved name verbatim and fall back only when empty", () => {
-  const ua = "ONEXPLAYER · Windows (x86_64)";
+  const ua = "WIN-LAB-01 · Windows (x86_64)";
   assert.equal(sessionIdentity("XDesk Desktop Client", ua).title, "XDesk Desktop Client");
-  assert.deepEqual(sessionIdentity("", ua), { title: "ONEXPLAYER", client: "桌面端 · Windows (x86_64)" });
+  assert.deepEqual(sessionIdentity("", ua), { title: "WIN-LAB-01", client: "桌面端 · Windows (x86_64)" });
   assert.equal(sessionIdentity("Home PC", ua).title, "Home PC");
   assert.deepEqual(sessionIdentity("", "", { hostname: "MacBook", os: "macos", arch: "aarch64" }),
     { title: "MacBook", client: "桌面端 · macOS (aarch64)" });

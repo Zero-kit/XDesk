@@ -2,7 +2,7 @@
 // window-bound grant ID and checked components relative to that directory.
 use crate::product::LOCAL_FILE_BLOCK_BYTES as BLOCK;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(not(windows))]
 use std::process::Command;
 use std::{
@@ -248,6 +248,22 @@ impl Grant {
         Ok(key)
     }
 
+    fn append(&mut self, key: &str, offset: Option<u64>, bytes: &[u8]) -> Result<()> {
+        let file = &mut self.pending.get_mut(key).ok_or_else(denied)?.0;
+        if let Some(offset) = offset {
+            let current = file.stream_position().map_err(|e| e.to_string())?;
+            if offset != current {
+                // Tauri can retry via postMessage after a failed response.
+                return if offset.checked_add(bytes.len() as u64) == Some(current) {
+                    Ok(())
+                } else {
+                    Err(denied())
+                };
+            }
+        }
+        file.write_all(bytes).map_err(|e| e.to_string())
+    }
+
     fn finish(&mut self, key: &str, commit: bool) -> Result<()> {
         let (mut temp, target) = self.pending.remove(key).ok_or_else(denied)?;
         if !commit {
@@ -293,56 +309,20 @@ pub async fn choose_local_folder(window: WebviewWindow) -> Result<Option<FolderI
     if !file_window(label) {
         return Err(denied());
     }
-    #[cfg(windows)]
-    let selected = {
-        use tauri_plugin_dialog::DialogExt;
-        let dialog = window.dialog().file().set_parent(&window);
-        let Some(path) =
-            tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
-                .await
-                .map_err(|e| e.to_string())?
-        else {
-            return Ok(None);
-        };
-        path.into_path().map_err(|e| e.to_string())?
-    };
-    #[cfg(not(windows))]
-    let selected = tauri::async_runtime::spawn_blocking(pick_local_folder)
+    use tauri_plugin_dialog::DialogExt;
+    let dialog = window.dialog().file().set_parent(&window);
+    let Some(path) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
         .await
-        .map_err(|error| error.to_string())??;
-    #[cfg(not(windows))]
-    let Some(selected) = selected
+        .map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };
+    let selected = path.into_path().map_err(|e| e.to_string())?;
 
     file_io(window, move |window, state| {
         grant_folder(state, window.label(), selected).map(Some)
     })
     .await
-}
-
-#[cfg(not(windows))]
-fn pick_local_folder() -> Result<Option<PathBuf>> {
-    #[cfg(target_os = "macos")]
-    let output = Command::new("/usr/bin/osascript")
-        .args(["-e", "POSIX path of (choose folder)"])
-        .output();
-    #[cfg(not(target_os = "macos"))]
-    let output = Command::new("zenity")
-        .args(["--file-selection", "--directory"])
-        .output()
-        .or_else(|_| {
-            Command::new("kdialog")
-                .arg("--getexistingdirectory")
-                .output()
-        });
-    let out = output.map_err(|e| e.to_string())?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return Ok(None);
-    }
-    let raw = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
-    Ok(Some(PathBuf::from(raw.trim_end_matches(['\r', '\n']))))
 }
 
 fn file_window(label: &str) -> bool {
@@ -565,23 +545,60 @@ pub async fn local_begin(
     })
     .await
 }
+#[derive(Deserialize)]
+struct AppendPayload<'a> {
+    id: u64,
+    #[serde(borrow)]
+    key: &'a str,
+    data: &'a str,
+    offset: Option<u64>,
+}
+
 #[tauri::command]
-pub async fn local_append(window: WebviewWindow, id: u64, key: String, data: String) -> Result<()> {
-    file_io(window, move |window, state| {
-        let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
-        if bytes.len() > BLOCK {
-            return Err(denied());
+pub async fn local_append(window: WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<bool> {
+    use tauri::ipc::InvokeBody;
+    let (id, key, offset, bytes) = match request.body() {
+        InvokeBody::Raw(bytes) => {
+            if bytes.len() > BLOCK {
+                return Err(denied());
+            }
+            let header = |name| {
+                request
+                    .headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(denied)
+            };
+            let id = header("x-xdesk-file-grant")?
+                .parse()
+                .map_err(|_| denied())?;
+            let key = header("x-xdesk-file-key")?.to_owned();
+            let offset = header("x-xdesk-file-offset")?
+                .parse()
+                .map_err(|_| denied())?;
+            (id, key, Some(offset), bytes.clone())
         }
-        state.access(window.label(), id, |g| {
-            g.pending
-                .get_mut(&key)
-                .ok_or_else(denied)?
-                .0
-                .write_all(&bytes)
-                .map_err(|e| e.to_string())
-        })
+        InvokeBody::Json(value) if value.is_array() => {
+            // The WebView's postMessage fallback cannot deliver a raw body.
+            return Ok(false);
+        }
+        InvokeBody::Json(value) => {
+            let payload = AppendPayload::deserialize(value).map_err(|_| denied())?;
+            if payload.data.len() > BLOCK.div_ceil(3) * 4 {
+                return Err(denied());
+            }
+            let bytes = STANDARD.decode(payload.data).map_err(|e| e.to_string())?;
+            (payload.id, payload.key.to_owned(), payload.offset, bytes)
+        }
+    };
+    if bytes.len() > BLOCK {
+        return Err(denied());
+    }
+    file_io(window, move |window, state| {
+        state.access(window.label(), id, |g| g.append(&key, offset, &bytes))
     })
-    .await
+    .await?;
+    Ok(true)
 }
 #[tauri::command]
 pub async fn local_finish(window: WebviewWindow, id: u64, key: String, commit: bool) -> Result<()> {
@@ -729,12 +746,10 @@ mod tests {
         assert!(g.resolve(&["..".into()]).is_err());
         fs::write(sub.join("one.txt"), "original").unwrap();
         let key = g.begin(&parts, "one.txt").unwrap();
-        g.pending
-            .get_mut(&key)
-            .unwrap()
-            .0
-            .write_all(b"copy")
-            .unwrap();
+        g.append(&key, Some(0), b"co").unwrap();
+        g.append(&key, Some(0), b"co").unwrap();
+        assert!(g.append(&key, Some(3), b"y").is_err());
+        g.append(&key, Some(2), b"py").unwrap();
         g.finish(&key, true).unwrap();
         assert_eq!(fs::read(sub.join("one.txt")).unwrap(), b"original");
         assert_eq!(fs::read(sub.join("one (1).txt")).unwrap(), b"copy");

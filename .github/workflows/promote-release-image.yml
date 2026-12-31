@@ -26,13 +26,17 @@ jobs:
       group: docker-float-${{ contains(inputs.tag || github.event.release.tag_name, '-') && 'dev' || 'latest' }}
       cancel-in-progress: false
     steps:
-      - name: Checkout release tooling (SHA-256 compatible)
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-release-python
+
+      - name: Verify checked-out commit
         shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+        run: test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
 
       - uses: docker/setup-buildx-action@v3
 

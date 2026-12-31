@@ -75,10 +75,10 @@ class HardwareVideoDecoder(
 
     // The Go callback reports AV1 random-access readiness and the actual
     // transport color flag. Neither can be inferred from the requested codec.
-    fun decodeFrame(data: ByteArray, codecName: String, av1Key: Boolean, hdr10: Boolean, routeId: Long) {
+    fun decodeFrame(data: ByteArray, codecName: String, kind: Int, hdr10: Boolean, routeId: Long) {
         if (!running.get() || data.isEmpty()) return
         val mime = videoMime(codecName)
-        queue.offer(EncodedFrame(data, mime, av1Key, hdr10 && mime == MediaFormat.MIMETYPE_VIDEO_HEVC, routeId))
+        queue.offer(EncodedFrame(data, mime, FrameKind.fromBridge(kind), hdr10 && mime == MediaFormat.MIMETYPE_VIDEO_HEVC, routeId))
     }
 
     fun setRotation(degrees: Int) {

@@ -24,6 +24,23 @@ func testVideoPeer() *relayPeer {
 	}
 }
 
+func TestRelayVideoQueueDiscardsOnlyUnconsumedMessages(t *testing.T) {
+	p := testVideoPeer()
+	var discarded []*bytes.Buffer
+	p.video.OnDiscard = func(msg relayMsg) { discarded = append(discarded, msg.buffer) }
+	first := bytes.NewBufferString("delta")
+	second := bytes.NewBufferString("recovery")
+	p.enqueueClassMessage(relayMsg{data: first.Bytes(), buffer: first}, nil, relaywire.Video, 0)
+	p.enqueueClassMessage(relayMsg{data: second.Bytes(), buffer: second}, nil, relaywire.Video, relaywire.Key|relaywire.Independent)
+	msg := <-p.videoCh
+	if send, _ := p.video.Take(p.videoCh, &p.queued, msg, msg.at); !send || msg.buffer != second {
+		t.Fatal("the consumer must own the replacement frame")
+	}
+	if len(discarded) != 1 || discarded[0] != first || p.queued.Load() != 0 {
+		t.Fatalf("discard count=%d queued=%d", len(discarded), p.queued.Load())
+	}
+}
+
 func TestRelayNewKeySupersedesFullQueue(t *testing.T) {
 	p, sender := testVideoPeer(), testVideoPeer()
 	if !p.enqueue(websocket.BinaryMessage, []byte{4, 1}, sender) {

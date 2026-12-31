@@ -76,7 +76,7 @@ export function DevicesPage({
     const count = await invokeTauri<number>("host_session_count");
     if (!signal.aborted && count != null) setHostSessions(count);
   }, []);
-  useVisiblePoll(Boolean(local), 750, readHostSessions);
+  useVisiblePoll(Boolean(ready), 10_000, readHostSessions, "xdesk-host-sessions-changed");
   const forwardingCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const rule of forwarding) {
@@ -113,6 +113,9 @@ export function DevicesPage({
   useEffect(() => {
     const update = () => setPreferences(devicePreferences());
     window.addEventListener(devicePreferencesEvent, update);
+    // Account sync can publish its cached snapshot in the parent layout effect.
+    // Read it after subscribing even when the server returns the same revision.
+    update();
     return () => {
       window.removeEventListener(devicePreferencesEvent, update);
     };

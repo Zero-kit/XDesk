@@ -63,6 +63,17 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun acceptsSortedApkAndMarkerWithoutAmbiguousFallback() {
+        val sorted = apk.copy(name = "04-$apkName", url = "$base/04-$apkName")
+        val sortedMarker = marker().let { it.copy(name = "90-${it.name}") }
+        val result = checkNotNull(resolve(listOf(sorted, sortedMarker)))
+        assertEquals(sorted.name, result.assetName)
+        assertEquals(sorted.url, result.downloadUrl)
+        assertTrue(result.hasUpdate)
+        assertNull(resolve(listOf(sorted, apk, sortedMarker)))
+    }
+
+    @Test
     fun requiresMatchingPositiveBuildCodeAndUnambiguousMarker() {
         assertNull(resolve(code = null))
         assertNull(resolve(code = 0))

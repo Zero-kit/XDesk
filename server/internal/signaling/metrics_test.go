@@ -7,6 +7,13 @@ import (
 	"time"
 )
 
+func TestHeartbeatStatusDistinguishesClearedCodecs(t *testing.T) {
+	empty := ""
+	if heartbeatStatus(Message{}, "") == heartbeatStatus(Message{Codecs: &empty}, "") {
+		t.Fatal("clearing codecs must trigger a device update")
+	}
+}
+
 func TestOptionalMetrics(t *testing.T) {
 	var msg Message
 	if err := json.Unmarshal([]byte(`{"cpu_percent":0}`), &msg); err != nil {

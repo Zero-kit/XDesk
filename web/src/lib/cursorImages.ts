@@ -1,3 +1,5 @@
+import { lru } from "tiny-lru";
+
 interface CursorPacket {
   hash?: string;
   cached?: boolean;
@@ -12,7 +14,7 @@ type Entry = { css?: string; sprite?: CursorSprite };
 // Match the ordered control channel's 64-entry LRU. Insert on receipt, not
 // after decode, so references can arrive while a PNG is still loading.
 export class CursorImages {
-  private cache = new Map<string, Entry>();
+  private cache = lru<Entry>(64);
   private current?: Entry;
 
   invalidate() {
@@ -22,9 +24,7 @@ export class CursorImages {
   show(pkt: CursorPacket, display: (css: string, sprite?: CursorSprite) => void) {
     const key = pkt.hash;
     const hit = key && this.cache.get(key);
-    if (key && hit) {
-      this.cache.delete(key);
-      this.cache.set(key, hit);
+    if (hit) {
       this.current = hit;
       if (hit.css !== undefined) display(hit.css, hit.sprite);
       return;
@@ -37,15 +37,13 @@ export class CursorImages {
 
     const entry: Entry = {};
     this.current = entry;
-    if (key) {
-      if (this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value!);
-      this.cache.set(key, entry);
-    }
+    if (key) this.cache.set(key, entry);
     const finish = (sprite?: CursorSprite) => {
       const css = sprite ? `url(${sprite.src}) ${sprite.hotX} ${sprite.hotY}, default` : "";
       entry.sprite = sprite;
       entry.css = css;
-      if (!css && key && this.cache.get(key) === entry) this.cache.delete(key);
+      // A late decode failure must not touch a newer entry with the same hash.
+      if (!css && key && this.cache.peek(key) === entry) this.cache.delete(key);
       if (this.current === entry) display(css, sprite);
     };
     const img = new Image();

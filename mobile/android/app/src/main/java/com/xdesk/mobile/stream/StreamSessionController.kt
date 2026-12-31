@@ -44,8 +44,8 @@ internal class StreamSessionController(private val mainHandler: Handler) {
         previous?.release()
     }
 
-    fun decode(data: ByteArray, codec: String, key: Boolean, hdr10: Boolean, routeId: Long) {
-        decoder?.decodeFrame(data, codec, key, hdr10, routeId)
+    fun decode(data: ByteArray, codec: String, kind: Int, hdr10: Boolean, routeId: Long) {
+        decoder?.decodeFrame(data, codec, kind, hdr10, routeId)
     }
 
     fun startAudio() = audio.start()

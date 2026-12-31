@@ -7,8 +7,38 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestStartupKeepsRetryingAtCapDuringLongOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		last := start
+		calls := 0
+		err := Startup(t.Context(), "test", func(context.Context) error {
+			now := time.Now()
+			if calls > 0 {
+				want := 30 * time.Second
+				if calls <= 5 {
+					want = time.Second << (calls - 1)
+				}
+				if elapsed := now.Sub(last); elapsed < want*4/5 || elapsed > want {
+					t.Fatalf("retry %d waited %v, cap %v", calls, elapsed, want)
+				}
+			}
+			calls++
+			last = now
+			if now.Sub(start) >= 16*time.Minute {
+				return nil
+			}
+			return &HTTPError{Status: http.StatusServiceUnavailable}
+		})
+		if err != nil || last.Sub(start) < 16*time.Minute {
+			t.Fatalf("startup stopped after %v with %v", last.Sub(start), err)
+		}
+	})
+}
 
 func TestStartupRetryDistinguishesAuthorizationAndUnavailableServer(t *testing.T) {
 	var calls int
@@ -82,4 +112,21 @@ func TestCanceledWaitWinsExpiredTimer(t *testing.T) {
 			t.Fatal("expired retry resumed after cancellation")
 		}
 	}
+}
+
+func TestStartupRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		count := 0
+		err := Startup(t.Context(), "throttled", func(context.Context) error {
+			count++
+			if count == 1 {
+				return &HTTPError{Status: 429, RetryAfter: 7 * time.Second}
+			}
+			return nil
+		})
+		if err != nil || time.Since(start) != 7*time.Second || count != 2 {
+			t.Fatal(count, time.Since(start), err)
+		}
+	})
 }

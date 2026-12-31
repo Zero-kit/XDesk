@@ -13,9 +13,11 @@ export function desktopChecksumManifest(
   assets: BuildAsset[],
 ): BuildAsset | undefined {
   const uploaded = Date.parse(installerPublishedAt);
-  return assets.find((asset) =>
-    asset.name === `SHA256SUMS-${platform}.txt` &&
-    (asset.state === undefined || asset.state === "uploaded") &&
-    Date.parse(asset.updated_at ?? "") >= uploaded
-  );
+  const name = `SHA256SUMS-${platform}.txt`;
+  const sorted = assets.filter(asset => asset.name === `90-${name}`);
+  const candidates = sorted.length ? sorted : assets.filter(asset => asset.name === name);
+  if (candidates.length !== 1) return undefined;
+  const [asset] = candidates;
+  return (asset.state === undefined || asset.state === "uploaded") &&
+    Date.parse(asset.updated_at ?? "") >= uploaded ? asset : undefined;
 }

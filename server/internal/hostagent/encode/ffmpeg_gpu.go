@@ -59,6 +59,31 @@ type Candidate struct {
 
 const amdH264Readback = "ddagrab+hwdownload+h264_amf_vbr"
 
+// WithAMDVideoProcessor keeps the unmodified CPU readback candidate for
+// older FFmpeg builds and drivers. Preserve capture, codec and rate options.
+func WithAMDVideoProcessor(candidates []Candidate) []Candidate {
+	const readback = ",hwdownload,format=bgra,format=nv12"
+	const vpp = ",vpp_amf=format=nv12:color_profile=bt709,format=amf,setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+	for _, candidate := range candidates {
+		if !strings.HasSuffix(candidate.Name, "+hwdownload+h264_amf_vbr") || candidate.AV1 || candidate.HEVC {
+			continue
+		}
+		i := slices.Index(candidate.Args, "-filter_complex")
+		if i < 0 || i+1 >= len(candidate.Args) {
+			break
+		}
+		grab, ok := strings.CutSuffix(candidate.Args[i+1], readback)
+		if !ok {
+			break
+		}
+		candidate.Name = strings.Replace(candidate.Name, "+hwdownload+", "+vpp_amf+", 1)
+		candidate.Args = slices.Clone(candidate.Args)
+		candidate.Args[i+1] = grab + vpp
+		return slices.Concat([]Candidate{candidate}, candidates)
+	}
+	return candidates
+}
+
 // Rotated AMD outputs can reject direct BGRA submission. Try the NV12
 // readback path first, with a separate retry for a quiet desktop that
 // supplies too few frames to initialize the encoder.

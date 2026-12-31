@@ -7,19 +7,18 @@ import (
 	"encoding/json"
 	"image"
 	"runtime"
-	"slices"
 	"time"
+
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 
 	hostinput "xdesk/server/internal/hostagent/input"
 	"xdesk/server/internal/hostagent/privacy"
 	"xdesk/server/internal/stream"
 )
 
-const maxHostCursorCache = 64
-
 type cursorSync struct {
 	shape, hash string
-	order       []string
+	sent        *simplelru.LRU[string, struct{}]
 	lastAttempt time.Time
 }
 
@@ -40,7 +39,8 @@ func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample hostinput
 	if img.Empty || img.Hash == "" || img.Hash == c.hash {
 		return
 	}
-	index := slices.Index(c.order, img.Hash)
+	// Contains leaves recency unchanged until delivery succeeds.
+	cached := c.sent != nil && c.sent.Contains(img.Hash)
 	msg := struct {
 		Type   string `json:"type"`
 		Hash   string `json:"hash"`
@@ -50,7 +50,7 @@ func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample hostinput
 		PNG    string `json:"png,omitempty"`
 		W      int    `json:"w,omitempty"`
 		H      int    `json:"h,omitempty"`
-	}{Type: "cursor.image", Hash: img.Hash, HotX: img.HotX, HotY: img.HotY, Cached: index >= 0}
+	}{Type: "cursor.image", Hash: img.Hash, HotX: img.HotX, HotY: img.HotY, Cached: cached}
 	if !msg.Cached {
 		if img.PNG == "" || now.Sub(c.lastAttempt) < 60*time.Millisecond {
 			return
@@ -62,13 +62,10 @@ func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample hostinput
 	if !ps.sendControl(ctx, payload, false, false) {
 		return
 	}
-	if index < 0 && len(c.order) >= maxHostCursorCache {
-		index = 0
+	if c.sent == nil {
+		c.sent, _ = simplelru.NewLRU[string, struct{}](stream.CursorCacheSize, nil)
 	}
-	if index >= 0 {
-		c.order = slices.Delete(c.order, index, index+1)
-	}
-	c.order = append(c.order, img.Hash)
+	c.sent.Add(img.Hash, struct{}{})
 	c.hash = img.Hash
 }
 

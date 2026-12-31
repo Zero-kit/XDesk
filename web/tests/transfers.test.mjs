@@ -190,6 +190,72 @@ test("retry resumes a partial download and verifies the assembled data", async t
   assert.equal(result, prefix+"y");
 });
 
+function mockDownloadWorker(t, suspended = false) {
+  const instances = [];
+  const previous = globalThis.Worker;
+  globalThis.Worker = class {
+    batches = [];
+    hash = createHash("sha256");
+    terminated = false;
+    constructor() { instances.push(this); }
+    terminate() { this.terminated = true; }
+    postMessage(batch) {
+      this.batches.push(batch?.length ?? 0);
+      if (suspended) return;
+      if (batch) for (const chunk of batch) this.hash.update(chunk);
+      const data = batch ? null : this.hash.digest("hex");
+      queueMicrotask(() => this.onmessage({ data }));
+    }
+  };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.Worker;
+    else globalThis.Worker = previous;
+  });
+  return instances;
+}
+
+test("the checksum Worker verifies resumed, out-of-order chunks in bounded batches", async t => {
+  const workers = mockDownloadWorker(t);
+  const { queue, packets } = setup(t);
+  const chunks = Array.from({ length: 33 }, (_, index) => String.fromCharCode(65 + index).repeat(index < 32 ? 32768 : 1));
+  const all = chunks.join("");
+  const meta = { type: "fs.file.start", size: all.length, sha256: digest(all) };
+  let save;
+  const saved = new Promise(resolve => { save = resolve; });
+  queue.add([{ path: "/file", name: "file", save: async parts => save(await new Blob(parts).text()) }]);
+  const [first] = queue.tasks;
+  queue.receive({ ...meta, id: first.id, chunks: 33 });
+  queue.receive(download(first.id, 0, chunks[0]));
+  queue.reset();
+  queue.retry(first);
+  assert.equal(packets.at(-1).offset, 32768);
+  const [second] = queue.tasks;
+  queue.receive({ ...meta, id: second.id, chunks: 32, offset: 32768 });
+  for (let index = 32; index > 0; index--) queue.receive(download(second.id, index - 1, chunks[index]));
+  assert.equal(await saved, all);
+  assert.deepEqual(workers[0].batches, [32, 1, 0]);
+  assert.ok(workers[0].terminated);
+});
+
+test("cancelling a download terminates checksum calculation before saving", async t => {
+  const workers = mockDownloadWorker(t, true);
+  const { queue } = setup(t);
+  queue.add([{ path: "/file", name: "file", save: async () => assert.fail("cancelled download saved") },
+             { path: "/next", name: "next" }]);
+  const [first, second] = queue.tasks;
+  const chunk = "x".repeat(32768);
+  const checksum = digest(chunk.repeat(33));
+  queue.receive({ type: "fs.file.start", id: first.id, size: 33 * 32768, chunks: 33, sha256: checksum });
+  for (let index = 0; index < 33; index++) queue.receive(download(first.id, index, chunk));
+  assert.deepEqual(workers[0].batches, [32]);
+  queue.cancel(first);
+  workers[0].onmessage({ data: checksum });
+  await Promise.resolve();
+  assert.equal(first.state, "cancelled");
+  assert.ok(workers[0].terminated);
+  assert.equal(second.state, "transferring");
+});
+
 test("upload preparation may exceed the network timeout while reads make progress", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { queue, packets } = setup(t);
@@ -206,6 +272,8 @@ test("upload preparation may exceed the network timeout while reads make progres
     reads[i]();
     await Promise.resolve();
   }
+  // Let the checksum promise settle without advancing the mocked timeout.
+  await new Promise(setImmediate);
   assert.equal(queue.tasks[0].hashed, undefined);
   assert.deepEqual(packets.map(p => p.type), ["file.probe"]);
   assert.equal(queue.tasks[0].state, "transferring");
@@ -315,4 +383,75 @@ test("download rejects a missing digest and ignores a base64 chunk", t => {
   queue.receive({ type: "fs.file.start", id:second.id, chunks: 1, size: 1, sha256:digest("a") });
   queue.receive({ type: "fs.file.chunk", id:second.id, index: 0, data: "YQ==" });
   assert.equal(second.bytes, 0);
+});
+
+test("large uploads share the checksum worker, cancel without sending, and recover from worker errors", async t => {
+  const previous = globalThis.Worker;
+  const workers = [];
+  globalThis.Worker = class {
+    postMessage(file) { this.file = file; workers.push(this); }
+    terminate() { this.closed = true; }
+  };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.Worker;
+    else globalThis.Worker = previous;
+  });
+  const { queue, packets } = setup(t);
+  const bytes = new Uint8Array(3 * FILE_READ_BYTES + 1).fill(63);
+  const file = new File([bytes], "large.bin");
+  queue.add([{ file }, { file }, { file }]);
+  const [first, second, third] = queue.tasks;
+  assert.equal(workers[0].file, file);
+  workers[0].onmessage({ data: FILE_READ_BYTES });
+  assert.equal(first.hashed, FILE_READ_BYTES);
+  queue.cancel(first);
+  assert.ok(workers[0].closed);
+  await sleep(0);
+  workers[0].onmessage({ data: digest(bytes) });
+  assert.equal(first.state, "cancelled");
+  workers[1].onmessage({ data: digest(bytes) });
+  await sleep(0);
+  assert.ok(workers[1].closed);
+  assert.equal(packets.find(p => p.type === "file.probe")?.id, second.id);
+  queue.cancel(second);
+  await sleep(0);
+  workers[2].onerror({ preventDefault() {} });
+  for (let i = 0; i < 100 && third.hashed !== undefined; i++) await sleep(5);
+  assert.ok(workers[2].closed);
+  assert.equal(packets.find(p => p.type === "file.probe" && p.id === third.id)?.sha256, digest(bytes));
+  assert.ok(!packets.some(p => p.id === first.id && p.type !== "file.cancel"));
+});
+
+test("upload pacing counts send time and never sleeps after the last block", async t => {
+  const { queue, packets } = setup(t);
+  let now = 1000;
+  const waits = [];
+  const timer = globalThis.setTimeout;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+    if (delay >= 1000) return timer(callback, delay, ...args);
+    waits.push(delay);
+    now += delay;
+    return timer(callback, 0, ...args);
+  });
+  const send = queue.send;
+  queue.send = data => {
+    const ok = send(data);
+    const packet = packets.at(-1);
+    if (packet.type === "file.probe") {
+      queueMicrotask(() => queue.receive({ type: "file.probe.res", id: packet.id, offset: 32768 }));
+    }
+    if (packet.type === "file.chunk") now += 120;
+    return ok;
+  };
+  queue.setRate(0.125);
+  const confirmed = new Promise(resolve => {
+    queue.changed = () => {
+      if (queue.tasks[0]?.state === "confirming") resolve();
+    };
+  });
+  queue.add([{ file: new File([new Uint8Array(3 * 32768)], "paced.bin") }]);
+  await confirmed;
+  assert.equal(packets.filter(p => p.type === "file.chunk").length, 2);
+  assert.deepEqual(waits, [130]);
 });

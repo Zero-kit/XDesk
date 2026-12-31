@@ -3,10 +3,7 @@
 package hostagent
 
 import (
-	"bytes"
-	"encoding/base64"
 	"image"
-	"image/png"
 	"sync"
 	"time"
 	"unsafe"
@@ -155,11 +152,9 @@ func readWinCursorImage(handle uintptr, previous hostinput.CursorImage) (hostinp
 		if out.Hash == previous.Hash {
 			return previous, true
 		}
-		var pngBuf bytes.Buffer
-		if err := png.Encode(&pngBuf, img); err != nil {
+		if err := out.EncodePNG(img); err != nil {
 			return hostinput.CursorImage{}, false
 		}
-		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
 	}
 
 	return out, true

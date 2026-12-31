@@ -29,16 +29,13 @@ jobs:
         --disable-optimizations --disable-x86asm --enable-libopenh264 --enable-encoder=libopenh264
         --enable-vaapi --enable-libdrm --enable-encoder=h264_vaapi
     steps:
-      - name: Checkout repository (SHA-256 compatible)
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          format=sha1
-          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
-          git init --object-format="$format" .
-          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-          git checkout --detach "$GITHUB_SHA"
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-release-python
 
       - name: Check shared configuration
         run: |
@@ -189,16 +186,11 @@ jobs:
     # Playwright 1.58.2 has Chromium headless shell packages for 24.04, not 26.04.
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository (SHA-256 compatible)
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          format=sha1
-          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
-          git init --object-format="$format" .
-          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-          git checkout --detach "$GITHUB_SHA"
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -244,16 +236,11 @@ jobs:
         # Check both Mac targets here. The release job also runs the audio test on Apple Silicon.
         os: [ubuntu-latest, windows-latest, macos-26-intel]
     steps:
-      - name: Checkout repository (SHA-256 compatible)
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          format=sha1
-          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
-          git init --object-format="$format" .
-          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-          git checkout --detach "$GITHUB_SHA"
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Check macOS stereo resampling
         if: runner.os == 'macOS'

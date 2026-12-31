@@ -16,7 +16,7 @@ func EnrollHost(ctx context.Context, server, device, login string) (string, erro
 		token, err = hostcredential.Exchange(ctx, server, device, login)
 		var response *hostcredential.HTTPError
 		if errors.As(err, &response) {
-			return &retry.HTTPError{Status: response.Status}
+			return &retry.HTTPError{Status: response.Status, RetryAfter: response.RetryAfter}
 		}
 		return err
 	})

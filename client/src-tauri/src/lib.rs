@@ -15,7 +15,6 @@ mod pairing;
 pub mod host_manager;
 mod host_sessions;
 mod virtual_display;
-mod local_http;
 pub mod local_ipc;
 pub mod macos_permissions;
 pub mod server_tls;
@@ -269,7 +268,7 @@ async fn stop_host_agent(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn get_windows_service_status() -> Result<WinServiceStatus, String> {
     tauri::async_runtime::spawn_blocking(HostProcessManager::query_windows_service_status)
-        .await.map_err(|e| e.to_string())
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

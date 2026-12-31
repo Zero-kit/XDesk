@@ -10,10 +10,7 @@ package hostagent
 import "C"
 
 import (
-	"bytes"
-	"encoding/base64"
 	"image"
-	"image/png"
 	"os"
 	"runtime"
 	"strings"
@@ -86,11 +83,8 @@ func (c *pipewireCursor) observation() hostinput.Observation {
 			raw := unsafe.Slice((*byte)(unsafe.Pointer(&c.current.rgba[0])), w*h*4)
 			im := &image.NRGBA{Pix: raw, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 			img := hostinput.CursorImage{HotX: int(info.hot_x), HotY: int(info.hot_y), W: w, H: h}
-			var buf bytes.Buffer
-			if png.Encode(&buf, im) == nil {
-				img.Hash = hostinput.CursorImageHash(buf.Bytes(), img.HotX, img.HotY, w, h)
-				img.PNG = base64.StdEncoding.EncodeToString(buf.Bytes())
-			}
+			_ = img.EncodePNG(im)
+			im.Pix = nil // The pooled encoder must not retain the PipeWire sample.
 			c.img = img
 		}
 		sample.Image = c.img

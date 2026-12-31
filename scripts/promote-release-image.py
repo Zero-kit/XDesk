@@ -20,7 +20,7 @@ def latest_published_tag(pages, tag, prerelease):
                 continue
             candidate = release["tag_name"]
             version = semver(candidate)
-            if version is not None and (not version[3]) == prerelease:
+            if version is not None and (version.prerelease is not None) == prerelease:
                 versions.append((version, candidate))
     return max(versions)[1]
 

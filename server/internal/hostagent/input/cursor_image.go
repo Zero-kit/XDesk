@@ -1,9 +1,14 @@
 package input
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"image"
+	"image/png"
+	"sync"
 )
 
 // A single bitmap can describe several cursors with different click
@@ -30,4 +35,30 @@ type CursorImage struct {
 	H     int
 	Hash  string
 	Empty bool
+}
+
+// Reuse the compressor on cursor shape changes. No shared output buffer.
+type cursorPNGPool struct{ pool sync.Pool }
+
+func (p *cursorPNGPool) Get() *png.EncoderBuffer {
+	buf, _ := p.pool.Get().(*png.EncoderBuffer)
+	return buf
+}
+
+func (p *cursorPNGPool) Put(buf *png.EncoderBuffer) { p.pool.Put(buf) }
+
+var cursorEncoder = png.Encoder{BufferPool: &cursorPNGPool{}}
+
+// EncodePNG fills a new cursor, preserving a precomputed pixel hash on
+// Windows and macOS. Linux uses the encoded PNG for its cache key.
+func (c *CursorImage) EncodePNG(src image.Image) error {
+	var buf bytes.Buffer
+	if err := cursorEncoder.Encode(&buf, src); err != nil {
+		return err
+	}
+	if c.Hash == "" {
+		c.Hash = CursorImageHash(buf.Bytes(), c.HotX, c.HotY, c.W, c.H)
+	}
+	c.PNG = base64.StdEncoding.EncodeToString(buf.Bytes())
+	return nil
 }

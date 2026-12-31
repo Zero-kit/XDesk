@@ -213,10 +213,8 @@ func RunElevationWorker(name string) error {
 		if err := view.read(&request); err != nil {
 			return err
 		}
-		if request.Language == "en" {
-			_ = os.Setenv("XDESK_LANGUAGE", "en")
-		} else {
-			_ = os.Setenv("XDESK_LANGUAGE", "zh")
+		if err := os.Setenv("XDESK_LANGUAGE", hostlang.Locale(request.Language)); err != nil {
+			return err
 		}
 		result := serviceElevationResult{}
 		if err := applyElevatedServiceRequest(request); err != nil {

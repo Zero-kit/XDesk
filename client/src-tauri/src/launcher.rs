@@ -1,11 +1,10 @@
+#[cfg(target_os = "macos")]
+mod mac_icon;
+
+use serde_json::{json, Value};
 #[cfg(not(windows))]
 use std::path::Path;
-use serde_json::{json, Value};
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-};
+use std::{fs, path::PathBuf, process::Command};
 
 fn main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
@@ -27,16 +26,42 @@ fn powershell(script: &str) -> Command {
 #[tauri::command]
 pub async fn choose_launcher(window: tauri::WebviewWindow) -> Result<Option<Value>, String> {
     main_window(&window)?;
-    // The native picker may remain open indefinitely.
-    tauri::async_runtime::spawn_blocking(pick_application)
-        .await.map_err(|e| e.to_string())?
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(pick_application)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let picker = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title(crate::i18n::text("选择应用", "Choose app"));
+        #[cfg(target_os = "macos")]
+        let picker = picker.set_directory("/Applications");
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some(path) = picker.blocking_pick_file() else {
+                return Ok(None);
+            };
+            let path = path.into_path().map_err(|e| e.to_string())?;
+            let target = path
+                .to_str()
+                .ok_or_else(|| crate::i18n::text("应用路径无效", "Invalid app path").to_string())?;
+            Ok(Some(application_info(target)))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
 }
 
+#[cfg(windows)]
 fn pick_application() -> Result<Option<Value>, String> {
-    #[cfg(windows)]
-    {
-        let output = powershell(
-            r#"
+    // The Windows launcher must receive an unresolved .lnk so it can reject
+    // shortcut arguments and non-local targets before resolving the executable.
+    let output = powershell(
+        r#"
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
         $dlg=New-Object System.Windows.Forms.OpenFileDialog
@@ -60,92 +85,102 @@ fn pick_application() -> Result<Option<Value>, String> {
         } catch {}
         @{name=$name;target=$path;icon=$icon}|ConvertTo-Json -Compress
         "#,
+    )
+    .output()
+    .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(crate::i18n::text(
+            "请选择本地 EXE 或无参数快捷方式",
+            "Choose a local EXE or a shortcut without arguments",
         )
-        .output()
-        .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(crate::i18n::text("请选择本地 EXE 或无参数快捷方式", "Choose a local EXE or a shortcut without arguments").into());
-        }
-        if output.stdout.is_empty() {
-            return Ok(None);
-        }
-        return serde_json::from_slice(&output.stdout)
-            .map(Some)
-            .map_err(|e| e.to_string());
+        .into());
     }
-    #[cfg(not(windows))]
-    {
-        #[cfg(target_os="macos")]
-        let out=Command::new("/usr/bin/osascript").args(["-e",&format!(r#"POSIX path of (choose file with prompt "{}" default location (POSIX file "/Applications"))"#, crate::i18n::text("选择应用", "Choose app"))]).output();
-        #[cfg(not(target_os = "macos"))]
-        let out = Command::new("zenity")
-            .arg("--file-selection")
-            .output()
-            .or_else(|_| Command::new("kdialog").arg("--getopenfilename").output());
-        let out = out.map_err(|_| crate::i18n::text("无法打开文件选择器，请输入应用路径", "Could not open file picker. Enter the app path"))?;
-        if !out.status.success() {
-            return Ok(None);
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let target = text.trim_end().trim_end_matches('/');
-        let name = Path::new(target)
-            .file_stem()
-            .and_then(|v| v.to_str())
-            .unwrap_or("");
-        #[cfg(target_os="macos")]
-        let icon=Command::new("/usr/bin/osascript").args(["-l","JavaScript","-e",r#"
-        ObjC.import('AppKit')
-function run(argv) {
-  const image=$.NSWorkspace.sharedWorkspace.iconForFile(argv[0])
-  const scaled=$.NSImage.alloc.initWithSize($.NSMakeSize(32,32))
-  scaled.lockFocus
-  image.drawInRect($.NSMakeRect(0,0,32,32))
-  scaled.unlockFocus
-  const rep=$.NSBitmapImageRep.imageRepWithData(scaled.TIFFRepresentation)
-  return ObjC.unwrap(rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG,$.NSDictionary.dictionary).base64EncodedStringWithOptions(0))
+    if output.stdout.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_slice(&output.stdout)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
-"#,target]).output().ok().filter(|o|o.status.success() && o.stdout.len()<=65536).map(|o|String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
-        #[cfg(not(target_os = "macos"))]
-        let icon = {
-            let mut data = String::new();
-            if !name.is_empty() && !name.contains('/') {
-                for dir in [
-                    "/usr/share/icons/hicolor/48x48/apps",
-                    "/usr/share/icons/hicolor/32x32/apps",
-                    "/usr/share/pixmaps",
-                ] {
-                    let png = Path::new(dir).join(format!("{name}.png"));
-                    if fs::metadata(&png).is_ok_and(|m| m.is_file() && m.len() <= 48000) {
-                        if let Ok(out) = Command::new("base64").arg(&png).output() {
-                            data = String::from_utf8_lossy(&out.stdout).lines().collect();
-                            break;
-                        }
+
+#[cfg(not(windows))]
+fn application_info(target: &str) -> Value {
+    let name = Path::new(target)
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or("");
+    #[cfg(target_os = "macos")]
+    let icon = mac_icon::png(target).unwrap_or_default();
+    #[cfg(not(target_os = "macos"))]
+    let icon = {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::io::Read;
+        let mut data = String::new();
+        if !name.is_empty() && !name.contains('/') {
+            for dir in [
+                "/usr/share/icons/hicolor/48x48/apps",
+                "/usr/share/icons/hicolor/32x32/apps",
+                "/usr/share/pixmaps",
+            ] {
+                let png = Path::new(dir).join(format!("{name}.png"));
+                const MAX_ICON_BYTES: u64 = 48_000;
+                if fs::metadata(&png).is_ok_and(|m| m.is_file() && m.len() <= MAX_ICON_BYTES) {
+                    let mut bytes = Vec::new();
+                    if fs::File::open(&png)
+                        .and_then(|f| f.take(MAX_ICON_BYTES + 1).read_to_end(&mut bytes))
+                        .is_ok_and(|size| size as u64 <= MAX_ICON_BYTES)
+                    {
+                        data = STANDARD.encode(bytes);
+                        break;
                     }
                 }
             }
-            data
-        };
-        Ok(Some(json!({"target":target,"name":name,"icon":icon})))
-    }
+        }
+        data
+    };
+    json!({"target":target,"name":name,"icon":icon})
 }
 
-fn values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
-    text.lines().filter_map(move |line| {
-        let mut fields = line.split('"');
-        fields.next()?;
-        if !fields.next()?.eq_ignore_ascii_case(key) {
-            return None;
-        }
-        fields.next()?;
-        fields.next()
-    })
+fn parse_steam_vdf(text: &str) -> Option<keyvalues_parser::PartialVdf<'_>> {
+    let text = text.trim_start_matches('\u{feff}');
+    keyvalues_parser::parse(text)
+        .or_else(|_| keyvalues_parser::Parser::new().literal_special_chars(true).parse(text))
+        .ok()
+}
+
+fn steam_field<'a>(object: &'a keyvalues_parser::Obj<'_>, key: &str) -> Option<&'a str> {
+    object
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key))?
+        .1
+        .iter()
+        .find_map(keyvalues_parser::Value::get_str)
+}
+
+fn steam_library_paths(text: &str) -> Vec<PathBuf> {
+    let Some(doc) = parse_steam_vdf(text).filter(|doc| doc.key.eq_ignore_ascii_case("libraryfolders")) else {
+        return Vec::new();
+    };
+    let Some(folders) = doc.value.get_obj() else {
+        return Vec::new();
+    };
+    let mut libraries: Vec<_> = folders.iter().filter_map(|(key, values)| {
+        let index = key.parse::<u32>().ok()?;
+        let path = values.iter().find_map(|value| {
+            value.get_str().or_else(|| steam_field(value.get_obj()?, "path"))
+        })?;
+        let path = PathBuf::from(path);
+        path.is_absolute().then_some((index, path))
+    }).collect();
+    libraries.sort_by_key(|(index, _)| *index);
+    libraries.into_iter().map(|(_, path)| path).collect()
 }
 
 fn games(roots: Vec<PathBuf>) -> Vec<Value> {
     let mut dirs = roots.clone();
     for root in roots {
         if let Ok(data) = fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
-            dirs.extend(values(&data, "path").map(|s| PathBuf::from(s.replace("\\\\", "\\"))));
+            dirs.extend(steam_library_paths(&data));
         }
     }
     // libraryfolders.vdf usually includes the primary root too. Linux
@@ -176,7 +211,10 @@ fn games(roots: Vec<PathBuf>) -> Vec<Value> {
                 continue;
             }
             if let Ok(data) = fs::read_to_string(&path) {
-                if let Some(name) = values(&data, "name").next() {
+                if let Some(doc) = parse_steam_vdf(&data).filter(|doc| doc.key.eq_ignore_ascii_case("AppState")) {
+                    let Some(name) = doc.value.get_obj().and_then(|object| steam_field(object, "name")) else {
+                        continue;
+                    };
                     app_ids.insert(id.to_owned());
                     found.insert(
                         (name.to_owned(), id.to_owned()),
@@ -199,13 +237,14 @@ pub async fn steam_games(window: tauri::WebviewWindow) -> Result<Vec<Value>, Str
 fn scan_steam() -> Result<Vec<Value>, String> {
     #[cfg(windows)]
     let roots = {
-        let out = powershell("(Get-ItemProperty HKCU:\\Software\\Valve\\Steam).SteamPath")
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(crate::i18n::text("未找到 Steam 安装目录", "Steam installation not found").into());
-        }
-        vec![PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())]
+        let path = windows_registry::CURRENT_USER
+            .open(r"Software\Valve\Steam")
+            .and_then(|key| key.get_string("SteamPath"))
+            .map_err(|_| {
+                crate::i18n::text("未找到 Steam 安装目录", "Steam installation not found")
+                    .to_string()
+            })?;
+        vec![PathBuf::from(path.trim())]
     };
     #[cfg(not(windows))]
     let roots = {
@@ -259,13 +298,13 @@ mod tests {
         fs::create_dir_all(other.join("steamapps")).unwrap();
         fs::write(
             root.join("steamapps/libraryfolders.vdf"),
-            format!(r#""path" "{}""#, other.display()),
+            format!(r#""libraryfolders" {{ "0" {{ "path" "{}" }} }}"#, other.display()),
         )
         .unwrap();
         for id in ["570", "invalid"] {
             fs::write(
                 other.join(format!("steamapps/appmanifest_{id}.acf")),
-                r#""name" "My Game""#,
+                r#""AppState" { "name" "My Game" "UserConfig" { "name" "Not an app name" } }"#,
             )
             .unwrap();
         }
@@ -273,7 +312,7 @@ mod tests {
         // The launcher uses the App ID as its identity and must list it once.
         fs::write(
             root.join("steamapps/appmanifest_570.acf"),
-            r#""name" "Primary Game""#,
+            r#""AppState" { "name" "Primary Game" }"#,
         )
         .unwrap();
         assert_eq!(
@@ -284,6 +323,20 @@ mod tests {
         assert_eq!(
             games(vec![root.clone()]),
             vec![json!({"name":"My Game","target":"570","kind":"steam"})]
+        );
+        fs::write(
+            root.join("steamapps/libraryfolders.vdf"),
+            format!(r#""LibraryFolders" {{ "1" "{}" }}"#, other.display()),
+        )
+        .unwrap();
+        fs::write(
+            other.join("steamapps/appmanifest_570.acf"),
+            r#""AppState" { "name" "My \"Quoted\" Game" }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            games(vec![root.clone()]),
+            vec![json!({"name":"My \"Quoted\" Game","target":"570","kind":"steam"})]
         );
         fs::remove_dir_all(root).unwrap();
     }

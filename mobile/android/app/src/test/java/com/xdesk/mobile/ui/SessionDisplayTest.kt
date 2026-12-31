@@ -13,9 +13,9 @@ class SessionDisplayTest {
     }
 
     @Test fun onlyBlankDesktopNamesFallBackToHostname() {
-        val ua = "ONEXPLAYER · Windows (x86_64)"
+        val ua = "WIN-LAB-01 · Windows (x86_64)"
         assertEquals(SessionIdentity("XDesk Desktop Client", "Desktop · Windows (x86_64)"), display.identity("XDesk Desktop Client", ua))
-        assertEquals(SessionIdentity("ONEXPLAYER", "Desktop · Windows (x86_64)"), display.identity("  ", ua))
+        assertEquals(SessionIdentity("WIN-LAB-01", "Desktop · Windows (x86_64)"), display.identity("  ", ua))
         assertEquals(SessionIdentity("Studio", "Desktop · macOS (arm64)"), display.identity("Studio", "Mac · darwin (arm64)"))
     }
 

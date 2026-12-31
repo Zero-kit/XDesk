@@ -17,6 +17,7 @@ const fixture = await buildFixture(`
     window.WebSocket = class {
       static OPEN = 1;
       readyState = 1;
+      bufferedAmount = 0;
       constructor(url) {
         const relay = url.includes("/ws/relay");
         if (relay) {
@@ -69,8 +70,9 @@ const fixture = await buildFixture(`
     },
   }] });
 const browser = await launchBrowser();
-async function openTool(platform, tool = "terminal", desktop = false, workspaceFromDevices = false, hasTouch = false, dropNextSignal = false) {
+async function openTool(platform, tool = "terminal", desktop = false, { workspaceFromDevices, hasTouch = false, dropNextSignal, mockClock } = {}) {
   const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch });
+  if (mockClock) await page.clock.install();
   await page.addInitScript((value) => Object.defineProperty(navigator, "platform", { value }), platform);
   page.setDefaultTimeout(5000);
   const errors = [];
@@ -330,14 +332,40 @@ async function checkDesktop(platform, tool) {
   await page.close();
 }
 try {
-  const interrupted = await openTool("Linux x86_64", "terminal", false, false, false, true);
+  const idle = await openTool("MacIntel", "terminal", true, { mockClock: true });
+  await idle.page.getByRole("tab", { name: "zsh 1", exact: true }).waitFor();
+  await idle.page.evaluate(() => {
+    relays[0].receive({ type: "session.ready", mode: "terminal" });
+    messages.length = 0;
+  });
+  const activity = () => idle.page.evaluate(() => messages
+    .filter(p => p.type !== "pty.resize").map(p => [p.type, p.relay]));
+  await idle.page.clock.fastForward(20_000);
+  await idle.page.evaluate(() => { relays[0].bufferedAmount = 128; });
+  await idle.page.clock.fastForward(20_000);
+  await idle.page.evaluate(() => { relays[0].bufferedAmount = 0; });
+  await idle.page.clock.fastForward(20_000);
+  await idle.page.clock.fastForward(6000);
+  assert.deepEqual(await activity(), [
+    ["ping", -1], ["relay.ping", 0], ["ping", -1], ["ping", -1], ["relay.ping", 0],
+  ]);
+  await idle.page.evaluate(() => relays[0].onerror());
+  await idle.page.getByText("Connection interrupted", { exact: true }).waitFor();
+  const stopped = await activity();
+  await idle.page.clock.fastForward(70_000);
+  assert.deepEqual(await activity(), stopped);
+  assert.equal(await idle.page.evaluate(() => relays.length), 1);
+  assert.deepEqual(idle.errors, []);
+  await idle.page.close();
+
+  const interrupted = await openTool("Linux x86_64", "terminal", false, { dropNextSignal: true });
   await interrupted.page.getByText("Connection interrupted", { exact: true }).waitFor();
   assert.equal(await interrupted.page.evaluate(() => messages.filter(p => p.type === "relay.request").length), 0);
   await interrupted.page.getByRole("button", { name: "Reconnect", exact: true }).click();
   await interrupted.page.getByRole("tab", { name: "zsh 1", exact: true }).waitFor();
   assert.deepEqual(interrupted.errors, []);
   await interrupted.page.close();
-  const touchTerminal = await openTool("Linux x86_64", "terminal", false, false, true);
+  const touchTerminal = await openTool("Linux x86_64", "terminal", false, { hasTouch: true });
   const touchClose = touchTerminal.page.getByRole("tablist").getByRole("button", { name: /close terminal tab/i });
   await touchClose.waitFor();
   assert.ok(await touchClose.evaluate(el => {
@@ -366,7 +394,7 @@ try {
   await filePage.waitForFunction(() => window.didClose === true);
   assert.deepEqual(fileGuard.errors, []);
   await filePage.close();
-  const fromDevices = await openTool("MacIntel", "workspace", true, true);
+  const fromDevices = await openTool("MacIntel", "workspace", true, { workspaceFromDevices: true });
   await fromDevices.page.getByRole("button", { name: /Notes/ }).click();
   await fromDevices.page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: true, message: "App launched" }));
   const launchAction = fromDevices.page.getByRole("button", { name: "Open desktop" }).first();

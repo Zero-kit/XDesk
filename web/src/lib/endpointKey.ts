@@ -1,10 +1,12 @@
+import { decodeBase64, encodeBase64 } from "./base64.ts";
+
 // Matches server/internal/endpointkey. Only a non-exportable HKDF key is
 // retained by the browser. Controllers never send the input to the service.
 const text = new TextEncoder();
 
 export function importEndpoint(value: string) {
   if (!/^xdp1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value)) throw new Error("endpoint_pairing_invalid");
-  const bytes = Uint8Array.from(atob(value.slice(5).replace(/-/g, "+").replace(/_/g, "/") + "="), c => c.charCodeAt(0));
+  const bytes = decodeBase64(value.slice(5).replace(/-/g, "+").replace(/_/g, "/") + "=");
   return crypto.subtle.importKey("raw", bytes, "HKDF", false, ["deriveBits"]);
 }
 
@@ -27,15 +29,13 @@ export async function sealOffer(key: CryptoKey, id: string, offer: RTCSessionDes
   const bytes = new Uint8Array(iv.length + ciphertext.byteLength);
   bytes.set(iv);
   bytes.set(new Uint8Array(ciphertext),iv.length);
-  let raw = "";
-  for (const b of bytes) raw += String.fromCharCode(b);
-  return { sealed:btoa(raw) };
+  return { sealed: encodeBase64(bytes) };
 }
 
 export async function openAnswer(key: CryptoKey, id: string, packet: unknown): Promise<RTCSessionDescriptionInit> {
   const sealed = (packet as {sealed?:unknown})?.sealed;
   if (!id || typeof sealed !== "string" || sealed.length > 512 * 1024) throw new Error("endpoint_pairing_invalid");
-  const bytes = Uint8Array.from(atob(sealed), c => c.charCodeAt(0));
+  const bytes = decodeBase64(sealed);
   const additionalData = text.encode("XDesk signal v1/rtc.answer/" + id);
   const plain = await crypto.subtle.decrypt({name:"AES-GCM",iv:bytes.subarray(0,12),additionalData},
     await signalKey(key),bytes.subarray(12));
@@ -60,9 +60,9 @@ export async function receiveAccountKey(deviceId: string, exchange: (publicKey: 
     name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256",
   }, false, ["encrypt", "decrypt"]);
   const der = await crypto.subtle.exportKey("spki", keys.publicKey);
-  const sealed = await exchange(btoa(String.fromCharCode(...new Uint8Array(der))));
+  const sealed = await exchange(encodeBase64(new Uint8Array(der)));
   if (typeof sealed !== "string" || sealed.length !== 344) throw new Error("endpoint_pairing_invalid");
-  const ciphertext = Uint8Array.from(atob(sealed), c => c.charCodeAt(0));
+  const ciphertext = decodeBase64(sealed);
   const raw = await crypto.subtle.decrypt({
     name: "RSA-OAEP", label: text.encode("XDesk account pairing v1/" + deviceId),
   }, keys.privateKey, ciphertext);

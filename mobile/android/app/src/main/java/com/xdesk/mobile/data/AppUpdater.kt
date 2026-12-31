@@ -47,7 +47,7 @@ data class AppUpdateInfo(
         } else latestVersion
 }
 
-private val androidBuildMarker = Regex("""XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt""")
+private val androidBuildMarker = Regex("""(?:90-)?XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt""")
 private val sha256DigestPattern = Regex("""^sha256:([a-fA-F0-9]{64})$""")
 
 private fun MessageDigest.hexDigest(): String = digest().joinToString("") { "%02x".format(it) }
@@ -97,9 +97,10 @@ internal fun resolveAndroidUpdate(
 ): AppUpdateInfo? {
     if (!isReleaseTag(tag) || buildCode == null || buildCode <= 0) return null
     val base = "https://github.com/${BuildConfig.GITHUB_REPO}/releases"
-    val name = "XDesk-android-$tag.apk"
+    val legacyName = "XDesk-android-$tag.apk"
     val uploaded = assets.filter { it.state == "uploaded" }
-    val apk = uploaded.singleOrNull { it.name == name } ?: return null
+    val apk = uploaded.singleOrNull { it.name == legacyName || it.name == "04-$legacyName" } ?: return null
+    val name = apk.name
     if (apk.url != "$base/download/$tag/$name") return null
 
     // Only this build's marker may supply a missing digest. A conflicting
@@ -182,14 +183,22 @@ class AppUpdater(context: Context) {
             val owner = GITHUB_REPO.substringBefore('/').lowercase()
             val repo = GITHUB_REPO.substringAfter('/')
             val channelName = channel.wireName()
+            val base = "https://$owner.github.io/$repo"
             val req = Request.Builder()
-                .url("https://$owner.github.io/$repo/manifest-$channelName.json")
+                .url("$base/manifest-v2-$channelName.json")
                 .header("Accept", "application/json")
                 .header("User-Agent", "XDesk-Android/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
 
-            client.newCall(req).execute().use { resp ->
+            val response = client.newCall(req).execute()
+            val catalogResponse = if (response.code == 404) {
+                response.close()
+                client.newCall(req.newBuilder().url("$base/manifest-$channelName.json").build()).execute()
+            } else {
+                response
+            }
+            catalogResponse.use { resp ->
                 if (!resp.isSuccessful) {
                     throw IllegalStateException(msgText(R.string.update_check_http, resp.code))
                 }
@@ -272,7 +281,12 @@ class AppUpdater(context: Context) {
     private fun verifyApkSignature(candidate: AppUpdateInfo) {
         val failure = msgText(R.string.update_signature_invalid)
         check(BuildConfig.UPDATE_PUBLIC_KEY.isNotEmpty()) { failure }
-        val signature = openApkDownload(candidate.downloadUrl + ".ed25519").use { resp ->
+        val signatureUrl = if (candidate.assetName.startsWith("04-")) {
+            candidate.downloadUrl.substringBeforeLast('/') + "/91-${candidate.assetName}.ed25519"
+        } else {
+            candidate.downloadUrl + ".ed25519"
+        }
+        val signature = openApkDownload(signatureUrl).use { resp ->
             check(resp.isSuccessful) { failure }
             val source = resp.body?.source() ?: error(failure)
             check(!source.request(128)) { failure }

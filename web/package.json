@@ -1,7 +1,7 @@
 {
   "name": "xdesk-web",
   "private": true,
-  "version": "0.6.4-dev.6",
+  "version": "0.6.4-dev.7",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -34,7 +34,8 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "semver": "^7.8.6",
-    "tailwind-merge": "^2.6.2"
+    "tailwind-merge": "^2.6.2",
+    "tiny-lru": "^13.1.1"
   },
   "devDependencies": {
     "@types/react": "^18.3.1",

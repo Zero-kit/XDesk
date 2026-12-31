@@ -6,10 +6,10 @@ import json
 from pathlib import Path
 import sys
 
-from release_metadata import ANDROID_MARKER, android_build_marker, check_release, semver
+from release_metadata import ANDROID_MARKER, SORTED_PREFIXES, android_build_marker, check_release, semver
 
 
-def build_manifests(pages, repo):
+def build_manifests(pages, repo, *, allow_sorted=False):
     published = {}
     for page in pages:
         for release in page:
@@ -18,6 +18,11 @@ def build_manifests(pages, repo):
                 continue
             uploaded = [asset for asset in release["assets"]
                         if asset["state"] == "uploaded" and asset["size"] > 0]
+            if not allow_sorted:
+                # Existing clients keep seeing the last release they can install
+                # even when they skip the compatibility release.
+                if any(asset["name"].startswith(SORTED_PREFIXES) for asset in uploaded):
+                    continue
             try:
                 check_release({"tagName": tag, "isDraft": False, "isPrerelease": release["prerelease"],
                                "assets": uploaded}, tag, draft=False)
@@ -74,11 +79,13 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--require-tag", help="Confirm the release that triggered deployment is in the catalog")
     args = parser.parse_args()
-    manifests = build_manifests(json.load(sys.stdin), args.repo)
+    pages = json.load(sys.stdin)
+    legacy = build_manifests(pages, args.repo)
+    manifests = build_manifests(pages, args.repo, allow_sorted=True)
     if args.require_tag and not any(release["tag_name"] == args.require_tag for release in manifests["preview"]):
         parser.exit(1, f"Published release {args.require_tag} is missing or incomplete\n")
     args.output.mkdir(parents=True, exist_ok=True)
-    for channel, releases in manifests.items():
+    for channel, releases in {**legacy, **{f"v2-{k}": v for k, v in manifests.items()}}.items():
         content = json.dumps({"schema": 1, "releases": releases}, separators=(",", ":"))
         (args.output / f"manifest-{channel}.json").write_text(content + "\n", encoding="utf-8")
         print(f"{channel}: {releases[0]['tag_name']} ({len(releases)} releases)")

@@ -8,6 +8,7 @@ import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincCardSurface
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
+import com.xdesk.mobile.msgArray
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.content.Intent
@@ -248,7 +249,7 @@ fun AuditLogsScreen(
                     val date = SimpleDateFormat("yyyy-MM-dd", locale).format(Date())
                     val file = File.createTempFile("xdesk-audit-$date-", ".csv", dir)
                     file.bufferedWriter(Charsets.UTF_8).use { writer ->
-                        writer.write("\uFEFF" + msgText(R.string.audit_csv_header))
+                        writer.write("\uFEFF" + msgArray(R.array.audit_csv_header).joinToString(",", transform = ::auditCsvField))
                         for ((item, meta, detail) in filtered) {
                             ensureActive()
                             val time = if (item.createdAt > 0L) format.format(Date(item.createdAt * 1000L)) else ""

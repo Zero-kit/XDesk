@@ -32,7 +32,9 @@ func TestWinSystemMemoryNV12Presentation(t *testing.T) {
 		t.Skip("set XDESK_TEST_WINDOWS_VISUAL=1 on a Windows desktop")
 	}
 	const w, h = 320, 180
-	r := &winRenderer{hwnd: newWinPopupTestWindow(t), wantW: w, wantH: h, codedW: w, codedH: h}
+	// Direct sample injection skips initMFT, which normally confirms NV12
+	// from the negotiated output type before accepting system memory.
+	r := &winRenderer{hwnd: newWinPopupTestWindow(t), wantW: w, wantH: h, codedW: w, codedH: h, swNV12: true}
 	initWinTestRenderer(t, r)
 	procMFCreateSample := mfplatDLL.NewProc("MFCreateSample")
 	procMFCreateMemoryBuffer := mfplatDLL.NewProc("MFCreateMemoryBuffer")
@@ -66,7 +68,7 @@ func TestWinSystemMemoryNV12Presentation(t *testing.T) {
 	for range 16 {
 		r.presentSample(sample)
 	}
-	if !r.useSW || r.useAYUV || r.presentedCount != 16 {
-		t.Fatalf("system-memory NV12 frames presented: %d", r.presentedCount)
+	if r.mftOutputFailed || !r.useSW || r.useAYUV || r.presentedCount != 16 {
+		t.Fatalf("system-memory NV12 frames presented: %d, failed=%t, sw=%t, ayuv=%t", r.presentedCount, r.mftOutputFailed, r.useSW, r.useAYUV)
 	}
 }

@@ -23,6 +23,88 @@ static int fixture_transfer(AVFrame *dst, const AVFrame *src, int flags) {
 #include "ui_linux_decode.c"
 #include "ui_linux_input.c"
 
+static int yuv_calls;
+static int yuv_fails;
+
+static int fixture_h444(const uint8_t *y, int ys, const uint8_t *u, int us,
+                        const uint8_t *v, int vs, uint8_t *dst, int pitch, int w, int h) {
+    ++yuv_calls;
+    if (yuv_fails || !y || !u || !v || ys != 1 || us != 1 || vs != 1 || pitch != 4 || w != 1 || h != 1)
+        return -1;
+    memcpy(dst, (uint8_t[]){11, 12, 13, 255}, 4);
+    return 0;
+}
+
+static int check_libyuv_fallback(void) {
+    uint8_t y[] = {63}, u[] = {102}, v[] = {240};
+    AVFrame f = {
+        .format = AV_PIX_FMT_YUV444P, .width = 1, .height = 1,
+        .colorspace = AVCOL_SPC_BT709, .color_range = AVCOL_RANGE_MPEG,
+        .data = {y, u, v}, .linesize = {1, 1, 1},
+    };
+    xdesk_libyuv_api();
+    xdesk_libyuv.h444_to_abgr = fixture_h444;
+    if (publish_avframe(&f, 5) || yuv_calls != 1 ||
+        memcmp(g_state.plane_y, (uint8_t[]){11, 12, 13, 255}, 4)) return 65;
+    yuv_fails = 1;
+    if (publish_avframe(&f, 5) || yuv_calls != 2 || g_state.plane_y[0] < 253) return 66;
+    f.color_range = AVCOL_RANGE_JPEG;
+    if (publish_avframe(&f, 5) || yuv_calls != 2) return 67;
+    f.color_range = AVCOL_RANGE_MPEG;
+    f.linesize[0] = -1;
+    if (publish_avframe(&f, 5) || yuv_calls != 2) return 68;
+    return 0;
+}
+
+static int dma_finished, dma_flushed, fences_destroyed;
+static EGLint fence_status;
+static EGLSyncKHR EGLAPIENTRY fixture_create_fence(EGLDisplay display, EGLenum type, const EGLint *attrs) {
+    return (EGLSyncKHR)(uintptr_t)1;
+}
+static EGLint EGLAPIENTRY fixture_wait_fence(EGLDisplay display, EGLSyncKHR fence, EGLint flags, EGLTimeKHR timeout) {
+    return flags == 0 && timeout == 0 ? fence_status : EGL_FALSE;
+}
+static EGLBoolean EGLAPIENTRY fixture_destroy_fence(EGLDisplay display, EGLSyncKHR fence) {
+    fences_destroyed++;
+    return EGL_TRUE;
+}
+static void GL_APIENTRY fixture_finish(void) { dma_finished++; }
+static void GL_APIENTRY fixture_flush(void) { dma_flushed++; }
+
+static int check_dma_retirement(SDL_Renderer *ren, AVBufferRef *ref) {
+    LinuxVideoTexture video = {.dma = {
+        .create_fence = fixture_create_fence, .wait_fence = fixture_wait_fence,
+        .destroy_fence = fixture_destroy_fence, .finish = fixture_finish, .flush = fixture_flush,
+    }};
+    for (int i = 0; i <= DMA_RETIRE_LIMIT; i++) {
+        video.texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 16, 16);
+        video.surface = av_frame_alloc();
+        if (!video.texture || !video.surface || !(video.surface->buf[0] = av_buffer_ref(ref))) return 70;
+        release_video_texture(ren, &video, 1);
+        if (i < DMA_RETIRE_LIMIT) {
+            fence_status = EGL_TIMEOUT_EXPIRED_KHR;
+            if (video.retire_delay_ms != 4) return 76;
+            for (int poll = 0; poll < 6; poll++) reap_retired_textures(&video);
+            if (video.retire_delay_ms != 64) return 77;
+            reap_retired_textures(&video);
+            if (video.retired_count != i + 1 || av_buffer_get_ref_count(ref) != i + 2 ||
+                dma_finished || fences_destroyed) return 71;
+        }
+    }
+    if (video.retired_count || dma_finished != 1 || dma_flushed != DMA_RETIRE_LIMIT ||
+        fences_destroyed != DMA_RETIRE_LIMIT || av_buffer_get_ref_count(ref) != 1) return 72;
+    for (int i = 0; i < 2; i++) {
+        video.surface = av_frame_alloc();
+        if (!video.surface || !(video.surface->buf[0] = av_buffer_ref(ref))) return 73;
+        release_video_texture(ren, &video, 1);
+        fence_status = i == 0 ? EGL_CONDITION_SATISFIED_KHR : EGL_FALSE;
+        reap_retired_textures(&video);
+        if (video.retired_count || dma_finished != i + 1 || fences_destroyed != DMA_RETIRE_LIMIT + i + 1 ||
+            av_buffer_get_ref_count(ref) != 1) return 74;
+    }
+    return video.dma.create_fence ? 75 : 0;
+}
+
 static int check_dma_fallback(void) {
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 32, SDL_PIXELFORMAT_RGBA32);
     SDL_Renderer *ren = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
@@ -30,6 +112,8 @@ static int check_dma_fallback(void) {
     AVBufferRef *ref = av_buffer_alloc(1);
     LinuxVideoTexture video = {.format = -1};
     if (!ren || !src || !ref) return 60;
+    int retire = check_dma_retirement(ren, ref);
+    if (retire) return retire;
     for (transfer_fails = 0; transfer_fails <= 1; ++transfer_fails) {
         src->format = AV_PIX_FMT_VAAPI;
         src->buf[0] = av_buffer_ref(ref);
@@ -44,7 +128,7 @@ static int check_dma_fallback(void) {
         if (atomic_load(&g_state.dma_enabled) || g_state.frame_ready ||
             g_state.mapped_nv12 || av_buffer_get_ref_count(ref) != 1) return 64;
     }
-    release_video_texture(ren, &video);
+    release_video_texture(ren, &video, 0);
     av_buffer_unref(&ref);
     av_frame_free(&src);
     SDL_DestroyRenderer(ren);
@@ -210,6 +294,7 @@ int main(void) {
         if (publish_avframe(&f, 5) || g_state.plane_y[0] < 253 ||
             g_state.plane_y[1] > 2 || g_state.plane_y[2] > 2 || g_state.plane_y[3] != 255) return 26;
     }
+    if ((rc = check_libyuv_fallback())) return rc;
 
     for (int i = 0; i < LINUX_FRAME_Q_CAP; ++i) free(g_state.q[i].data);
     pthread_cond_destroy(&g_state.q_cond);

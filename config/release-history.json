@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.4-dev.7",
+    "changes": [
+      "独立终端、文件管理和工作台分别维持信令与中继连接，降低空闲断线风险。连接中断后不重放命令。服务端记录授权结束原因。",
+      "桌面端改进服务器连接、会话状态和文件选择。Web 大文件校验移到后台，改进文件传输、限速和 Windows 文件名处理。",
+      "改进服务端 SQLite 并发读取和中继缓冲复用，调整 macOS 音频处理、Linux 显示与采集以及 Android 音视频处理。",
+      "兼容新旧更新清单，保持现有安装包命名、协议与数据库结构。Android 构建号为 54。"
+    ],
+    "summaryEn": "Standalone tools now keep both signaling and relay connections active and distinguish interruptions from connection failures. Improves desktop connectivity, large file transfers, database reads, relay buffering and platform media handling. Supports both update catalogs while keeping installer names, the wire protocol and database schema unchanged. Android build 54."
+  },
+  {
     "version": "0.6.4-dev.6",
     "changes": [
       "macOS 原生 Viewer 的系统关闭操作先确认，默认保持连接。确认面板沿用 Viewer 的主题和按钮样式。",

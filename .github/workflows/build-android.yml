@@ -31,16 +31,13 @@ jobs:
     env:
       XDESK_UPDATE_PUBLIC_KEY: ${{ vars.XDESK_UPDATE_PUBLIC_KEY }}
     steps:
-      - name: Checkout repository (SHA-256 compatible)
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          format=sha1
-          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
-          git init --object-format="$format" .
-          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
-          git checkout --detach "$GITHUB_SHA"
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-release-python
 
       - name: Verify shared settings and release tag
         shell: bash

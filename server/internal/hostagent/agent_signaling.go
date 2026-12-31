@@ -255,7 +255,11 @@ func (a *Agent) attachSignaling(conn *websocket.Conn) {
 // here. Coalesce rapid toggles and sample the latest value under the writer
 // lock so a delayed notification cannot override a newer state on reconnect.
 func (a *Agent) setPrivacyActive(active bool) {
-	if a.privacyActive.Swap(active) == active || !a.privacyQueued.CompareAndSwap(false, true) {
+	if a.privacyActive.Swap(active) == active {
+		return
+	}
+	a.refreshDisplayPower()
+	if !a.privacyQueued.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {

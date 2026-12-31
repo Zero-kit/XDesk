@@ -76,7 +76,8 @@ type AuditLog struct {
 }
 
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	readers *sql.DB
 }
 
 // Open initializes, upgrades, or opens the SQLite database.
@@ -107,7 +108,8 @@ func Open(dbPath string) (*Store, error) {
 	}
 	// Single connection + busy_timeout avoids SQLITE_BUSY under concurrent writes or external backups.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+	var journal string
+	if err := db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&journal); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -116,16 +118,48 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Keep mutations serialized. WAL permits independent read-only
+	// statements to see committed data while a write transaction is open.
+	if dbPath != ":memory:" && strings.EqualFold(journal, "wal") {
+		readParams := url.Values{
+			"mode":    {"ro"},
+			"_pragma": {"query_only(1)", "busy_timeout(5000)", "cache_size(-4000)"},
+		}
+		readers, err := sql.Open("sqlite", dsn+"?"+readParams.Encode())
+		if err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		readers.SetMaxOpenConns(4)
+		readers.SetMaxIdleConns(2)
+		if err := readers.Ping(); err != nil {
+			// Keep the working writer path on filesystems that cannot
+			// support a separate read-only WAL connection.
+			_ = readers.Close()
+		} else {
+			s.readers = readers
+		}
+	}
 	return s, nil
 }
 
 func (s *Store) Close() error {
+	if s.readers != nil {
+		return errors.Join(s.readers.Close(), s.db.Close())
+	}
 	return s.db.Close()
+}
+
+func (s *Store) readDB() *sql.DB {
+	if s.readers != nil {
+		return s.readers
+	}
+	return s.db
 }
 
 func (s *Store) CountUsers() (int, error) {
 	var count int
-	err := s.db.QueryRow(`SELECT COUNT(1) FROM users`).Scan(&count)
+	err := s.readDB().QueryRow(`SELECT COUNT(1) FROM users`).Scan(&count)
 	return count, err
 }
 
@@ -177,7 +211,7 @@ func (s *Store) RegisterUser(u User, initialize bool) (User, error) {
 func (s *Store) GetUserByUsername(username string) (User, error) {
 	var u User
 	var adminInt int
-	err := s.db.QueryRow(
+	err := s.readDB().QueryRow(
 		`SELECT id, username, password_hash, is_admin, created_at FROM users WHERE username = ?`,
 		strings.ToLower(strings.TrimSpace(username)),
 	).Scan(&u.ID, &u.Username, &u.PasswordHash, &adminInt, &u.CreatedAt)
@@ -191,7 +225,7 @@ func (s *Store) GetUserByUsername(username string) (User, error) {
 func (s *Store) GetUserByID(id string) (User, error) {
 	var u User
 	var adminInt int
-	err := s.db.QueryRow(
+	err := s.readDB().QueryRow(
 		`SELECT id, username, password_hash, is_admin, created_at FROM users WHERE id = ?`,
 		id,
 	).Scan(&u.ID, &u.Username, &u.PasswordHash, &adminInt, &u.CreatedAt)
@@ -219,7 +253,7 @@ func updateUserPassword(db mutationExecutor, userID, passwordHash string) error 
 }
 
 func (s *Store) ListUsers() ([]User, error) {
-	rows, err := s.db.Query(`SELECT id, username, is_admin, created_at FROM users ORDER BY created_at ASC`)
+	rows, err := s.readDB().Query(`SELECT id, username, is_admin, created_at FROM users ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +297,7 @@ func (s *Store) CreateSession(sess Session) error {
 
 func (s *Store) GetSession(sessionID string) (Session, error) {
 	var sess Session
-	err := s.db.QueryRow(
+	err := s.readDB().QueryRow(
 		`SELECT id, user_id, token_hash, device_name, user_agent, created_at, last_seen_at FROM sessions WHERE id = ?`,
 		sessionID,
 	).Scan(&sess.ID, &sess.UserID, &sess.TokenHash, &sess.DeviceName, &sess.UserAgent, &sess.CreatedAt, &sess.LastSeenAt)
@@ -271,6 +305,12 @@ func (s *Store) GetSession(sessionID string) (Session, error) {
 		return sess, ErrNotFound
 	}
 	return sess, err
+}
+
+func (s *Store) SessionExists(sessionID string) bool {
+	var active bool
+	err := s.readDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)`, sessionID).Scan(&active)
+	return err == nil && active
 }
 
 func (s *Store) TouchSession(sessionID string) error {
@@ -281,7 +321,7 @@ func (s *Store) TouchSession(sessionID string) error {
 const listSessionsSQL = `SELECT id, user_id, token_hash, device_name, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC`
 
 func (s *Store) ListSessions(userID string) ([]Session, error) {
-	rows, err := s.db.Query(listSessionsSQL, userID)
+	rows, err := s.readDB().Query(listSessionsSQL, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +401,7 @@ WHERE devices.user_id = excluded.user_id
 func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 	var d Device
 	var allowInt int
-	err := s.db.QueryRow(
+	err := s.readDB().QueryRow(
 		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, group_name, notes, last_seen_at FROM devices WHERE id = ? AND user_id = ?`,
 		deviceID, userID,
 	).Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.Version, &d.GroupName, &d.Notes, &d.LastSeenAt)
@@ -375,7 +415,7 @@ func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 const listDevicesSQL = `SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, group_name, notes, last_seen_at FROM devices WHERE user_id = ? ORDER BY group_name ASC, id ASC`
 
 func (s *Store) ListDevices(userID string) ([]Device, error) {
-	rows, err := s.db.Query(listDevicesSQL, userID)
+	rows, err := s.readDB().Query(listDevicesSQL, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -428,16 +468,18 @@ func (s *Store) UpdateDevice(userID, deviceID string, patch DevicePatch) (Device
 	return s.GetDevice(userID, deviceID)
 }
 
+const touchDeviceSQL = `UPDATE devices SET
+		resolution = COALESCE(NULLIF(?1, ''), resolution),
+		refresh_rate = CASE WHEN ?2 > 0 THEN ?2 ELSE refresh_rate END,
+		codecs = COALESCE(?3, codecs),
+		lan_ip = COALESCE(NULLIF(?4, ''), lan_ip),
+		version = COALESCE(NULLIF(?5, ''), version),
+		allow_remote_control = COALESCE(?6, allow_remote_control),
+		last_seen_at = ?7 WHERE id = ?8 AND user_id = ?9`
+
 func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshRate int, codecs *string, lanIP string, version string, allowRemote *bool) error {
-	result, err := s.db.Exec(`UPDATE devices SET
-		resolution = COALESCE(NULLIF(?, ''), resolution),
-		refresh_rate = CASE WHEN ? > 0 THEN ? ELSE refresh_rate END,
-		codecs = COALESCE(?, codecs),
-		lan_ip = COALESCE(NULLIF(?, ''), lan_ip),
-		version = COALESCE(NULLIF(?, ''), version),
-		allow_remote_control = COALESCE(?, allow_remote_control),
-		last_seen_at = ? WHERE id = ? AND user_id = ?`,
-		resolution, refreshRate, refreshRate, codecs, lanIP, strings.TrimSpace(version), allowRemote,
+	result, err := s.db.Exec(touchDeviceSQL,
+		resolution, refreshRate, codecs, lanIP, strings.TrimSpace(version), allowRemote,
 		time.Now().Unix(), deviceID, userID)
 	if err != nil {
 		return err
@@ -446,6 +488,37 @@ func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshR
 	if err == nil && changed == 0 {
 		return ErrNotFound
 	}
+	return err
+}
+
+const deviceHeartbeatSQL = touchDeviceSQL + ` AND (
+		last_seen_at <= ?10 OR last_seen_at > ?7 OR
+		(NULLIF(?1, '') IS NOT NULL AND resolution IS NOT ?1) OR
+		(?2 > 0 AND refresh_rate IS NOT ?2) OR
+		(?3 IS NOT NULL AND codecs IS NOT ?3) OR
+		(NULLIF(?4, '') IS NOT NULL AND lan_ip IS NOT ?4) OR
+		(NULLIF(?5, '') IS NOT NULL AND version IS NOT ?5)
+	)`
+
+// TouchDeviceHeartbeat periodically persists last-seen, and immediately persists
+// changes to reported capabilities. Online presence is tracked by signaling.
+func (s *Store) TouchDeviceHeartbeat(userID, deviceID string, resolution string, refreshRate int, codecs *string, lanIP string, version string) error {
+	return s.touchDeviceHeartbeat(userID, deviceID, resolution, refreshRate, codecs, lanIP, version, time.Now())
+}
+
+func (s *Store) touchDeviceHeartbeat(userID, deviceID string, resolution string, refreshRate int, codecs *string, lanIP string, version string, now time.Time) error {
+	// Compare stored values in the UPDATE so concurrent device edits and
+	// omitted capabilities cannot be hidden by a per-connection cache.
+	_, err := s.db.Exec(deviceHeartbeatSQL,
+		resolution, refreshRate, codecs, lanIP, strings.TrimSpace(version), nil,
+		now.Unix(), deviceID, userID, now.Add(-time.Minute).Unix())
+	return err
+}
+
+// RecordLastHeartbeat flushes a coalesced sample without rewinding a newer connection.
+func (s *Store) RecordLastHeartbeat(userID, deviceID string, received time.Time) error {
+	_, err := s.db.Exec(`UPDATE devices SET last_seen_at = ?1 WHERE id = ?2 AND user_id = ?3 AND last_seen_at < ?1`,
+		received.Unix(), deviceID, userID)
 	return err
 }
 
@@ -477,7 +550,7 @@ func (s *Store) DeleteDevice(userID, deviceID string) (int64, error) {
 
 func (s *Store) GetSetting(key, fallback string) (string, error) {
 	var val string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	err := s.readDB().QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fallback, nil
 	}
@@ -487,10 +560,19 @@ func (s *Store) GetSetting(key, fallback string) (string, error) {
 	return val, nil
 }
 
+// EnsureSetting makes the first nonempty value win across concurrent callers.
+func (s *Store) EnsureSetting(key, candidate string) (string, error) {
+	var value string
+	err := s.db.QueryRow(`INSERT INTO settings(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = COALESCE(NULLIF(settings.value, ''), excluded.value)
+		RETURNING value`, key, candidate).Scan(&value)
+	return value, err
+}
+
 // NetworkSettings reads one consistent snapshot of the admin network form.
 // Only these keys may flow into the ICE endpoint.
 func (s *Store) NetworkSettings() (map[string]string, error) {
-	rows, err := s.db.Query(`SELECT key, value FROM settings WHERE key IN (
+	rows, err := s.readDB().Query(`SELECT key, value FROM settings WHERE key IN (
 		'public_host', 'turn_public_port', 'stun_url', 'turn_url', 'turn_user', 'turn_pass'
 	)`)
 	if err != nil {
@@ -568,9 +650,9 @@ func (s *Store) AuditPage(userID string, limit int, beforeTime, beforeID int64) 
 	var rows *sql.Rows
 	var err error
 	if beforeID == 0 {
-		rows, err = s.db.Query(fields+order, userID, limit)
+		rows, err = s.readDB().Query(fields+order, userID, limit)
 	} else {
-		rows, err = s.db.Query(fields+` AND (created_at,id)<(?,?)`+order, userID, beforeTime, beforeID, limit)
+		rows, err = s.readDB().Query(fields+` AND (created_at,id)<(?,?)`+order, userID, beforeTime, beforeID, limit)
 	}
 	if err != nil {
 		return nil, err

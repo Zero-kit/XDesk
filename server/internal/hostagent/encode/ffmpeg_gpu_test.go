@@ -257,3 +257,29 @@ func TestWindowsAV1CandidatesEmitIVF(t *testing.T) {
 		t.Fatal("missing AV1 hardware candidates")
 	}
 }
+
+func TestAMDVPPKeepsReadbackAndRateControls(t *testing.T) {
+	for _, base := range [][]Candidate{
+		PrioritizeAMDReadback(DXGICandidates(60, 8000, false, false, false, false, 2, 3)),
+		WindowsCandidates(60, 8000, false, false, false, 2, GraphicsCaptureSource(65539, 60, false, true)),
+	} {
+		got := WithAMDVideoProcessor(base)
+		if len(got) != len(base)+1 || !strings.Contains(got[0].Name, "+vpp_amf+") {
+			t.Fatal("missing VPP candidate")
+		}
+		args := strings.Join(RateArgs(got[0].Args, 4000), " ")
+		for _, want := range []string{"d3d11va=dx:2", "dup_frames=0,vpp_amf=format=nv12:color_profile=bt709,format=amf", "range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v h264_amf", "-b:v 4000k", "-stats_mux_pre_fmt XDESK-{size}"} {
+			if !strings.Contains(args, want) {
+				t.Errorf("missing %s in %s", want, args)
+			}
+		}
+		if strings.Contains(args, "hwdownload") {
+			t.Fatal("unexpected CPU readback")
+		}
+		for i, old := range base {
+			if got[i+1].Name != old.Name || !slices.Equal(got[i+1].Args, old.Args) || strings.Contains(strings.Join(old.Args, " "), "vpp_amf") {
+				t.Fatal("fallback changed")
+			}
+		}
+	}
+}

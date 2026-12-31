@@ -2,7 +2,6 @@ package signaling
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/store"
@@ -84,8 +84,8 @@ type peer struct {
 	quicHost       *peer
 	resumeUntil    time.Time
 	quicResume     bool
+	revokedBy      string // server-side shutdown reason, protected by Hub.mu
 	writeFailed    atomic.Bool
-	lastHBSig      string
 	conn           *websocket.Conn
 	sendCh         chan []byte
 	done           chan struct{}
@@ -116,19 +116,20 @@ type userRoom struct {
 }
 
 type Hub struct {
-	mu       sync.RWMutex
-	rooms    map[string]*userRoom
-	forward  map[forwardKey]*forwardRoute
-	relays   map[forwardKey]*desktopRelayRoute
-	invites  map[[32]byte]assistanceInvite
-	assists  map[string]*desktopRelayRoute
-	metrics  map[string]HostMetrics
-	previews map[string]*devicePreview
-	power    map[string]pendingPower
-	wake     map[string]*pendingWake
-	store    *store.Store
-	authMgr  *auth.Manager
-	upgrader websocket.Upgrader
+	mu            sync.RWMutex
+	rooms         map[string]*userRoom
+	forward       map[forwardKey]*forwardRoute
+	relays        map[forwardKey]*desktopRelayRoute
+	invites       map[[32]byte]assistanceInvite
+	assists       map[string]*desktopRelayRoute
+	metrics       map[string]HostMetrics
+	previews      map[string]*devicePreview
+	previewFrames *simplelru.LRU[string, *devicePreview]
+	power         map[string]pendingPower
+	wake          map[string]*pendingWake
+	store         *store.Store
+	authMgr       *auth.Manager
+	upgrader      websocket.Upgrader
 }
 
 func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
@@ -232,6 +233,24 @@ func percentSignature(n *int) int {
 	return *n
 }
 
+type heartbeatSignature struct {
+	resolution, codecs, lanIP, version string
+	refreshRate, cpu, memory           int
+	codecsReported                     bool
+}
+
+func heartbeatStatus(msg Message, lanIP string) heartbeatSignature {
+	status := heartbeatSignature{
+		resolution: msg.Resolution, refreshRate: msg.RefreshRate, lanIP: lanIP,
+		version: strings.TrimSpace(msg.Version), cpu: percentSignature(msg.CPUPercent),
+		memory: percentSignature(msg.MemPercent), codecsReported: msg.Codecs != nil,
+	}
+	if msg.Codecs != nil {
+		status.codecs = *msg.Codecs
+	}
+	return status
+}
+
 func (h *Hub) GetHostMetrics(userID, deviceID string) (cpu, mem *int) {
 	h.mu.RLock()
 	m := h.metrics[userID+":"+deviceID]
@@ -269,12 +288,16 @@ func (h *Hub) DisconnectSession(userID, sessionID string) {
 }
 
 func (h *Hub) DisconnectHost(userID, deviceID string) {
-	h.mu.RLock()
+	h.mu.Lock()
 	var host *peer
 	if room := h.rooms[userID]; room != nil {
 		host = room.hosts[deviceID]
+		// The socket reader can retire the grant before BroadcastDeviceUpdate.
+		if host != nil {
+			host.revokedBy = "device_revoked"
+		}
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 	if host != nil {
 		_ = host.conn.Close()
 	}
@@ -457,9 +480,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		h.registerPeer(p)
 	}
 	parked := false
+	var readErr error
 	defer func() {
 		if !parked {
-			h.unregisterPeer(p)
+			h.unregisterPeer(p, readErr)
 		}
 	}()
 	if quicResume {
@@ -488,12 +512,14 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go h.writeLoop(p)
-	parked = h.parkQUICSignal(p, h.readLoop(p))
+	readErr = h.readLoop(p)
+	parked = h.parkQUICSignal(p, readErr)
 }
 
 func (h *Hub) registerPeer(p *peer) {
 	h.mu.Lock()
 	var old *websocket.Conn
+	var ended endedTools
 	room := h.rooms[p.userID]
 	if room == nil {
 		room = &userRoom{
@@ -506,7 +532,7 @@ func (h *Hub) registerPeer(p *peer) {
 		if previous := room.hosts[p.deviceID]; previous != nil && previous != p {
 			// Retire the old generation before the replacement can receive
 			// any offers. The old socket's read loop may exit much later.
-			h.closePeerRelaysLocked(previous)
+			ended = h.closePeerRelaysLocked(previous)
 			old = previous.conn
 		}
 		key := p.userID + ":" + p.deviceID
@@ -519,11 +545,13 @@ func (h *Hub) registerPeer(p *peer) {
 	h.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
+		ended.log("host", "signal_replaced")
 	}
 }
 
-func (h *Hub) unregisterPeer(p *peer) {
+func (h *Hub) unregisterPeer(p *peer, readErr error) {
 	removedHost := false
+	var lastHeartbeat time.Time
 	h.mu.Lock()
 	room := h.rooms[p.userID]
 	if room != nil {
@@ -532,6 +560,7 @@ func (h *Hub) unregisterPeer(p *peer) {
 				removedHost = true
 				delete(room.hosts, p.deviceID)
 				key := p.userID + ":" + p.deviceID
+				lastHeartbeat = h.metrics[key].sampledAt
 				delete(h.metrics, key)
 				h.clearPreviewLocked(key)
 			}
@@ -543,14 +572,23 @@ func (h *Hub) unregisterPeer(p *peer) {
 		}
 	}
 	h.retireQUICSignalLocked(p)
-	h.closePeerRelaysLocked(p)
+	ended := h.closePeerRelaysLocked(p)
+	revocation := p.revokedBy
 	h.mu.Unlock()
 
 	h.removeForwardRoutes(p)
 	p.stop()
+	if revocation != "" {
+		ended.log("server", revocation)
+	} else if len(ended) > 0 {
+		ended.log(p.role, p.signalEndReason(readErr))
+	}
 
 	if p.role == "host" {
 		if removedHost {
+			if !lastHeartbeat.IsZero() {
+				_ = h.store.RecordLastHeartbeat(p.userID, p.deviceID, lastHeartbeat)
+			}
 			h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 		}
 	} else {
@@ -560,6 +598,19 @@ func (h *Hub) unregisterPeer(p *peer) {
 		}
 		h.logControllerDisconnect(p, "远程连接已断开")
 	}
+}
+
+func (p *peer) signalEndReason(err error) string {
+	if !p.expires.IsZero() && !time.Now().Before(p.expires) {
+		return "signal_expired"
+	}
+	if p.writeFailed.Load() {
+		return "signal_write_failed"
+	}
+	if detail := stream.WSFailure(err); detail != "" {
+		return "signal_read_" + strings.ReplaceAll(detail, "=", "_")
+	}
+	return "signal_closed"
 }
 
 func (h *Hub) writeLoop(p *peer) {
@@ -587,6 +638,8 @@ func (h *Hub) writeLoop(p *peer) {
 }
 
 func (h *Hub) readLoop(p *peer) error {
+	var lastStatus heartbeatSignature
+	statusSent := false
 	p.conn.SetReadLimit(512 * 1024)
 	_ = p.conn.SetReadDeadline(time.Now().Add(65 * time.Second))
 	p.conn.SetPongHandler(func(string) error {
@@ -642,20 +695,20 @@ func (h *Hub) readLoop(p *peer) error {
 				if net.ParseIP(lanIP) == nil {
 					lanIP = ""
 				}
-				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, nil)
+				received := time.Now()
+				err := h.store.TouchDeviceHeartbeat(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version)
 				h.mu.Lock()
 				if room := h.rooms[p.userID]; room != nil && room.hosts[p.deviceID] == p {
-					h.metrics[p.userID+":"+p.deviceID] = HostMetrics{sampledAt: time.Now(), CPUPercent: validPercent(msg.CPUPercent), MemPercent: validPercent(msg.MemPercent)}
+					h.metrics[p.userID+":"+p.deviceID] = HostMetrics{sampledAt: received, CPUPercent: validPercent(msg.CPUPercent), MemPercent: validPercent(msg.MemPercent)}
 				}
 				h.mu.Unlock()
 
-				codecSig := ""
-				if msg.Codecs != nil {
-					codecSig = *msg.Codecs
-				}
-				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, codecSig, lanIP, msg.Version, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
-				if hbSig != p.lastHBSig {
-					p.lastHBSig = hbSig
+				status := heartbeatStatus(msg, lanIP)
+				if err != nil {
+					statusSent = false
+				} else if !statusSent || status != lastStatus {
+					lastStatus = status
+					statusSent = true
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 				}
 			}
@@ -755,9 +808,10 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		valid := sender.role == "host" && target.role == "controller" && room != nil &&
 			room.hosts[sender.deviceID] == sender && room.controllers[target.id] == target && msg.SessionID != "" &&
 			target.auditSessionID == msg.SessionID && target.auditTargetID == sender.deviceID
+		var ended endedTools
 		if valid {
 			target.quicHost = nil
-			h.closePeerRelaysLocked(target)
+			ended = h.closePeerRelaysLocked(target)
 		}
 		if valid && target.candidateOf != nil {
 			// The host has retired this probe. A late hangup from its
@@ -768,6 +822,7 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		if !valid {
 			return
 		}
+		ended.log("host", msg.Type)
 		if msg.Type == "host.disconnect" && msg.Purpose != "transport_cleanup" {
 			if dev, err := h.store.GetDevice(sender.userID, sender.deviceID); err == nil {
 				_ = h.store.AddAuditLog(store.AuditLog{UserID: sender.userID, DeviceID: dev.ID, DeviceName: dev.Name,

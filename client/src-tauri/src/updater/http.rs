@@ -1,12 +1,11 @@
 use std::fs;
 use std::io::Write;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(target_os = "windows")]
-use super::CREATE_NO_WINDOW;
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "macos")]
+use system_configuration::core_foundation::{
+    base::CFType, dictionary::CFDictionary, number::CFNumber, string::CFString,
+};
 
 const MAX_UPDATE_LOG_BYTES: u64 = 512 * 1024;
 
@@ -28,40 +27,14 @@ fn has_proxy_env() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn reg_query_value(subkey: &str, value_name: &str) -> Option<String> {
-    let mut cmd = Command::new("reg");
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd
-        .args(["query", subkey, "/v", value_name])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with(value_name) {
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() >= 3 {
-                return Some(parts[2..].join(" "));
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
 fn detect_system_proxy() -> Option<String> {
-    if has_proxy_env() {
+    let settings = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    if settings.get_u32("ProxyEnable").ok()? != 1 {
         return None;
     }
-    let subkey = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-    let enabled = reg_query_value(subkey, "ProxyEnable")?;
-    if enabled != "0x1" && enabled != "1" {
-        return None;
-    }
-    windows_proxy_url(&reg_query_value(subkey, "ProxyServer")?)
+    windows_proxy_url(&settings.get_string("ProxyServer").ok()?)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -100,43 +73,38 @@ fn windows_proxy_url(raw: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn detect_system_proxy() -> Option<String> {
-    if has_proxy_env() {
-        return None;
-    }
-    let out = Command::new("scutil").arg("--proxy").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut map = std::collections::HashMap::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some((k, v)) = trimmed.split_once(':') {
-            map.insert(k.trim().to_string(), v.trim().to_string());
+    let store = system_configuration::dynamic_store::SCDynamicStoreBuilder::new("XDesk").build()?;
+    macos_proxy_url(&store.get_proxies()?)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_proxy_url(settings: &CFDictionary<CFString, CFType>) -> Option<String> {
+    let number = |key: &str| {
+        settings
+            .find(CFString::new(key))?
+            .downcast::<CFNumber>()?
+            .to_i32()
+    };
+    [
+        ("HTTPSEnable", "HTTPSProxy", "HTTPSPort", "http"),
+        ("HTTPEnable", "HTTPProxy", "HTTPPort", "http"),
+        ("SOCKSEnable", "SOCKSProxy", "SOCKSPort", "socks5"),
+    ]
+    .into_iter()
+    .filter(|(enabled, _, _, _)| number(enabled) == Some(1))
+    .find_map(|(_, host, port, scheme)| {
+        let host = settings.find(CFString::new(host))?.downcast::<CFString>()?.to_string();
+        let host = host.trim();
+        let port = u16::try_from(number(port)?).ok().filter(|&port| port != 0)?;
+        if host.is_empty() {
+            return None;
         }
-    }
-    if map.get("HTTPSEnable").map(|v| v == "1").unwrap_or(false) {
-        if let (Some(h), Some(p)) = (map.get("HTTPSProxy"), map.get("HTTPSPort")) {
-            if !h.is_empty() && !p.is_empty() {
-                return Some(format!("http://{h}:{p}"));
-            }
-        }
-    }
-    if map.get("HTTPEnable").map(|v| v == "1").unwrap_or(false) {
-        if let (Some(h), Some(p)) = (map.get("HTTPProxy"), map.get("HTTPPort")) {
-            if !h.is_empty() && !p.is_empty() {
-                return Some(format!("http://{h}:{p}"));
-            }
-        }
-    }
-    if map.get("SOCKSEnable").is_some_and(|enabled| enabled == "1") {
-        if let (Some(host), Some(port)) = (map.get("SOCKSProxy"), map.get("SOCKSPort")) {
-            if !host.is_empty() && !port.is_empty() {
-                return Some(format!("socks5://{host}:{port}"));
-            }
-        }
-    }
-    None
+        Some(if host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("{scheme}://[{host}]:{port}")
+        } else {
+            format!("{scheme}://{host}:{port}")
+        })
+    })
 }
 
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
@@ -305,6 +273,29 @@ mod tests {
         assert_eq!(ureq::Proxy::new(&secure).unwrap().protocol(), ureq::ProxyProtocol::Https);
         assert_eq!(windows_proxy_url("https=plain.example:8080").as_deref(), Some("http://plain.example:8080"));
         assert_eq!(windows_proxy_url("socks=socks5://local.example:1080").as_deref(), Some("socks5://local.example:1080"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_system_proxy_preserves_https_http_and_socks_priority() {
+        use system_configuration::core_foundation::base::TCFType;
+
+        let settings = |https_enabled, http_port| {
+            CFDictionary::from_CFType_pairs(&[
+                (CFString::new("HTTPSEnable"), CFNumber::from(https_enabled).as_CFType()),
+                (CFString::new("HTTPSProxy"), CFString::new("secure.example").as_CFType()),
+                (CFString::new("HTTPSPort"), CFNumber::from(8443).as_CFType()),
+                (CFString::new("HTTPEnable"), CFNumber::from(1).as_CFType()),
+                (CFString::new("HTTPProxy"), CFString::new("plain.example").as_CFType()),
+                (CFString::new("HTTPPort"), CFNumber::from(http_port).as_CFType()),
+                (CFString::new("SOCKSEnable"), CFNumber::from(1).as_CFType()),
+                (CFString::new("SOCKSProxy"), CFString::new("::1").as_CFType()),
+                (CFString::new("SOCKSPort"), CFNumber::from(1080).as_CFType()),
+            ])
+        };
+        assert_eq!(macos_proxy_url(&settings(1, 8080)).as_deref(), Some("http://secure.example:8443"));
+        assert_eq!(macos_proxy_url(&settings(0, 8080)).as_deref(), Some("http://plain.example:8080"));
+        assert_eq!(macos_proxy_url(&settings(0, 0)).as_deref(), Some("socks5://[::1]:1080"));
     }
 
     #[test]

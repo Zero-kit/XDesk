@@ -1,23 +1,21 @@
+mod http_bridge;
+
 use crate::config::{effective_server_url, server_pin, HostConfig};
+use http_bridge::{serve_bridge, BridgeTarget};
 use native_tls::{TlsConnector, TlsStream};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io;
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream as AsyncStream;
-use tokio::sync::{watch, Semaphore};
-use tokio::time::timeout;
+use tokio::sync::watch;
 
 const MAX_HTTP_HEAD_BYTES: usize = 64 * 1024;
 const MAX_HEALTH_BYTES: u64 = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-const HTTP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_BRIDGE_CONNECTIONS: usize = 64;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ServerTlsState {
@@ -33,13 +31,6 @@ pub struct HttpsOrigin {
     pub host_header: String,
     pub base_path: String,
     pub normalized_url: String,
-}
-
-#[derive(Clone)]
-struct BridgeTarget {
-    origin: HttpsOrigin,
-    fingerprint: String,
-    prefix: String,
 }
 
 struct BridgeInner {
@@ -273,11 +264,7 @@ impl PinnedServerBridge {
                 let mut key = [0u8; 32];
                 getrandom::getrandom(&mut key).map_err(|error| error.to_string())?;
                 let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
-                BridgeTarget {
-                    origin,
-                    fingerprint: fingerprint.to_owned(),
-                    prefix: format!("/_xdesk_tls/{key}"),
-                }
+                BridgeTarget::new(origin, fingerprint.to_owned(), format!("/_xdesk_tls/{key}"))?
             }
         };
         let port = match inner.port {
@@ -325,199 +312,12 @@ impl PinnedServerBridge {
     }
 }
 
-fn rewrite_http_head(
-    head: &ureq_proto::http::Request<()>,
-    target: &BridgeTarget,
-) -> Option<(Vec<u8>, bool)> {
-    // The capability is local to this listener and must never reach the upstream.
-    let path = head
-        .uri()
-        .path_and_query()?
-        .as_str()
-        .strip_prefix(&target.prefix)?;
-    if !path.starts_with('/') || path.starts_with("//") {
-        return None;
-    }
-    let target_host = &target.origin.host_header;
-    use ureq_proto::http::header::{CONNECTION, HOST, UPGRADE};
-    let headers = head.headers();
-    let websocket = headers
-        .get(UPGRADE)
-        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
-    let mut out = format!(
-        "{} {} HTTP/1.1\r\nHost: {target_host}\r\n",
-        head.method(),
-        path
-    )
-    .into_bytes();
-    for (name, value) in headers {
-        if name == HOST || name == CONNECTION {
-            continue;
-        }
-        out.extend_from_slice(name.as_str().as_bytes());
-        out.extend_from_slice(b": ");
-        out.extend_from_slice(value.as_bytes());
-        out.extend_from_slice(b"\r\n");
-    }
-    out.extend_from_slice(if websocket {
-        b"Connection: Upgrade\r\n\r\n"
-    } else {
-        b"Connection: close\r\n\r\n"
-    });
-    Some((out, websocket))
-}
-
-async fn serve_bridge(listener: TcpListener, mut target: watch::Receiver<Option<BridgeTarget>>) {
-    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-        return;
-    };
-    let capacity = Arc::new(Semaphore::new(MAX_BRIDGE_CONNECTIONS));
-    loop {
-        tokio::select! {
-            // Drop the listener when the app releases the bridge.
-            changed = target.changed() => { if changed.is_err() { break; } }
-            accepted = listener.accept() => {
-                let Ok((client, _)) = accepted else { break };
-                let Ok(permit) = Arc::clone(&capacity).try_acquire_owned() else { continue };
-                let mut config = target.clone();
-                let current = config.borrow_and_update().clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    tokio::select! {
-                        _ = config.changed() => {}
-                        _ = handle_bridge_connection(client, current) => {}
-                    }
-                });
-            }
-        }
-    }
-}
-
-async fn connect_bridge_tls(
-    target: &BridgeTarget,
-) -> io::Result<tokio_native_tls::TlsStream<AsyncStream>> {
-    let origin = &target.origin;
-    let socket = timeout(
-        CONNECT_TIMEOUT,
-        AsyncStream::connect((origin.host.as_str(), origin.port)),
-    )
-    .await??;
-    socket.set_nodelay(true)?;
-    let connector = TlsConnector::builder()
-        .danger_accept_invalid_certs(true)
-        .danger_accept_invalid_hostnames(true)
-        .build()
-        .map_err(io::Error::other)?;
-    let stream = timeout(
-        IO_TIMEOUT,
-        tokio_native_tls::TlsConnector::from(connector).connect(&origin.host, socket),
-    )
-    .await?
-    .map_err(io::Error::other)?;
-    // Inspect this exact TLS connection before forwarding even the first byte
-    // of the HTTP request, including a WebSocket upgrade or bearer token.
-    let certificate = stream
-        .get_ref()
-        .peer_certificate()
-        .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::other("missing_peer_certificate"))?;
-    verify_leaf(
-        &certificate.to_der().map_err(io::Error::other)?,
-        &target.fingerprint,
-    )?;
-    Ok(stream)
-}
-
-async fn reject(client: &mut AsyncStream, status: &'static str) {
-    let reply = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    let _ = timeout(IO_TIMEOUT, client.write_all(reply.as_bytes())).await;
-}
-
-// This deadline measures inactivity per read/write, independently of the body size.
-async fn copy_http(
-    from: &mut (impl AsyncRead + Unpin),
-    to: &mut (impl AsyncWrite + Unpin),
-) -> io::Result<u64> {
-    let mut buf = [0; 16 * 1024];
-    let mut copied = 0;
-    loop {
-        let n = timeout(HTTP_IDLE_TIMEOUT, from.read(&mut buf)).await??;
-        if n == 0 {
-            break;
-        }
-        timeout(HTTP_IDLE_TIMEOUT, to.write_all(&buf[..n])).await??;
-        copied += n as u64;
-    }
-    Ok(copied)
-}
-
-async fn handle_bridge_connection(
-    mut client: AsyncStream,
-    target: Option<BridgeTarget>,
-) -> io::Result<()> {
-    let Some(target) = target else {
-        reject(&mut client, "404 Not Found").await;
-        return Ok(());
-    };
-    client.set_nodelay(true)?;
-    let request = timeout(
-        IO_TIMEOUT,
-        crate::local_http::LocalRequest::read_async(&mut client, MAX_HTTP_HEAD_BYTES),
-    )
-    .await?;
-    let Some(request) = request else {
-        reject(&mut client, "400 Bad Request").await;
-        return Ok(());
-    };
-    let Some((rewritten, is_ws)) = rewrite_http_head(&request.head, &target) else {
-        reject(&mut client, "404 Not Found").await;
-        return Ok(());
-    };
-    if !is_ws && request.prefix.len() > request.content_len {
-        reject(&mut client, "400 Bad Request").await;
-        return Ok(());
-    }
-    let mut upstream = match connect_bridge_tls(&target).await {
-        Ok(stream) => stream,
-        Err(error) => {
-            if is_ws {
-                eprintln!(
-                    "[server-tls] websocket bridge upstream connection failed kind={:?}",
-                    error.kind()
-                );
-            }
-            reject(&mut client, "502 Bad Gateway").await;
-            return Ok(());
-        }
-    };
-    timeout(IO_TIMEOUT, async {
-        upstream.write_all(&rewritten).await?;
-        upstream.write_all(&request.prefix).await?;
-        upstream.flush().await
-    })
-    .await??;
-    if is_ws {
-        if let Err(error) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
-            eprintln!(
-                "[server-tls] websocket bridge forwarding failed kind={:?}",
-                error.kind()
-            );
-            return Err(error);
-        }
-    } else {
-        let remaining = (request.content_len - request.prefix.len()) as u64;
-        if copy_http(&mut (&mut client).take(remaining), &mut upstream).await? != remaining {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        timeout(HTTP_IDLE_TIMEOUT, upstream.flush()).await??;
-        copy_http(&mut upstream, &mut client).await?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream as AsyncStream;
+    use tokio::time::timeout;
 
     #[test]
     fn parses_https_origins_including_ipv6_and_base_path() {
@@ -549,43 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_http_and_websocket_heads() {
-        let http = "POST /_bridge/key/api/auth/login HTTP/1.1\r\nHost: 127.0.0.1:50000\r\nConnection: keep-alive\r\nContent-Length: 12";
-        fn rewrite(input: &str) -> (String, bool, usize) {
-            let request = format!("{input}\r\n\r\n");
-            let parsed =
-                crate::local_http::LocalRequest::read(&mut request.as_bytes(), 4096).unwrap();
-            let target = BridgeTarget {
-                origin: parse_https_origin("https://desk.home:8443").unwrap(),
-                fingerprint: "AB".repeat(32),
-                prefix: "/_bridge/key".into(),
-            };
-            let (result, is_ws) = rewrite_http_head(&parsed.head, &target).unwrap();
-            (
-                String::from_utf8(result).unwrap(),
-                is_ws,
-                parsed.content_len,
-            )
-        }
-        let (rewritten, is_ws, len) = rewrite(http);
-        assert!(!is_ws);
-        assert_eq!(len, 12);
-        assert!(rewritten.starts_with("POST /api/auth/login HTTP/1.1"));
-        assert!(!rewritten.contains("127.0.0.1"));
-        assert!(rewritten.contains("Host: desk.home:8443\r\n"));
-        assert!(rewritten.contains("Connection: close\r\n"));
-        assert!(!rewritten.contains("keep-alive"));
-
-        let ws = "GET /_bridge/key/ws?ticket=abc HTTP/1.1\r\nHost: 127.0.0.1:50000\r\nConnection: Upgrade\r\nUpgrade: websocket";
-        let (rewritten_ws, is_ws2, _) = rewrite(ws);
-        assert!(is_ws2);
-        assert!(rewritten_ws.starts_with("GET /ws?ticket=abc HTTP/1.1"));
-        assert!(rewritten_ws.contains("Host: desk.home:8443\r\n"));
-        assert!(rewritten_ws.contains("Connection: Upgrade\r\n"));
-        assert!(rewritten_ws.contains("upgrade: websocket\r\n"));
-    }
-
-    #[test]
     fn pin_must_match_the_complete_leaf() {
         let der = b"test certificate bytes";
         let digest = format!("{:x}", Sha256::digest(der));
@@ -610,8 +373,12 @@ mod tests {
         assert!(parse(200, valid).unwrap()["rttMs"].is_number());
         let private = br#"{"status":"ok","version":"test","registration_open":false}"#;
         assert!(parse(200, private).unwrap().get("initialized").is_none());
-        let malformed = br#"{"status":"ok","version":"test","registration_open":false,"initialized":"false"}"#;
-        assert_eq!(parse(200, malformed).unwrap_err(), "invalid_health_response");
+        let malformed =
+            br#"{"status":"ok","version":"test","registration_open":false,"initialized":"false"}"#;
+        assert_eq!(
+            parse(200, malformed).unwrap_err(),
+            "invalid_health_response"
+        );
         assert_eq!(parse(302, valid).unwrap_err(), "health_http_302");
         assert_eq!(parse(503, valid).unwrap_err(), "health_http_503");
         assert_eq!(parse(200, b"{}").unwrap_err(), "invalid_health_response");

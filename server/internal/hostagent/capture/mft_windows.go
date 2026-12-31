@@ -92,10 +92,10 @@ func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps int, kbps
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == errResizeMFT {
+		if err == errResizeMFT || errors.Is(err, errDXGIFirstFrame) {
 			return err
 		}
-		log.Printf("[capture] native HEVC unavailable: %v", err)
+		log.Printf("[capture] native HEVC attempt ended: %v", err)
 		if _, locked := track.(fixedCodecWriter); locked {
 			return err
 		}
@@ -167,13 +167,13 @@ func (g *desktopGPU) tryEncoderList(ctx context.Context, track SampleWriter, fps
 			return ctx.Err()
 		}
 		e = g.encode(ctx, a, track, fps, kbps, codec, out.GuidSubtype)
-		if e == errResizeMFT || e == errReconfigureMFT {
+		if e == errResizeMFT || e == errReconfigureMFT || errors.Is(e, errDXGIFirstFrame) {
 			return e
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		log.Printf("[capture] hardware MFT %s #%d failed: %v", codec, i, e)
+		log.Printf("[capture] DXGI + hardware MFT %s #%d failed: %v", codec, i, e)
 	}
 	return e
 }
@@ -239,8 +239,14 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec windows.GUI
 	enc.set(&codecApiAVEncMPVDefaultBP, 19, 0)
 	enc.set(&codecApiAVEncMPVGOPSize, 19, nativeGOPFrames(fps, 1))
 	if kbps > 0 {
-		enc.set(&codecApiAVEncCommonMeanBitRate, 19, uint32(kbps*1000))
-		enc.set(&codecApiAVEncCommonMaxBitRate, 19, uint32(kbps*1500))
+		mode := selectMFTRateMode(g.desc.Vendor, codec == mfVideoFormatH264, func(value uint32) bool {
+			return enc.set(&mfRateControlMode, 19, value)
+		})
+		meanOK := enc.set(&codecApiAVEncCommonMeanBitRate, 19, uint32(kbps*1000))
+		peakOK := enc.set(&codecApiAVEncCommonMaxBitRate, 19, uint32(kbps*1500))
+		if mode != "" {
+			log.Printf("[capture] AMD H.264 MFT mode=%s target_kbps=%d mean_set=%t peak_set=%t", mode, kbps, meanOK, peakOK)
+		}
 	}
 	profiles := []uint32{100, 77, 66}
 	if codec == mfVideoFormatHEVC {
@@ -472,7 +478,7 @@ func (g *desktopGPU) encode(ctx context.Context, a *wincom.Object, track SampleW
 
 	var sent time.Time
 	var settle desktopSettleTracker
-	var ready, pending int
+	var ready, pending, firstFrameTimeouts int
 	first := true
 	for ctx.Err() == nil {
 		select {
@@ -524,8 +530,8 @@ func (g *desktopGPU) encode(ctx context.Context, a *wincom.Object, track SampleW
 			continue
 		}
 		now := time.Now()
-		if (first || ready == 0 || pending > 0) && now.Sub(progress) > 3*time.Second {
-			return fmt.Errorf("hardware MFT stalled (input credits=%d, outstanding=%d)", ready, pending)
+		if err := mftWatchdog(now.Sub(progress), first, ready, pending, firstFrameTimeouts); err != nil {
+			return err
 		}
 		untilFrame := cadence - now.Sub(sent)
 		if ready == 0 || untilFrame > 0 {
@@ -556,6 +562,8 @@ func (g *desktopGPU) encode(ctx context.Context, a *wincom.Object, track SampleW
 			meter.fresh.Add(1)
 		}
 		if !changed && g.serial == 0 {
+			// Before the first surface, acquire only skips DXGI_ERROR_WAIT_TIMEOUT.
+			firstFrameTimeouts++
 			if wait == 0 && !retry.Wait(ctx, 4*time.Millisecond) {
 				return ctx.Err()
 			}

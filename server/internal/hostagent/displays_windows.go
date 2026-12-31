@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"log"
+	"runtime"
 	"sort"
 	"sync/atomic"
 	"syscall"
@@ -25,6 +27,7 @@ type winDisplayTopology struct {
 var outputCache atomic.Pointer[winDisplayTopology]
 
 func init() {
+	platformDisplayRequest = holdWindowsDisplay
 	// Apply the default before any capture, pointer or overlay API runs.
 	setContext := user32.NewProc("SetProcessDpiAwarenessContext")
 	if setContext.Find() == nil {
@@ -43,6 +46,43 @@ func init() {
 	legacy := user32.NewProc("SetProcessDPIAware")
 	if legacy.Find() == nil {
 		legacy.Call()
+	}
+}
+
+// SetThreadExecutionState is thread-local. Share a single pinned thread
+// across active physical captures and restore its previous state on exit.
+func holdWindowsDisplay() func() {
+	const continuous = 0x80000000
+	const displayRequired = 0x2
+	set := kernel32.NewProc("SetThreadExecutionState")
+	if err := set.Find(); err != nil {
+		log.Printf("[capture] display power request unavailable: %v", err)
+		return nil
+	}
+	ready, stop, done := make(chan bool), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		previous, _, _ := set.Call(continuous | displayRequired)
+		ready <- previous != 0
+		if previous != 0 {
+			<-stop
+			if ok, _, _ := set.Call(continuous | previous); ok == 0 {
+				log.Print("[capture] display power restore failed, retiring thread")
+				return // Exit locked so the runtime discards the thread.
+			}
+		}
+		runtime.UnlockOSThread()
+	}()
+	if !<-ready {
+		log.Print("[capture] Windows declined display power request")
+		return nil
+	}
+	log.Print("[capture] physical display power request active")
+	return func() {
+		close(stop)
+		<-done
+		log.Print("[capture] physical display power request released")
 	}
 }
 

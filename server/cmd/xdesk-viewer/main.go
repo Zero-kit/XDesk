@@ -24,6 +24,8 @@ import (
 	"xdesk/server/internal/viewer"
 )
 
+var startRecoveryDiagnostic func(*viewer.Session, context.Context)
+
 func viewerAccessKey(ctx context.Context, server, token, deviceID string, managed bool) (string, error) {
 	defer os.Unsetenv("XDESK_ENDPOINT_KEY")
 	if !managed {
@@ -236,6 +238,10 @@ func main() {
 			viewer.SetNativeStatus(viewer.Localized("连接已断开: ", "Disconnected: ")+err.Error(), "\x00")
 		}
 	}()
+	if startRecoveryDiagnostic != nil {
+		go startRecoveryDiagnostic(sess, ctx)
+	}
+
 	title := fmt.Sprintf("XDesk — %s", *deviceName)
 	viewer.RunNativeUI(ctx, title, sess)
 	log.Printf("[viewer-lifecycle] pid=%d event=native_ui_return context_cause=%v", os.Getpid(), context.Cause(ctx))

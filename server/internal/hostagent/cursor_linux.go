@@ -3,10 +3,7 @@
 package hostagent
 
 import (
-	"bytes"
-	"encoding/base64"
 	"image"
-	"image/png"
 	"log"
 	"math"
 	"os"
@@ -203,11 +200,7 @@ func xCursorImage(reply *xfixes.GetCursorImageReply) hostinput.CursorImage {
 	for i, p := range reply.CursorImage {
 		rgba.Pix[4*i], rgba.Pix[4*i+1], rgba.Pix[4*i+2], rgba.Pix[4*i+3] = byte(p>>16), byte(p>>8), byte(p), byte(p>>24)
 	}
-	var buf bytes.Buffer
-	if png.Encode(&buf, rgba) == nil {
-		out.Hash = hostinput.CursorImageHash(buf.Bytes(), out.HotX, out.HotY, w, h)
-		out.PNG = base64.StdEncoding.EncodeToString(buf.Bytes())
-	}
+	_ = out.EncodePNG(rgba)
 	return out
 }
 

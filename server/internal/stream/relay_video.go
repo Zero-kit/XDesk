@@ -34,6 +34,9 @@ type RelayVideoStats struct {
 // arrival time because the sender's protocol timestamp uses a different clock.
 // The byte counter may be shared with other queues on the same connection.
 type RelayVideoQueue[T interface{ RelayVideoInfo() ([]byte, time.Time) }] struct {
+	// OnDiscard releases payloads dropped before they reach the consumer.
+	// Set it before using the queue. The consumer still owns items it receives.
+	OnDiscard   func(T)
 	mu          sync.Mutex
 	waitKey     atomic.Bool
 	requested   bool
@@ -52,13 +55,20 @@ func (q *RelayVideoQueue[T]) Stats() RelayVideoStats {
 	}
 }
 
+func (q *RelayVideoQueue[T]) discardMessage(msg T) {
+	q.dropped.Add(1)
+	if q.OnDiscard != nil {
+		q.OnDiscard(msg)
+	}
+}
+
 func (q *RelayVideoQueue[T]) discard(ch chan T, queued *atomic.Int64) {
 	for {
 		select {
 		case msg := <-ch:
 			data, _ := msg.RelayVideoInfo()
 			queued.Add(-int64(len(data)))
-			q.dropped.Add(1)
+			q.discardMessage(msg)
 		default:
 			return
 		}
@@ -139,7 +149,7 @@ func (q *RelayVideoQueue[T]) PushClassified(ch chan T, queued *atomic.Int64, msg
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(data) > relayVideoBytes {
-		q.dropped.Add(1)
+		q.discardMessage(msg)
 		return q.oversize(ch, queued, now, key)
 	}
 	if key {
@@ -149,7 +159,7 @@ func (q *RelayVideoQueue[T]) PushClassified(ch chan T, queued *atomic.Int64, msg
 		}
 		q.waitKey.Store(false)
 	} else if q.waitKey.Load() {
-		q.dropped.Add(1)
+		q.discardMessage(msg)
 		return q.request(now)
 	}
 	n := int64(len(data))
@@ -164,7 +174,7 @@ func (q *RelayVideoQueue[T]) PushClassified(ch chan T, queued *atomic.Int64, msg
 		}
 	}
 	queued.Add(-n)
-	q.dropped.Add(1)
+	q.discardMessage(msg)
 	if !key && disposable {
 		return RelayOK
 	}

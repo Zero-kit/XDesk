@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo pkg-config: sdl2 libavcodec libavutil
-#cgo LDFLAGS: -lpthread
+#cgo LDFLAGS: -lpthread -ldl
 #include <stdlib.h>
 #include "ui_linux.h"
 */

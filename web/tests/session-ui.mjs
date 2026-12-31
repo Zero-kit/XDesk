@@ -32,7 +32,7 @@ try {
       current_session_id: "2",
       sessions: [
         { id: "3", device_name: "Android (2211133C)", user_agent: "XDesk Android 15", last_seen_at: now - 7200 },
-        { id: "1", device_name: "ONEXPLAYER", user_agent: "ONEXPLAYER · Windows (x86_64)", last_seen_at: now },
+        { id: "1", device_name: "WIN-LAB-01", user_agent: "WIN-LAB-01 · Windows (x86_64)", last_seen_at: now },
         { id: "2", device_name: "Edge · macOS", user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/135 Safari/537 Edg/135", last_seen_at: now },
       ],
     },
@@ -153,7 +153,7 @@ try {
   await page.getByRole("tab", { name: "账号与更新" }).click();
   await page.getByRole("tab", { name: "会话与安全" }).click();
   assert.ok(await page.evaluate(url => fetch(url).then(() => false, () => true), blobURL));
-  await page.getByText("ONEXPLAYER", { exact: true }).waitFor();
+  await page.getByText("WIN-LAB-01", { exact: true }).waitFor();
   assert.match(await page.locator("body").innerText(), /桌面端 · Windows \(x86_64\) · 刚刚活跃/);
   assert.equal((await page.locator("body").innerText()).split("Edge · macOS").length, 2);
   assert.match(await page.locator("body").innerText(), /移动端 · Android · 2 小时前活跃/);

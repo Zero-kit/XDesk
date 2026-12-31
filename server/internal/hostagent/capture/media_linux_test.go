@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"xdesk/server/internal/hostagent"
 	"xdesk/server/internal/hostagent/adaptation"
 	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/capturetest"
@@ -53,7 +52,7 @@ func TestMediaX11Retune(t *testing.T) {
 			capture.SendLatestBitrate(rates, next)
 		}
 	})
-	hostagent.StartScreenCapture(ctx, sink, 15, 2400)
+	capture.StartScreenCapture(ctx, sink, 15, 2400)
 	if sink.Frames != 4 || len(reported) != 2 || reported[0] != 2400 || reported[1] != 1800 {
 		t.Fatalf("frames %d rates %v", sink.Frames, reported)
 	}

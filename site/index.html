@@ -1598,6 +1598,12 @@ WantedBy=multi-user.target</pre></div>
       const assets = rel?.assets || [];
       const version = rel?.tag_name.slice(1);
       const desktop = assets.filter(({ name }) => {
+        const prefix = /^(01|02|03)-/.exec(name)?.[1];
+        if (prefix) {
+          const expected = /(?:-setup\.exe|\.msi)$/i.test(name) ? "01" : /\.dmg$/i.test(name) ? "02" : "03";
+          if (prefix !== expected) return false;
+          name = name.slice(3);
+        }
         if (!/^xdesk[-_a-z0-9.]+$/i.test(name)) return false;
         const suffix = name.slice("XDesk".length);
         const rpm = "-" + version + "-";
@@ -1608,8 +1614,8 @@ WantedBy=multi-user.target</pre></div>
         { key: "Windows", title: "Windows", desc: "x64 NSIS / MSI Installer", items: desktop.filter(a => /(?:-setup\.exe|\.msi)$/i.test(a.name)) },
         { key: "macOS", title: "macOS", desc: "Apple Silicon DMG", items: desktop.filter(a => /\.dmg$/i.test(a.name)) },
         { key: "Linux", title: "Linux", desc: "AppImage, DEB & RPM", items: desktop.filter(a => /\.(AppImage|deb|rpm)$/i.test(a.name)) },
-        { key: "Android", title: "Android", desc: "Native Compose + MediaCodec APK", items: assets.filter(a => a.name === `XDesk-android-${rel.tag_name}.apk`) },
-        { key: "Server", title: "Server Binary", desc: "Standalone xdesk-server (amd64 / arm64)", items: assets.filter(a => /xdesk-server/i.test(a.name)) },
+        { key: "Android", title: "Android", desc: "Native Compose + MediaCodec APK", items: assets.filter(a => [ `XDesk-android-${rel.tag_name}.apk`, `04-XDesk-android-${rel.tag_name}.apk` ].includes(a.name)) },
+        { key: "Server", title: "Server Binary", desc: "Standalone xdesk-server (amd64 / arm64)", items: assets.filter(a => /^(?:10-)?xdesk-server-(?:darwin-arm64|linux-(?:amd64|arm64)|windows-amd64\.exe)$/i.test(a.name)) },
       ].filter(g => g.items.length > 0 && (state.osFilter === "all" || state.osFilter === g.key));
 
       const grid = document.getElementById("dl-grid");
@@ -1711,10 +1717,12 @@ WantedBy=multi-user.target</pre></div>
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
       try {
-        const response = await fetch(`./manifest-${channel}.json`, {
+        const options = {
           cache: "no-store",
           signal: controller.signal,
-        });
+        };
+        let response = await fetch(`./manifest-v2-${channel}.json`, options);
+        if (response.status === 404) response = await fetch(`./manifest-${channel}.json`, options);
         if (!response.ok) return [];
         const catalog = await response.json();
         if (catalog.schema !== 1 || !Array.isArray(catalog.releases)) return [];

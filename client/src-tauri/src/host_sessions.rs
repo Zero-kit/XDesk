@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Mutex, OnceLock,
+};
 use std::time::Duration;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
@@ -13,30 +16,36 @@ const VISIBLE_POLL_INTERVAL: Duration = Duration::from_millis(750);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(1750);
 static SESSION_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Endpoint {
     addr: SocketAddr,
     token: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Session {
     peer: String,
     session: String,
     source: String,
 }
 
-fn request(path: &str, body: Option<serde_json::Value>) -> Result<String, String> {
+fn read_endpoint() -> std::io::Result<Endpoint> {
     let descriptor = crate::config::config_path().with_file_name("host-sessions.json");
-    let endpoint: Endpoint =
-        serde_json::from_slice(&std::fs::read(descriptor).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let endpoint: Endpoint = serde_json::from_slice(&std::fs::read(descriptor)?)?;
     if endpoint.addr.ip() != Ipv4Addr::LOCALHOST
         || endpoint.token.len() != 64
         || !endpoint.token.bytes().all(|c| c.is_ascii_hexdigit())
     {
-        return Err("Invalid local host session endpoint".into());
+        return Err(std::io::Error::other("Invalid local host session endpoint"));
     }
+    Ok(endpoint)
+}
+
+fn request(
+    endpoint: &Endpoint,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<String, ureq::Error> {
     let agent = SESSION_AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .proxy(None)
@@ -55,20 +64,19 @@ fn request(path: &str, body: Option<serde_json::Value>) -> Result<String, String
             .send(body.to_string())
     } else {
         agent.get(url).header("Authorization", bearer).call()
-    }
-    .map_err(|e| e.to_string())?;
+    }?;
     reply
         .body_mut()
         .with_config()
         .limit(64 * 1024)
         .read_to_string()
-        .map_err(|e| e.to_string())
 }
 
 struct BadgeState {
     sessions: Mutex<Vec<Session>>,
     dismissed: Mutex<HashSet<String>>,
     anchor: Mutex<Option<BadgeAnchor>>,
+    idle_applied: AtomicBool,
     refresh: mpsc::SyncSender<()>,
 }
 
@@ -101,8 +109,32 @@ fn trim_dismissed(sessions: &[Session], dismissed: &mut HashSet<String>) -> bool
         .any(|session| !dismissed.contains(&session.session))
 }
 
-fn query_sessions() -> Result<Vec<Session>, String> {
-    serde_json::from_str(&request("/sessions", None)?).map_err(|error| error.to_string())
+fn query_sessions(endpoint: &Endpoint) -> Result<Vec<Session>, ureq::Error> {
+    let response = request(endpoint, "/sessions", None)?;
+    Ok(serde_json::from_str(&response).map_err(std::io::Error::other)?)
+}
+
+// A crashed Host can leave its descriptor behind. Preserve the last snapshot on
+// transient errors, but clear it after two refusals from the same endpoint.
+fn poll_sessions(
+    endpoint: std::io::Result<Endpoint>,
+    previous_refusal: &mut Option<Endpoint>,
+) -> Option<Vec<Session>> {
+    let previous = previous_refusal.take();
+    let endpoint = match endpoint {
+        Ok(endpoint) => endpoint,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    match query_sessions(&endpoint) {
+        Ok(sessions) => Some(sessions),
+        Err(ureq::Error::Io(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+            let repeated = previous.as_ref() == Some(&endpoint);
+            *previous_refusal = Some(endpoint);
+            repeated.then(Vec::new)
+        }
+        Err(_) => None,
+    }
 }
 
 #[tauri::command]
@@ -112,7 +144,7 @@ pub fn list_host_sessions(window: WebviewWindow) -> Result<Vec<Session>, String>
         .state::<BadgeState>()
         .sessions
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone())
 }
 
@@ -121,15 +153,22 @@ pub fn host_session_count(window: WebviewWindow) -> Result<usize, String> {
     if window.label() != "main" {
         return Err("main_window_required".into());
     }
-    Ok(window.state::<BadgeState>().sessions.lock().unwrap().len())
+    Ok(window
+        .state::<BadgeState>()
+        .sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len())
 }
 
 fn disconnect(peer: &str, session: &str) -> Result<(), String> {
     request(
+        &read_endpoint().map_err(|e| e.to_string())?,
         "/disconnect",
         Some(serde_json::json!({ "peer": peer, "session": session })),
     )
     .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 fn refresh(app: &AppHandle) {
@@ -164,11 +203,15 @@ pub fn dismiss_host_session_badge(window: WebviewWindow) -> Result<(), String> {
     let ids: Vec<_> = state
         .sessions
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .map(|item| item.session.clone())
         .collect();
-    state.dismissed.lock().unwrap().extend(ids);
+    state
+        .dismissed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(ids);
     refresh(window.app_handle());
     Ok(())
 }
@@ -188,14 +231,19 @@ pub fn disable_host_session_badge(window: WebviewWindow) -> Result<(), String> {
 
 pub(crate) fn restore_badge(app: &AppHandle) -> Result<(), String> {
     set_notice(app, true)?;
-    app.state::<BadgeState>().dismissed.lock().unwrap().clear();
+    app.state::<BadgeState>()
+        .dismissed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     refresh(app);
     Ok(())
 }
 
 pub(crate) async fn disconnect_all(app: AppHandle) -> Result<(), String> {
     let result = tauri::async_runtime::spawn_blocking(|| {
-        let sessions = query_sessions()?;
+        let endpoint = read_endpoint().map_err(|e| e.to_string())?;
+        let sessions = query_sessions(&endpoint).map_err(|e| e.to_string())?;
         let mut failures = 0;
         for session in sessions {
             if disconnect(&session.peer, &session.session).is_err() {
@@ -222,7 +270,11 @@ pub fn resize_host_session_badge(
 ) -> Result<(), String> {
     require_badge(&window)?;
     let state = window.state::<BadgeState>();
-    let count = state.sessions.lock().unwrap().len();
+    let count = state
+        .sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
     let monitor = window
         .current_monitor()
         .map_err(|error| error.to_string())?
@@ -242,7 +294,7 @@ pub fn resize_host_session_badge(
     };
     let width = ((width as f64 * scale).round() as u32).min(area.size.width);
     let height = ((height as f64 * scale).round() as u32).min(area.size.height);
-    let mut previous = state.anchor.lock().unwrap();
+    let mut previous = state.anchor.lock().unwrap_or_else(|e| e.into_inner());
     let (right, bottom) = previous
         .as_ref()
         .filter(|anchor| anchor.position == position)
@@ -282,47 +334,79 @@ pub fn resize_host_session_badge(
     Ok(())
 }
 
+fn update_sessions(current: &mut Vec<Session>, mut next: Vec<Session>) -> bool {
+    next.sort_by(|a, b| a.session.cmp(&b.session).then_with(|| a.peer.cmp(&b.peer)));
+    if *current == next {
+        return false;
+    }
+    *current = next;
+    true
+}
+
 pub fn start(app: AppHandle) {
     let (sender, receiver) = mpsc::sync_channel(1);
     app.manage(BadgeState {
         sessions: Mutex::new(Vec::new()),
         dismissed: Mutex::new(HashSet::new()),
         anchor: Mutex::new(None),
+        idle_applied: AtomicBool::new(false),
         refresh: sender,
     });
+    let mut previous_refusal = None;
     std::thread::spawn(move || loop {
-        let descriptor = crate::config::config_path().with_file_name("host-sessions.json");
-        let snapshot = if !descriptor.exists() {
-            Ok(Vec::new())
-        } else {
-            query_sessions()
-        };
         let state = app.state::<BadgeState>();
-        if let Ok(sessions) = snapshot {
-            *state.sessions.lock().unwrap() = sessions;
-        }
-        let handle = app.clone();
-        if app
-            .run_on_main_thread(move || {
-                let state = handle.state::<BadgeState>();
-                let (count, unseen) = {
-                    let sessions = state.sessions.lock().unwrap();
-                    let mut dismissed = state.dismissed.lock().unwrap();
-                    (sessions.len(), trim_dismissed(&sessions, &mut dismissed))
-                };
-                crate::tray::update_host_sessions(&handle, count);
-                let show = crate::config::load_host_config().show_host_sessions && unseen;
-                if show {
-                    show_badge(&handle);
-                } else if let Some(window) = handle.get_webview_window(LABEL) {
-                    let _ = window.destroy();
+        if let Some(sessions) = poll_sessions(read_endpoint(), &mut previous_refusal) {
+            let changed = update_sessions(
+                &mut state.sessions.lock().unwrap_or_else(|e| e.into_inner()),
+                sessions,
+            );
+            if changed {
+                // Only signal a change. Each window re-reads its authorized view.
+                for label in ["main", LABEL] {
+                    let _ = app.emit_to(label, "xdesk-host-sessions-changed", ());
                 }
-            })
-            .is_err()
-        {
-            break;
+            }
         }
-        let interval = if state.sessions.lock().unwrap().is_empty() {
+        let (count, unseen) = {
+            let sessions = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut dismissed = state.dismissed.lock().unwrap_or_else(|e| e.into_inner());
+            (sessions.len(), trim_dismissed(&sessions, &mut dismissed))
+        };
+        if count != 0 {
+            state.idle_applied.store(false, Ordering::Relaxed);
+        }
+        if count != 0 || !state.idle_applied.load(Ordering::Relaxed) {
+            let show_badge_window = unseen && crate::config::load_host_config().show_host_sessions;
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    let state = handle.state::<BadgeState>();
+                    let sessions = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    let count = sessions.len();
+                    let unseen = trim_dismissed(
+                        &sessions,
+                        &mut state.dismissed.lock().unwrap_or_else(|e| e.into_inner()),
+                    );
+                    drop(sessions);
+                    crate::tray::update_host_sessions(&handle, count);
+                    if show_badge_window && unseen {
+                        show_badge(&handle);
+                    } else {
+                        let hidden = handle
+                            .get_webview_window(LABEL)
+                            .is_none_or(|window| window.destroy().is_ok());
+                        // Retry on the next poll if the window could not be destroyed.
+                        state
+                            .idle_applied
+                            .store(count == 0 && hidden, Ordering::Relaxed);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+        let interval = if count == 0 {
             IDLE_POLL_INTERVAL
         } else {
             VISIBLE_POLL_INTERVAL
@@ -337,7 +421,10 @@ fn show_badge(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_some() {
         return;
     }
-    *app.state::<BadgeState>().anchor.lock().unwrap() = None;
+    *app.state::<BadgeState>()
+        .anchor
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     let mut builder = WebviewWindowBuilder::new(
         app,
         LABEL,
@@ -372,6 +459,51 @@ fn show_badge(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_events_ignore_order_but_include_source_changes_and_disconnects() {
+        let make = |id: &str, source: &str| Session {
+            peer: "peer".into(),
+            session: id.into(),
+            source: source.into(),
+        };
+        let mut current = vec![];
+        assert!(update_sessions(
+            &mut current,
+            vec![make("b", "mac"), make("a", "pc")]
+        ));
+        assert!(!update_sessions(
+            &mut current,
+            vec![make("a", "pc"), make("b", "mac")]
+        ));
+        assert!(update_sessions(
+            &mut current,
+            vec![make("a", "web"), make("b", "mac")]
+        ));
+        assert!(update_sessions(&mut current, vec![]));
+        assert!(!update_sessions(&mut current, vec![]));
+    }
+
+    #[test]
+    fn stale_monitor_requires_repeated_refusal_from_the_same_host() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let endpoint = |token: &str| {
+            Ok(Endpoint {
+                addr,
+                token: token.repeat(64),
+            })
+        };
+        let mut previous = None;
+        assert!(poll_sessions(endpoint("a"), &mut previous).is_none());
+        assert!(poll_sessions(endpoint("b"), &mut previous).is_none());
+        assert!(poll_sessions(Err(std::io::ErrorKind::TimedOut.into()), &mut previous).is_none());
+        assert!(poll_sessions(endpoint("b"), &mut previous).is_none());
+        assert!(poll_sessions(endpoint("b"), &mut previous)
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn badge_keeps_the_far_edge_on_a_monitor_with_negative_coordinates() {

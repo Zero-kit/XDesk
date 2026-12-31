@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -69,7 +68,7 @@ func (c *Config) SetEndpointKey(key string) { c.endpointKey = key }
 // Video frames are Annex B NALUs or low-overhead AV1 OBUs.
 // Audio frames are interleaved stereo 48kHz PCM16 LE.
 type Listener interface {
-	OnVideoFrame(data []byte, codec string, av1Key bool, hdr10 bool, routeID int64)
+	OnVideoFrame(data []byte, codec string, kind int32, hdr10 bool, routeID int64)
 	OnAudioPCM(pcm16LE []byte)
 	OnStatus(status string)
 	OnNotice(message string)
@@ -166,8 +165,7 @@ func NewSession(cfg *Config, listener Listener) *Session {
 					return
 				}
 				// gomobile already copies []byte across JNI into a fresh Java byte[]; avoid double copying.
-				av1Key := strings.EqualFold(codec, "AV1") && stream.AV1DecoderReady(data)
-				listener.OnVideoFrame(data, codec, av1Key, route.hdr10, route.id)
+				listener.OnVideoFrame(data, codec, videoFrameKind(data, codec), route.hdr10, route.id)
 			}
 		},
 		OnPCM: func(samples []int16) {

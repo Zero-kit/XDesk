@@ -3,6 +3,7 @@ package hostagent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -58,6 +59,25 @@ func TestToolPermissions(t *testing.T) {
 	for _, k := range []string{"fs.get", "fs.delete", "file.chunk", "file.start"} {
 		if a.permits(files, k) || a.permits(desktop, k) || a.permits(term, k) {
 			t.Fatal("unauthorized file operation", k)
+		}
+	}
+}
+
+func TestToolRelayPing(t *testing.T) {
+	a := new(Agent)
+	for _, mode := range []string{"terminal", "files", "workspace"} {
+		ps := &peerSession{headless: true, toolMode: mode, rootCtx: t.Context(), relayCtrlCh: make(chan []byte, 2)}
+		a.handleControlPacket(ps, []byte(`{"type":"relay.ping","ts":1.25}`))
+		if len(ps.relayCtrlCh) != 1 {
+			t.Fatalf("%s: expected one control reply", mode)
+		}
+		raw := <-ps.relayCtrlCh
+		var reply struct {
+			Type string
+			TS   float64
+		}
+		if len(raw) < 2 || raw[0] != 3 || json.Unmarshal(raw[1:], &reply) != nil || reply.Type != "relay.pong" || reply.TS != 1.25 {
+			t.Fatalf("%s: invalid relay.pong", mode)
 		}
 	}
 }

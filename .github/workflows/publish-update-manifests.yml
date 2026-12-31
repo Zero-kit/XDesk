@@ -13,6 +13,8 @@ on:
       - '.github/workflows/publish-update-manifests.yml'
       - 'scripts/build-update-manifests.py'
       - 'scripts/release_metadata.py'
+      - 'scripts/requirements-release.txt'
+      - '.github/actions/setup-release-python/action.yml'
       - 'site/**'
       - 'web/public/favicon.png'
       - 'docs/media/devices-v0.6.1.png'
@@ -39,22 +41,16 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout release tooling (SHA-256 compatible)
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          ref="$GITHUB_REF_NAME"
-          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
-            ref=main
-            if [[ "$RELEASE_TAG" == *-* ]]; then ref=dev; fi
-          fi
-          git clone --depth=1 --branch "$ref" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          if [[ "$GITHUB_EVENT_NAME" != release && "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            git fetch --depth=1 origin "$GITHUB_SHA"
-            git checkout --detach "$GITHUB_SHA"
-          fi
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: >-
+            ${{ github.event_name == 'release' &&
+                (contains(github.event.release.tag_name, '-') && 'refs/heads/dev' || 'refs/heads/main')
+                || github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-release-python
 
       - name: Generate both channel catalogs
         shell: bash
@@ -112,9 +108,10 @@ jobs:
         env:
           PAGES_URL: ${{ steps.deployment.outputs.page_url }}
         run: |
-          response="$RUNNER_TEMP/pages-check"
-          headers="$RUNNER_TEMP/pages-check-headers"
-          for name in index.html assets/favicon.png assets/devices.png assets/server-idle-dev3.json manifest-stable.json manifest-preview.json; do
+          verify_page() {
+            local name="$1" path url expected attempt response headers actual_tag expected_tag
+            response="$RUNNER_TEMP/pages-check-${name//\//_}"
+            headers="$response.headers"
             path="$name"
             if [[ "$name" == index.html ]]; then path=""; fi
             url="${PAGES_URL%/}/$path"
@@ -126,7 +123,7 @@ jobs:
               if curl --fail-with-body --silent --show-error --max-time 15 --header 'Cache-Control: no-cache' \
                   --dump-header "$headers" --output "$response" "$url" &&
                   cmp --silent "$response" "$expected"; then
-                break
+                return 0
               fi
               if [[ "$attempt" == 45 ]]; then
                 echo "::error::Public Pages file $name failed verification at $url"
@@ -145,4 +142,8 @@ jobs:
               fi
               sleep 15
             done
-          done
+          }
+          # Keep up to four independent checks in flight. Each retains its
+          # own TTL retry budget and byte-for-byte verification.
+          export -f verify_page
+          printf '%s\n' index.html assets/favicon.png assets/devices.png assets/server-idle-dev3.json manifest-stable.json manifest-preview.json manifest-v2-stable.json manifest-v2-preview.json | xargs -n 1 -P 4 bash -eu -o pipefail -c 'verify_page "$1"' _

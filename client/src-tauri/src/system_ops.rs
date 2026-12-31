@@ -288,7 +288,7 @@ pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String 
     let state_dir = HostProcessManager::state_dir();
     let log_path = state_dir.join(filename);
     #[cfg(target_os = "windows")]
-    if filename == "host.log" && HostProcessManager::query_windows_service_status().running {
+    if filename == "host.log" && HostProcessManager::query_windows_service_status().is_ok_and(|s| s.running) {
         if let Ok(program_data) = std::env::var("ProgramData") {
             let service_log = std::path::PathBuf::from(&program_data)
                 .join("XDesk-Service-Logs")
@@ -312,42 +312,118 @@ pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String 
 }
 
 const MAX_LOG_TAIL_BYTES: usize = 256 * 1024;
+const MAX_SIDECAR_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
-// Logs can grow for the full lifetime of a running host. Read only enough
-// complete lines for the diagnostics report, even when one line is enormous.
+fn open_sidecar_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    // Serialize rotation and open so concurrent viewer launches share the new file.
+    static ROTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ROTATION.lock().unwrap_or_else(|error| error.into_inner());
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_SIDECAR_LOG_BYTES) {
+        let _ = std::fs::rename(path, path.with_extension("log.old"));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+}
+
+pub(crate) fn sidecar_stdio(filename: &str) -> (std::process::Stdio, std::process::Stdio) {
+    use std::process::Stdio;
+    let dir = HostProcessManager::state_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(file) = open_sidecar_log(&dir.join(filename)) else {
+        return (Stdio::null(), Stdio::null());
+    };
+    let stderr = file
+        .try_clone()
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    (Stdio::from(file), stderr)
+}
+
+// Scan backwards in bounded blocks. Keep bytes in natural order so split UTF-8
+// and CRLF pairs can be decoded once after locating the first requested line.
 fn read_log_tail(
     mut file: impl std::io::Read + std::io::Seek,
     limit: usize,
 ) -> std::io::Result<String> {
     use std::io::SeekFrom;
     let mut pos = file.seek(SeekFrom::End(0))?;
+    let mut remaining = limit;
     let mut block = [0u8; 8192];
-    let mut tail = Vec::with_capacity(block.len());
-    let mut breaks = 0;
-    while pos > 0 && tail.len() < MAX_LOG_TAIL_BYTES && breaks <= limit {
-        let n = pos.min(block.len() as u64) as usize;
+    let mut chunks = Vec::new();
+    let mut budget = MAX_LOG_TAIL_BYTES;
+    while pos > 0 && budget > 0 && remaining > 0 {
+        let n = pos.min(block.len().min(budget) as u64) as usize;
         pos -= n as u64;
+        budget -= n;
         file.seek(SeekFrom::Start(pos))?;
         file.read_exact(&mut block[..n])?;
-        breaks += block[..n].iter().filter(|&&b| b == b'\n').count();
-        tail.extend(block[..n].iter().rev().copied());
+        let bytes = &block[..n];
+        let mut start = 0;
+        for offset in memchr::memrchr_iter(b'\n', bytes) {
+            if chunks.is_empty() && offset + 1 == n {
+                continue;
+            }
+            remaining -= 1;
+            if remaining == 0 {
+                start = offset + 1;
+                break;
+            }
+        }
+        chunks.push(bytes[start..].to_vec());
     }
-    tail.reverse();
-    let text = String::from_utf8_lossy(&tail);
-    let mut lines: Vec<_> = text.lines().rev().take(limit).collect();
-    let truncated = pos > 0 && lines.len() > breaks.saturating_sub(text.ends_with('\n') as usize);
-    lines.reverse();
-    let mut result = lines.join("\n");
-    if truncated {
-        result.insert(0, '…');
+    let bytes = if chunks.len() == 1 {
+        chunks.pop().unwrap_or_default()
+    } else {
+        chunks.reverse();
+        chunks.concat()
+    };
+    let mut text = String::from_utf8(bytes)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+    if memchr::memchr(b'\r', text.as_bytes()).is_some() {
+        text = text.replace("\r\n", "\n");
     }
-    Ok(result)
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    if pos > 0 && remaining > 0 {
+        text.insert(0, '…');
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
 mod log_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn concurrent_sidecars_rotate_once_and_append_to_the_same_log() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("viewer.log");
+        let backup = dir.path().join("viewer.log.old");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_SIDECAR_LOG_BYTES).unwrap();
+        drop(file);
+        open_sidecar_log(&path).unwrap().write_all(b"x").unwrap();
+        assert!(!backup.exists());
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| open_sidecar_log(&path).unwrap().write_all(b"y").unwrap());
+            }
+        });
+        assert_eq!(backup.metadata().unwrap().len(), MAX_SIDECAR_LOG_BYTES + 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"yyyyyyyy");
+    }
+
+    #[test]
+    fn tail_handles_mixed_line_endings_split_across_blocks_and_invalid_bytes() {
+        let data = [b"old\r\n\xffa\r\r\n".as_slice(), &vec![b'b'; 8191]].concat();
+        let result = read_log_tail(Cursor::new(data), 2).unwrap();
+        assert_eq!(result, format!("�a\r\n{}", "b".repeat(8191)));
+    }
 
     #[test]
     fn tail_matches_lines_for_newlines_and_split_utf8() {

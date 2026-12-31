@@ -7,6 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from semver import Version
+
+from release_metadata import semver
+
 
 build_manifests = runpy.run_path(str(Path(__file__).with_name("build-update-manifests.py")))["build_manifests"]
 notes = runpy.run_path(str(Path(__file__).with_name("gen-release-notes.py")))
@@ -36,6 +40,54 @@ def release(tag, *, draft=False, bad_digest=False):
 
 
 class ManifestTests(unittest.TestCase):
+    def test_release_parser_matches_shared_semver_precedence(self):
+        cases = Path(__file__).resolve().parents[1] / "config/testdata/semver.tsv"
+        for line in cases.read_text(encoding="utf-8").splitlines():
+            left, right, expected = line.split("\t")
+            with self.subTest(left=left, right=right):
+                self.assertEqual(semver(f"v{right}"), Version.parse(right) if "+" not in right else None)
+                if expected == "invalid" or "+" in left or "+" in right:
+                    self.assertIsNone(semver(f"v{left}"))
+                else:
+                    self.assertEqual(semver(f"v{left}").compare(semver(f"v{right}")), int(expected))
+        self.assertIsNone(semver("1.2.3"))
+        self.assertIsNone(semver("v1.2.3\n"))
+
+    def test_numbered_assets_are_visible_only_to_compatible_clients(self):
+        stable = release("v0.6.1")
+        numbered = release("v0.6.2-dev.1")
+        signatures = []
+        for asset in numbered["assets"]:
+            name = asset["name"]
+            if name.startswith("xdesk-server-"):
+                prefix = "10-"
+            elif name.startswith(("SHA256SUMS", "XDesk-android-build-")):
+                prefix = "90-"
+            elif name.endswith(".apk"):
+                prefix = "04-"
+            elif name.endswith(".dmg"):
+                prefix = "02-"
+            elif name.endswith((".exe", ".msi")):
+                prefix = "01-"
+            else:
+                prefix = "03-"
+            asset["name"] = prefix + name
+            asset["browser_download_url"] = asset["browser_download_url"].removesuffix(name) + asset["name"]
+            if prefix in ("01-", "02-", "03-", "04-"):
+                signature = "91-" + asset["name"] + ".ed25519"
+                signatures.append({**asset, "name": signature,
+                                   "browser_download_url": asset["browser_download_url"].removesuffix(asset["name"]) + signature})
+        numbered["assets"].extend(signatures)
+        pages = [[stable, numbered]]
+        self.assertEqual(build_manifests(pages, REPO)["preview"][0]["tag_name"], "v0.6.1")
+        current = build_manifests(pages, REPO, allow_sorted=True)["preview"][0]
+        self.assertEqual(current["tag_name"], numbered["tag_name"])
+        self.assertEqual(current["android_version_code"], 17)
+        self.assertTrue(any(asset["name"].startswith("04-") for asset in current["assets"]))
+        numbered["assets"].remove(signatures[-1])
+        with redirect_stderr(StringIO()):
+            self.assertEqual(build_manifests(pages, REPO, allow_sorted=True)["preview"][0]["tag_name"], "v0.6.1")
+
     def test_release_comparisons_follow_channel_and_version_order(self):
         previous = notes["find_prev_tag"]
         tags = "\n".join(["v0.6.1", "v0.6.2", "v0.6.2-dev.2", "v0.6.2-dev.10", "v0.6.3-dev.1", "vbad"])

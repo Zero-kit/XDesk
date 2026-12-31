@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"xdesk/server/internal/store"
 )
 
 func androidTestRelease() catalogRelease {
@@ -28,6 +30,40 @@ func TestResolveUpdateTargetVersionedAndroidPlatform(t *testing.T) {
 		if !ok || target.AssetName != apk.Name || target.AssetURL != apk.URL || target.BuildCode != 42 ||
 			target.SHA256 != strings.Repeat("a", 64) || target.Version != "1.2.3" {
 			t.Errorf("resolve %q: asset=%q build=%d ok=%v", platform, target.AssetName, target.BuildCode, ok)
+		}
+	}
+}
+
+func TestResolveUpdateTargetSortedAndroidAssets(t *testing.T) {
+	release := androidTestRelease()
+	legacy := release.Assets[0]
+	release.Assets[0].Name = "04-" + legacy.Name
+	release.Assets[0].URL = strings.TrimSuffix(legacy.URL, legacy.Name) + release.Assets[0].Name
+	release.Assets[1].Name = "90-" + release.Assets[1].Name
+	catalog := releaseCatalog{Schema: 1, Releases: []catalogRelease{release}}
+	target, ok := resolveUpdateTarget(catalog, "stable", "android", "")
+	if !ok || target.AssetName != release.Assets[0].Name || target.BuildCode != 42 {
+		t.Fatalf("sorted Android target: %+v, ok=%v", target, ok)
+	}
+	catalog.Releases[0].Assets = append(catalog.Releases[0].Assets, legacy)
+	if _, ok := resolveUpdateTarget(catalog, "stable", "android", ""); ok {
+		t.Fatal("accepted two Android APKs in one release")
+	}
+}
+
+func TestDevicesThatMissedBridgeReceiveLegacyUpdateTask(t *testing.T) {
+	bridge := androidTestRelease()
+	sorted := androidTestRelease()
+	sorted.Tag = "v1.2.4"
+	sorted.Assets[0].Name = "04-XDesk-android-v1.2.4.apk"
+	sorted.Assets[0].URL = releaseDownloadBase + sorted.Tag + "/" + sorted.Assets[0].Name
+	sorted.Assets[1].Name = "90-" + sorted.Assets[1].Name
+	catalog := releaseCatalog{Schema: 1, Releases: []catalogRelease{sorted, bridge}}
+	for installed, want := range map[string]string{"1.2.2": "1.2.3", "1.2.3": "1.2.4", "": "1.2.3"} {
+		policy := store.DeviceUpdatePolicy{Version: installed, Effective: "stable"}
+		target, ok := resolveUpdateTarget(catalogForDevice(catalog, policy), "stable", "android", "")
+		if !ok || target.Version != want {
+			t.Fatalf("installed %q: got %q, want %q, ok=%v", installed, target.Version, want, ok)
 		}
 	}
 }

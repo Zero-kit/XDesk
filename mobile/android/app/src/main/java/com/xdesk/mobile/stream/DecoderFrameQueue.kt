@@ -5,45 +5,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-internal enum class FrameKind { DELTA, CONFIG, KEY }
+internal enum class FrameKind {
+    DELTA, CONFIG, KEY;
+
+    companion object {
+        fun fromBridge(value: Int): FrameKind = when (value) {
+            1 -> CONFIG
+            2 -> KEY
+            else -> DELTA
+        }
+    }
+}
 
 internal class EncodedFrame(
     val data: ByteArray,
     val mime: String,
-    av1Key: Boolean = false,
+    val kind: FrameKind = FrameKind.DELTA,
     val hdr10: Boolean = false,
     val routeId: Long = 0L,
     val receivedUs: Long = System.nanoTime() / 1000L,
-) {
-    val kind = when (mime) {
-        AV1_MIME -> if (av1Key) FrameKind.KEY else FrameKind.DELTA
-        "video/hevc" -> annexBKind(data, hevc = true)
-        else -> annexBKind(data, hevc = false)
-    }
-
-    // Both Annex B start codes end with 00 00 01. Parameter sets can be
-    // delivered separately and must not unblock dependent frames on their own.
-    private fun annexBKind(data: ByteArray, hevc: Boolean): FrameKind {
-        var result = FrameKind.DELTA
-        for (i in 3 until data.size) {
-            if (data[i - 1] != 1.toByte() || data[i - 2] != 0.toByte() || data[i - 3] != 0.toByte()) continue
-            if (hevc) {
-                when ((data[i].toInt() ushr 1) and 63) {
-                    in 16..21 -> return FrameKind.KEY
-                    in 32..34 -> result = FrameKind.CONFIG
-                    in 0..15 -> return FrameKind.DELTA
-                }
-            } else {
-                when (data[i].toInt() and 31) {
-                    5 -> return FrameKind.KEY
-                    7, 8 -> result = FrameKind.CONFIG
-                    in 1..4 -> return FrameKind.DELTA
-                }
-            }
-        }
-        return result
-    }
-}
+)
 
 // MediaCodec echoes the queue-entry timestamp. Exclude time in the network
 // and ignore vendor timestamps outside the local decoder's recovery window.

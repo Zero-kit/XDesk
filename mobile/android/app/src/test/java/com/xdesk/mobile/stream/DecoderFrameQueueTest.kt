@@ -9,11 +9,11 @@ import org.junit.Test
 
 class DecoderFrameQueueTest {
     private fun frame(key: Boolean = false) =
-        EncodedFrame(byteArrayOf(0, 0, 1, if (key) 0x65 else 0x41, 1), "video/avc")
+        EncodedFrame(byteArrayOf(0, 0, 1, if (key) 0x65 else 0x41, 1), "video/avc", if (key) FrameKind.KEY else FrameKind.DELTA)
     private val queue = DecoderFrameQueue()
 
     @Test fun droppedCountsOnlyPicturesOnTheSameRouteAndIsConsumedOnce() {
-        val key = EncodedFrame(frame(true).data, "video/avc", routeId = 10)
+        val key = EncodedFrame(frame(true).data, "video/avc", FrameKind.KEY, routeId = 10)
         val delta = EncodedFrame(frame().data, "video/avc", routeId = 10)
         queue.offer(key)
         repeat(4) { queue.offer(delta) }
@@ -23,7 +23,7 @@ class DecoderFrameQueueTest {
         queue.offer(key)
         assertEquals(3L, queue.takeDropped(10))
         queue.inputDropped(10)
-        queue.offer(EncodedFrame(frame(true).data, "video/avc", routeId = 11))
+        queue.offer(EncodedFrame(frame(true).data, "video/avc", FrameKind.KEY, routeId = 11))
         assertEquals(0L, queue.takeDropped(11))
     }
 
@@ -39,10 +39,10 @@ class DecoderFrameQueueTest {
 
     @Test fun newRouteEvictsOldConfigAndDelayedFramesBeforePlayback() {
         val config = byteArrayOf(0, 0, 1, 0x67, 1)
-        val delayed = EncodedFrame(frame(true).data, "video/avc", routeId = 10)
-        queue.offer(EncodedFrame(config, "video/avc", routeId = 10))
+        val delayed = EncodedFrame(frame(true).data, "video/avc", FrameKind.KEY, routeId = 10)
+        queue.offer(EncodedFrame(config, "video/avc", FrameKind.CONFIG, routeId = 10))
         queue.offer(delayed)
-        val fresh = EncodedFrame(frame(true).data, "video/avc", routeId = 11)
+        val fresh = EncodedFrame(frame(true).data, "video/avc", FrameKind.KEY, routeId = 11)
         queue.offer(fresh)
         queue.offer(delayed)
         assertEquals(11L, queue.routeId)
@@ -72,11 +72,11 @@ class DecoderFrameQueueTest {
 
     @Test fun returningToRelayDoesNotReuseTheDirectReferenceChain() {
         val key = frame(true).data
-        queue.offer(EncodedFrame(key, "video/avc", routeId = 2))
+        queue.offer(EncodedFrame(key, "video/avc", FrameKind.KEY, routeId = 2))
         queue.offer(EncodedFrame(frame().data, "video/avc", routeId = 3))
         assertNull(queue.poll(0))
         assertTrue(queue.needsKeyframe(0))
-        val resumed = EncodedFrame(key, "video/avc", routeId = 3)
+        val resumed = EncodedFrame(key, "video/avc", FrameKind.KEY, routeId = 3)
         queue.offer(resumed)
         assertFalse(queue.needsKeyframe(1000))
         assertSame(resumed, queue.poll(0))
@@ -147,9 +147,9 @@ class DecoderFrameQueueTest {
     }
 
     @Test fun separateH265HeadersDoNotEndRecoveryButAnIdrDoes() {
-        val config = EncodedFrame(byteArrayOf(0, 0, 0, 1, 0x40, 1), "video/hevc")
+        val config = EncodedFrame(byteArrayOf(0, 0, 0, 1, 0x40, 1), "video/hevc", FrameKind.CONFIG)
         val delta = EncodedFrame(byteArrayOf(0, 0, 1, 0x02, 1), "video/hevc")
-        val idr = EncodedFrame(byteArrayOf(0, 0, 1, 0x26, 1), "video/hevc")
+        val idr = EncodedFrame(byteArrayOf(0, 0, 1, 0x26, 1), "video/hevc", FrameKind.KEY)
         queue.inputDropped()
         queue.offer(config)
         queue.offer(delta)
@@ -160,17 +160,16 @@ class DecoderFrameQueueTest {
         listOf(config, idr, delta).forEach { assertSame(it, queue.poll(0)) }
     }
 
-    @Test fun classifiesCombinedParameterSetsAndPictureByThePicture() {
-        val headers = byteArrayOf(0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 1)
-        assertEquals(FrameKind.CONFIG, EncodedFrame(headers, "video/avc").kind)
-        assertEquals(FrameKind.KEY, EncodedFrame(headers + frame(true).data, "video/avc").kind)
-        assertEquals(FrameKind.DELTA, EncodedFrame(headers + frame().data, "video/avc").kind)
-        assertEquals(FrameKind.DELTA, EncodedFrame(byteArrayOf(0, 0, 1), "video/avc").kind)
+    @Test fun bridgeKindRecognizesOnlyKnownFrameKinds() {
+        assertEquals(FrameKind.DELTA, FrameKind.fromBridge(0))
+        assertEquals(FrameKind.CONFIG, FrameKind.fromBridge(1))
+        assertEquals(FrameKind.KEY, FrameKind.fromBridge(2))
+        assertEquals(FrameKind.DELTA, FrameKind.fromBridge(3))
     }
 
     @Test fun fullQueueRetainsSplitHevcParameterSetsBeforePicture() {
         val accessUnit = listOf(32, 33, 34, 19).map {
-            EncodedFrame(byteArrayOf(0, 0, 1, (it shl 1).toByte(), 1), "video/hevc")
+            EncodedFrame(byteArrayOf(0, 0, 1, (it shl 1).toByte(), 1), "video/hevc", if (it == 19) FrameKind.KEY else FrameKind.CONFIG)
         }
         accessUnit.forEach(queue::offer)
         accessUnit.forEach { assertSame(it, queue.poll(0)) }
@@ -179,7 +178,7 @@ class DecoderFrameQueueTest {
 
     @Test fun av1DropsDependentFramesAfterOverloadUntilDecodableKey() {
         val delta = EncodedFrame(byteArrayOf(1), AV1_MIME)
-        val key = EncodedFrame(byteArrayOf(2), AV1_MIME, av1Key = true)
+        val key = EncodedFrame(byteArrayOf(2), AV1_MIME, FrameKind.KEY)
         repeat(4) { queue.offer(delta) }
         assertTrue(queue.needsKeyframe(0))
         repeat(3) { assertSame(delta, queue.poll(0)) }

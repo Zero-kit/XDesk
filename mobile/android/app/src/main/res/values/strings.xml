@@ -220,7 +220,14 @@
     <string name="remote_shutdown">"Remote shutdown"</string>
     <string name="update_device">"Update device"</string>
     <string name="remove_device">"Remove device"</string>
-    <string name="audit_csv_header">"Time,Event type,Source device,Target device,Details,Remote IP"</string>
+    <string-array name="audit_csv_header">
+        <item>Time</item>
+        <item>Event type</item>
+        <item>Source device</item>
+        <item>Target device</item>
+        <item>Details</item>
+        <item>Remote IP</item>
+    </string-array>
     <string name="export_audit_log_as_csv">"Export audit log as CSV"</string>
     <string name="export_failed">"Export failed"</string>
     <string name="audit_log">"Audit log"</string>

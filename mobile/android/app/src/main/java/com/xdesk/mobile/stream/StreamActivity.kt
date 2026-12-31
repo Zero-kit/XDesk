@@ -740,9 +740,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             mainHandler.post { if (streamSession.isSessionCurrent(generation)) update() }
         }
         streamSession.open(cfg, object : Listener {
-            override fun onVideoFrame(data: ByteArray?, codec: String?, av1Key: Boolean, hdr10: Boolean, routeId: Long) {
+            override fun onVideoFrame(data: ByteArray?, codec: String?, kind: Int, hdr10: Boolean, routeId: Long) {
                 if (streamSession.isSessionCurrent(generation) && data != null && data.isNotEmpty()) {
-                    streamSession.decode(data, codec ?: "h264", av1Key, hdr10, routeId)
+                    streamSession.decode(data, codec ?: "h264", kind, hdr10, routeId)
                 }
             }
 

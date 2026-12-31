@@ -219,7 +219,14 @@
     <string name="remote_shutdown">"远程关机"</string>
     <string name="update_device">"更新设备"</string>
     <string name="remove_device">"移除设备"</string>
-    <string name="audit_csv_header">"时间,事件类型,来源设备,目标设备,详情,远程IP"</string>
+    <string-array name="audit_csv_header">
+        <item>时间</item>
+        <item>事件类型</item>
+        <item>来源设备</item>
+        <item>目标设备</item>
+        <item>详情</item>
+        <item>远程IP</item>
+    </string-array>
     <string name="export_audit_log_as_csv">"导出审计日志 CSV"</string>
     <string name="export_failed">"导出失败"</string>
     <string name="audit_log">"审计日志"</string>

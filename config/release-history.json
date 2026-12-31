@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.4-dev.8",
+    "changes": [
+      "修正 Windows 和 macOS 被控端的 SDR 色彩转换与编码标记，改善暗部、高光和中灰显示。建议两端同时更新。",
+      "修正 Linux 串流的色彩矩阵和范围处理。Android 投屏优先使用 BT.709 限幅，编码器拒绝时保留原配置回退。",
+      "调整 macOS 和 Windows 原生 Viewer 状态栏的左右间距，为信息图标保留独立空间，长文本自动截断。",
+      "补充 40 格色卡对照记录。协议、权限和数据库结构不变，Android 构建号为 55。"
+    ],
+    "summaryEn": "Corrects SDR capture and encoding on Windows and macOS, improves Linux color conversion, and requests limited-range BT.709 for Android screen sharing with a fallback for unsupported encoders. Native macOS and Windows viewers now reserve room for the info icon and truncate long status text. Includes 40-patch color measurements. No changes to the protocol, permissions or database schema. Android build 55."
+  },
+  {
     "version": "0.6.4-dev.7",
     "changes": [
       "独立终端、文件管理和工作台分别维持信令与中继连接，降低空闲断线风险。连接中断后不重放命令。服务端记录授权结束原因。",

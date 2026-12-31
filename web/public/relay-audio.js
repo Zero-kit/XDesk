@@ -19,11 +19,21 @@ class XDeskPcmProcessor extends AudioWorkletProcessor {
         const keep = Math.min(queued, 1920, 6144 - n);
         this.readIdx = (this.writeIdx - keep) & this.mask;
       }
-      for (let i = start; i < l.length; i++) {
-        this.left[this.writeIdx] = l[i];
-        this.right[this.writeIdx] = rr[i] ?? l[i];
-        this.writeIdx = (this.writeIdx + 1) & this.mask;
+      // Most packets fit in a contiguous span. Keep short right channels and
+      // wrapped writes on the per-sample path to avoid allocating views.
+      let write = this.writeIdx;
+      if (start === 0 && rr.length === n && write + n <= this.cap) {
+        this.left.set(l, write);
+        this.right.set(rr, write);
+        write = (write + n) & this.mask;
+      } else {
+        for (let i = start; i < l.length; i++) {
+          this.left[write] = l[i];
+          this.right[write] = rr[i] ?? l[i];
+          write = (write + 1) & this.mask;
+        }
       }
+      this.writeIdx = write;
     };
   }
   process(_inputs, outputs) {
@@ -40,24 +50,21 @@ class XDeskPcmProcessor extends AudioWorkletProcessor {
       }
       this.primed = true;
     }
-    if (avail < outL.length) {
-      this.primed = false;
-      for (let i = 0; i < outL.length; i++) {
-        if (this.readIdx !== this.writeIdx) {
-          outL[i] = this.left[this.readIdx];
-          if (outR) outR[i] = this.right[this.readIdx];
-          this.readIdx = (this.readIdx + 1) & this.mask;
-        } else {
-          outL[i] = 0;
-          if (outR) outR[i] = 0;
-        }
-      }
-      return true;
+    const count = Math.min(avail, outL.length);
+    const read = this.readIdx;
+    const mask = this.mask;
+    const left = this.left;
+    const right = this.right;
+    for (let i = 0; i < count; i++) {
+      const position = (read + i) & mask;
+      outL[i] = left[position];
+      if (outR) outR[i] = right[position];
     }
-    for (let i = 0; i < outL.length; i++) {
-      outL[i] = this.left[this.readIdx];
-      if (outR) outR[i] = this.right[this.readIdx];
-      this.readIdx = (this.readIdx + 1) & this.mask;
+    this.readIdx = (read + count) & mask;
+    if (count < outL.length) {
+      this.primed = false;
+      outL.fill(0, count);
+      if (outR) outR.fill(0, count);
     }
     return true;
   }

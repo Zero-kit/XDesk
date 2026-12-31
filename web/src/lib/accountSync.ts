@@ -31,10 +31,12 @@ type Session = {
   key: string;
   api: SyncAPI;
   confirmed: AccountSnapshot;
+  serialized?: string;
   pending: Change[];
   known: number;
   loaded: boolean;
   fetching: boolean;
+  refreshQueued: boolean;
   timer?: number;
   writes: Promise<void>;
   error: string;
@@ -51,33 +53,42 @@ export function subscribeAccountSync(notify: () => void) {
   return () => window.removeEventListener(accountSyncEvent, notify);
 }
 
-function readCache(key: string): AccountSnapshot | undefined {
+function parseCache(raw: string | null): AccountSnapshot | undefined {
   try {
-    const cached = JSON.parse(localStorage.getItem(key) ?? "null") as AccountSnapshot | null;
+    const cached = JSON.parse(raw ?? "null") as AccountSnapshot | null;
     if (cached && Number.isSafeInteger(cached.sync_rev) && cached.sync_rev >= 0 &&
       cached.preferences && Array.isArray(cached.device_preferences) &&
       (cached.port_forward_rules === undefined || (Array.isArray(cached.port_forward_rules) &&
         cached.port_forward_rules.every(rule => rule?.protocol === "tcp" || rule?.protocol === "udp")))) return cached;
-  } catch { /* A blocked store still supports live synchronization. */ }
+  } catch { /* Discard malformed snapshots. */ }
+}
+
+function readCache(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch { return null; }
 }
 
 export function openAccountSync(server: string, userId: string, api: SyncAPI) {
   const key = "xdesk.account-sync." + accountScope(server, userId);
-  const cached = readCache(key);
+  const raw = readCache(key);
+  const cached = parseCache(raw);
   if (active) {
     window.clearTimeout(active.timer);
     active.controller.abort();
   }
   const current: Session = {
-    key, api, confirmed: cached ?? empty(), pending: [], known: cached?.sync_rev ?? -1,
-    loaded: Boolean(cached), fetching: false, writes: Promise.resolve(), error: "",
+    key, api, confirmed: cached ?? empty(), serialized: cached ? raw ?? undefined : undefined,
+    pending: [], known: cached?.sync_rev ?? -1,
+    loaded: Boolean(cached), fetching: false, refreshQueued: false, writes: Promise.resolve(), error: "",
     fetchError: "", retryDelay: 0, retryAt: 0, controller: new AbortController(),
   };
   active = current;
   const onStorage = (event: StorageEvent) => {
     if (active !== current || event.key !== key) return;
-    const next = readCache(key);
-    if (next && next.sync_rev > current.confirmed.sync_rev) applySnapshot(current, next);
+    const raw = readCache(key);
+    const next = parseCache(raw);
+    if (next && next.sync_rev > current.confirmed.sync_rev) applySnapshot(current, next, raw ?? undefined);
   };
   window.addEventListener("storage", onStorage);
   publish();
@@ -95,54 +106,68 @@ export function openAccountSync(server: string, userId: string, api: SyncAPI) {
 
 export const accountScope = (server: string, userId: string) => JSON.stringify([server.replace(/\/+$/, ""), userId]);
 
-function applySnapshot(current: Session, next: AccountSnapshot) {
+function applySnapshot(current: Session, next: AccountSnapshot, serialized = JSON.stringify(next), notify = false) {
   if (next.sync_rev < current.confirmed.sync_rev) return;
+  const pending = current.pending.filter(change => change.committed === undefined || change.committed > next.sync_rev);
+  // A cached snapshot from an older client may omit fields even at the same revision.
+  if (!notify && next.sync_rev === current.confirmed.sync_rev && pending.length === current.pending.length &&
+      current.serialized === serialized) return;
+  current.serialized = serialized;
   current.confirmed = next;
   current.known = Math.max(current.known, next.sync_rev);
-  current.pending = current.pending.filter(change => change.committed === undefined || change.committed > next.sync_rev);
+  current.pending = pending;
   current.loaded = true;
   publish();
 }
 
 function schedule(current: Session) {
   if (active !== current) return;
-  window.clearTimeout(current.timer);
-  current.timer = window.setTimeout(() => void refresh(current), Math.max(80, current.retryAt - Date.now()));
+  if (current.fetching) {
+    current.refreshQueued = true;
+    return;
+  }
+  if (current.timer !== undefined) return;
+  current.timer = window.setTimeout(() => {
+    current.timer = undefined;
+    void refresh(current);
+  }, Math.max(80, current.retryAt - Date.now()));
 }
 
 async function refresh(current: Session) {
   if (active !== current || current.fetching) return;
   const wanted = current.known;
   current.fetching = true;
-  let failed = false;
+  current.refreshQueued = false;
+  let retry = false;
   try {
     const next = await current.api.fetch(current.controller.signal);
     if (active !== current) return;
     const hadFetchError = Boolean(current.fetchError);
     current.fetchError = "";
-    current.retryDelay = 0;
-    current.retryAt = 0;
+    retry = next.sync_rev < wanted && wanted > current.confirmed.sync_rev;
     if (next.sync_rev < current.confirmed.sync_rev) {
       if (hadFetchError) publish();
       return;
     }
-    applySnapshot(current, next);
+    const serialized = JSON.stringify(next);
+    applySnapshot(current, next, serialized, hadFetchError);
     try {
-      if ((readCache(current.key)?.sync_rev ?? -1) <= next.sync_rev) {
-        localStorage.setItem(current.key, JSON.stringify(next));
+      const raw = localStorage.getItem(current.key);
+      if (raw !== serialized && (parseCache(raw)?.sync_rev ?? -1) <= next.sync_rev) {
+        localStorage.setItem(current.key, serialized);
       }
     } catch { /* Keep the in-memory snapshot. */ }
   } catch (error) {
     if (active !== current) return;
-    failed = true;
+    retry = true;
     current.fetchError = error instanceof Error ? error.message : String(error);
-    current.retryDelay = Math.min(30_000, current.retryDelay ? current.retryDelay * 2 : 1000);
-    current.retryAt = Date.now() + current.retryDelay;
     current.loaded = true;
     publish();
   } finally {
     current.fetching = false;
-    if (active === current && (failed || (current.known > wanted && current.known > current.confirmed.sync_rev))) schedule(current);
+    current.retryDelay = retry ? Math.min(30_000, current.retryDelay ? current.retryDelay * 2 : 1000) : 0;
+    current.retryAt = Date.now() + current.retryDelay;
+    if (retry || current.refreshQueued || current.known > current.confirmed.sync_rev) schedule(current);
   }
 }
 
@@ -151,6 +176,7 @@ export function refreshAccountSync(revision?: number) {
   if (revision !== undefined) {
     if (revision <= active.confirmed.sync_rev) return;
     active.known = Math.max(active.known, revision);
+    if (active.fetching) return;
   }
   schedule(active);
 }

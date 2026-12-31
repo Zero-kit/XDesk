@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Button } from "./ui";
 import { tr, languageSnapshot, subscribeLanguage } from "../i18n";
 import { invokeTauriStrict } from "../lib/platform";
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { followBadgeAppearance } from "../lib/badgeAppearance";
 
 type Session = { peer: string; session: string; source: string };
@@ -18,22 +19,19 @@ export function HostSessionsBadge() {
   useSyncExternalStore(subscribeLanguage, languageSnapshot);
   useEffect(followBadgeAppearance, []);
 
-  useEffect(() => {
-    let live = true;
-    let timer = 0;
-    const refresh = async () => {
-      try {
-        const next = await invokeTauriStrict<Session[]>("list_host_sessions");
-        if (live) setSessions(next);
-      } catch {
-        // Keep the last confirmed sessions during a temporary query failure.
-      } finally {
-        if (live) timer = window.setTimeout(refresh, 500);
-      }
-    };
-    void refresh();
-    return () => { live = false; window.clearTimeout(timer); };
+  const readSessions = useCallback(async (signal: AbortSignal) => {
+    try {
+      const next = await invokeTauriStrict<Session[]>("list_host_sessions");
+      if (!signal.aborted) setSessions(previous => {
+        const unchanged = previous.length === next.length && previous.every((item, index) =>
+          item.peer === next[index].peer && item.session === next[index].session && item.source === next[index].source);
+        return unchanged ? previous : next;
+      });
+    } catch {
+      // Keep the last confirmed sessions during a temporary query failure.
+    }
   }, []);
+  useVisiblePoll(true, 10_000, readSessions, "xdesk-host-sessions-changed");
 
   const rows = Math.min(3, sessions.length);
   useEffect(() => {

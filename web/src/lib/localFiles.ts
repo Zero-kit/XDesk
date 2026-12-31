@@ -1,14 +1,8 @@
 import { invokeTauriStrict as invoke, isTauriRuntime } from "./platform.ts";
 import type { UploadFile } from "./transfers.ts";
+import { downloadChunks, type DownloadData } from "./downloadStore.ts";
 import { LOCAL_FILE_BLOCK_BYTES as block } from "./product.ts";
-
-function encodeLocalBlock(data: Uint8Array): string {
-  let binary = "";
-  for (let offset = 0; offset < data.length; offset += 8192) {
-    binary += String.fromCharCode(...data.subarray(offset, offset + 8192));
-  }
-  return btoa(binary);
-}
+import { encodeBase64 } from "./base64.ts";
 
 export class ArchiveError extends Error {
   constructor(readonly key: "archiveTooLarge" | "archiveInvalid" | "archiveChanged" | "archiveStorage") {
@@ -32,7 +26,7 @@ export interface LocalFolder {
   list(signal?: AbortSignal): Promise<LocalItem[]>;
   child(name: string): Promise<LocalFolder>;
   file(item: LocalItem): Promise<UploadFile>;
-  save(name: string, chunks: readonly Uint8Array[], signal: AbortSignal): Promise<void>;
+  save(name: string, chunks: DownloadData, signal: AbortSignal): Promise<void>;
 }
 
 interface FolderInfo {
@@ -119,11 +113,26 @@ function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
     },
     async save(name, chunks, signal) {
       const key = await invoke<string>("local_begin", { ...args, name });
+      let binary = true;
+      let offset = 0;
+      const append = async (bytes: Uint8Array) => {
+        signal.throwIfAborted();
+        if (binary) {
+          binary = (await invoke<boolean>("local_append", bytes, { headers: {
+            "x-xdesk-file-grant": String(id), "x-xdesk-file-key": key, "x-xdesk-file-offset": String(offset),
+          } })) !== false;
+        }
+        if (!binary) {
+          signal.throwIfAborted();
+          await invoke("local_append", { id, key, offset, data: encodeBase64(bytes) });
+        }
+        offset += bytes.length;
+      };
       let commit = false;
       try {
         const buffer = new Uint8Array(block);
         let filled = 0;
-        for (const chunk of chunks) {
+        for await (const chunk of downloadChunks(chunks, signal)) {
           for (let offset = 0; offset < chunk.length;) {
             signal.throwIfAborted();
             const count = Math.min(buffer.length - filled, chunk.length - offset);
@@ -131,14 +140,14 @@ function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
             filled += count;
             offset += count;
             if (filled === buffer.length) {
-              await invoke("local_append", { id, key, data: encodeLocalBlock(buffer) });
+              await append(buffer);
               filled = 0;
             }
           }
         }
         if (filled) {
           signal.throwIfAborted();
-          await invoke("local_append", { id, key, data: encodeLocalBlock(buffer.subarray(0, filled)) });
+          await append(buffer.subarray(0, filled));
         }
         signal.throwIfAborted();
         commit = true;
@@ -198,7 +207,7 @@ function browserFolder(dir: FileSystemDirectoryHandle, path: string): LocalFolde
   };
 }
 
-async function saveBrowserDownload(dir: FileSystemDirectoryHandle, name: string, chunks: readonly Uint8Array[], signal: AbortSignal) {
+async function saveBrowserDownload(dir: FileSystemDirectoryHandle, name: string, chunks: DownloadData, signal: AbortSignal) {
   if (!name || name === "." || name === ".." || /[\\/]/.test(name)) throw Error();
   const dot = name.lastIndexOf(".");
   const stem = dot > 0 ? name.slice(0, dot) : name;
@@ -220,7 +229,7 @@ async function saveBrowserDownload(dir: FileSystemDirectoryHandle, name: string,
     try {
       signal.throwIfAborted();
       stream = await handle.createWritable();
-      for (const chunk of chunks) {
+      for await (const chunk of downloadChunks(chunks, signal)) {
         signal.throwIfAborted();
         await stream.write(chunk as BufferSource);
       }

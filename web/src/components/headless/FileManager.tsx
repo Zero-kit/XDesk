@@ -19,6 +19,8 @@ interface ManagerProps {
 type Pane = "local" | "remote";
 type Drag = { side: "local"; item: LocalItem } | { side: "remote"; entry: FileEntry };
 
+const fileNames = new Intl.Collator(undefined, { numeric: true });
+
 const shortcuts = [
   ["home", "home", House],
   ["desktop", "localDesktop", Monitor],
@@ -85,7 +87,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
           setItems(
             entries.sort(
               (a, b) =>
-                Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, undefined, { numeric: true }),
+                Number(b.is_dir) - Number(a.is_dir) || fileNames.compare(a.name, b.name),
             ),
           );
       })

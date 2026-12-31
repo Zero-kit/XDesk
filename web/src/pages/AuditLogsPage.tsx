@@ -1,6 +1,7 @@
 import { forwardError, forwardTarget } from "../lib/portForward";
 import { tr, locale } from "../i18n/index.ts";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer, useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowRight,
   ChevronRight,
@@ -269,11 +270,23 @@ const ACTION_META: Record<
   },
 };
 
-const AuditRow = memo(function AuditRow({ item, detail, time }: {
+const AuditRow = memo(function AuditRow({ item, detail, time, expanded }: {
   item: AuditLog;
   detail: string;
   time: Intl.DateTimeFormat;
+  expanded: Set<number>;
 }) {
+  const details = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    const element = details.current;
+    if (!element) return;
+    element.open = expanded.has(item.id);
+    // A fast scroll may unmount the row before the browser delivers "toggle".
+    return () => {
+      if (element.open) expanded.add(item.id);
+      else expanded.delete(item.id);
+    };
+  }, [expanded, item.id, detail]);
   const meta = ACTION_META[item.action] ?? {
     label: item.action,
     category: "device" as const,
@@ -282,7 +295,7 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
   };
   return (
     <div
-      className="audit-row [content-visibility:auto] [contain-intrinsic-size:auto_48px] text-[13px] hover:bg-muted/40 transition-colors"
+      className="audit-row border-t border-border/70 text-[13px] hover:bg-muted/40 transition-colors"
     >
       <span className="font-mono tabular-nums text-xs text-muted-foreground">
         {item.created_at ? time.format(item.created_at * 1000) : "—"}
@@ -310,7 +323,7 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
       </div>
       <div className="text-xs text-muted-foreground">
         {detail && (
-          <details className="group">
+          <details ref={details} className="group">
             <summary
               className="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden"
             >
@@ -328,6 +341,73 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
     </div>
   );
 });
+
+function AuditRows({ rows, time }: {
+  rows: { item: AuditLog; detail: string }[];
+  time: Intl.DateTimeFormat;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const expanded = useRef(new Set<number>());
+  const [viewport, setViewport] = useState<{ container: HTMLElement | null; margin: number; width: number }>();
+  const virtual = rows.length > 80;
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element || !virtual) return;
+    const shell = element.closest<HTMLElement>("[data-page-scroll]");
+    const measure = () => {
+      const container = shell && getComputedStyle(shell).overflowY === "auto" ? shell : null;
+      const margin = element.getBoundingClientRect().top + (container
+        ? container.scrollTop - container.getBoundingClientRect().top : window.scrollY);
+      const width = element.clientWidth;
+      setViewport(old => old?.container === container && old.margin === margin && old.width === width
+        ? old : { container, margin, width });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element.closest("main") ?? element.closest(".audit-page")!);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [virtual]);
+  const getItemKey = useCallback((index: number) => rows[index].item.id, [rows]);
+  const options = {
+    count: rows.length,
+    getItemKey,
+    estimateSize: () => (viewport?.width ?? 0) < 820 ? 120 : 48,
+    scrollMargin: viewport?.margin ?? 0,
+    overscan: 6,
+  };
+  // AppShell scrolls its content pane on desktop and the document on mobile.
+  const pane = useVirtualizer({
+    ...options, enabled: virtual && !!viewport?.container,
+    getScrollElement: () => viewport?.container ?? null,
+  });
+  const page = useWindowVirtualizer({ ...options, enabled: virtual && viewport?.container === null });
+  const scroller = viewport?.container ? pane : page;
+  useLayoutEffect(() => {
+    if (virtual) scroller.measure();
+  }, [scroller, virtual, viewport?.width]);
+  if (!virtual) return <>{rows.map(({ item, detail }) =>
+    <AuditRow key={item.id} item={item} detail={detail} time={time} expanded={expanded.current} />)}</>;
+  const visible = scroller.getVirtualItems();
+  const offset = (visible[0]?.start ?? options.scrollMargin) - options.scrollMargin;
+  return (
+    <div ref={list} style={{ height: scroller.getTotalSize() }}>
+      <div style={{ transform: `translateY(${offset}px)` }}>
+        {visible.map(({ index, key }) => {
+          const { item, detail } = rows[index];
+          return (
+            <div key={key} ref={scroller.measureElement} data-index={index}>
+              <AuditRow item={item} detail={detail} time={time} expanded={expanded.current} />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export function AuditLogsPage() {
   const language = locale();
@@ -403,7 +483,7 @@ export function AuditLogsPage() {
       const text = /^[=+@-]/.test(v.trimStart()) ? "'" + v : v;
       return `"${text.replace(/"/g, '""')}"`;
     };
-    const header = [tr("time"), tr("eventType"), tr("sourceDevice"), tr("targetDevice"), tr("details"), tr("remoteIp")].join(",");
+    const header = [tr("time"), tr("eventType"), tr("sourceDevice"), tr("targetDevice"), tr("details"), tr("remoteIp")].map(esc).join(",");
     const timestamp = new Intl.DateTimeFormat(language, { dateStyle: "short", timeStyle: "medium" });
     const rows = filtered.map(({ item, detail }) => {
       const label = ACTION_META[item.action]?.label || item.action;
@@ -507,7 +587,7 @@ export function AuditLogsPage() {
           </div>
         )}
         {filtered.length > 0 && (
-          <div className="divide-y divide-border/70">
+          <div>
             <div className="audit-row audit-head sticky top-0 z-10 border-b border-border bg-card text-xs font-medium text-muted-foreground">
               <span>{tr("time")}</span>
               <span>{tr("event")}</span>
@@ -515,7 +595,7 @@ export function AuditLogsPage() {
               <span>{tr("details")}</span>
               <span>IP</span>
             </div>
-            {filtered.map(({ item, detail }) => <AuditRow key={item.id} item={item} detail={detail} time={time} />)}
+            <AuditRows rows={filtered} time={time} />
           </div>
         )}
       </Card>

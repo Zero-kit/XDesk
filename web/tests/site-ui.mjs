@@ -32,6 +32,7 @@ try {
     if (pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
     if (pathname === "/assets/devices.png") return route.fulfill({ path: "../docs/media/devices-v0.6.1.png" });
     if (pathname.endsWith(".png")) return route.fulfill({ path: "public/favicon.png" });
+    if (pathname.startsWith("/manifest-v2-")) return route.fulfill({ status: 404 });
     if (pathname === "/manifest-stable.json") return route.fulfill({ json: catalog("v1.2.3", false) });
     if (pathname === "/manifest-preview.json") {
       return route.fulfill({ json: catalog("v1.2.4-dev.20261227.0123456789abcdef0123456789abcdef", true) });

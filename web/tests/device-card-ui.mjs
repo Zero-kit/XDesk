@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { buildFixture, launchBrowser, productionCSS } from "./ui-fixture.mjs";
 
 const css = productionCSS();
-const deviceName = "ONEXPLAYER-EngineeringWorkstation-EastLab-BuildMachine-0123456789";
+const deviceName = "WIN-LAB-01-EngineeringWorkstation-EastLab-BuildMachine-0123456789";
 const fixture = await buildFixture(`
     import { useState } from "react";
     import { DevicesPage } from "./src/pages/DevicesPage";
@@ -24,8 +24,8 @@ const fixture = await buildFixture(`
       },
     });
     const queue = {
-      tasks: [{ id: "file", name: "test.txt", source: {path: "/test.txt"}, state: "transferring", bytes: 512, total: 1024 }],
-      limit: 0, finished: () => false, setRate() {},
+      tasks: [{ id: "file", name: "test.txt", source: {path: "/test.txt"}, state: "completed" }],
+      limit: 0, finished: () => true, setRate() {},
     };
     const device = {
       id: "remote", name: "${deviceName}", os: "darwin",

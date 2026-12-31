@@ -62,7 +62,7 @@ function validInventory(data: Inventory, expected?: string) {
     && isVersion(data.version) && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(data.version)
     && (!expected || data.version === expected.replace(/^v/, ""))
     && Array.isArray(data.installers) && data.installers.every(a => systems.includes(a?.os)
-      && typeof a.name === "string" && /^xdesk[-_a-z0-9.]+$/i.test(a.name)
+      && typeof a.name === "string" && /^(?:0[123]-)?xdesk[-_a-z0-9.]+$/i.test(a.name)
       && Number.isSafeInteger(a.size) && a.size > 0 && /^[a-f0-9]{64}$/.test(a.sha256));
 }
 

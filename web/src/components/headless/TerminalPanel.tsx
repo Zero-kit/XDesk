@@ -7,6 +7,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Button } from "../ui";
 import { isApplePlatform } from "../../lib/platform";
+import { decodeBase64, encodeBase64 } from "../../lib/base64";
 
 const lightANSI = {
   black: "#18181b", red: "#b91c1c", green: "#166534", yellow: "#854d0e",
@@ -92,7 +93,7 @@ export default function TerminalPanel({
     const input = term.onData((text) => {
       const bytes = new TextEncoder().encode(text);
       for (let i = 0; i < bytes.length; i += 8192) {
-        const data = btoa(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+        const data = encodeBase64(bytes.subarray(i, i + 8192));
         if (!send("pty.input", { data })) break;
       }
     });
@@ -135,7 +136,7 @@ export default function TerminalPanel({
         send("pty.resize", { cols: term.cols, rows: term.rows });
         if (element.clientWidth) term.focus();
       } else if (pkt.type === "pty.output" && typeof pkt.data === "string") {
-        term.write(Uint8Array.from(atob(pkt.data), (c) => c.charCodeAt(0)));
+        term.write(decodeBase64(pkt.data));
       } else if (pkt.type === "pty.exit") {
         live = false;
         interrupt.current = undefined;

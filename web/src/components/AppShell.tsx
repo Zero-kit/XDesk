@@ -472,7 +472,7 @@ export function AppShell({
             </div>
           </header>
 
-          <div className="flex-1 md:overflow-y-auto">
+          <div data-page-scroll className="flex-1 md:overflow-y-auto">
             <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
               {refreshNotice}
               <UpdateChannelContext.Provider value={mode === "desktop"

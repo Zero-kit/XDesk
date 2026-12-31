@@ -18,18 +18,19 @@ const fixture = await buildFixture(`
     import { folderArchive } from "./src/lib/folderArchive";
     window.folderArchive = folderArchive;
     window.joinLocalPath = joinLocalPath;
-    window.writeTestDownload = async (local, name, signal) => {
+    window.writeTestDownload = async (local, name, signal, data = new Uint8Array([1])) => {
       const folder = await (local ? browseFolder("home") : chooseFolder());
-      return folder.save(name, [new Uint8Array([1])], signal);
+      return folder.save(name, [data], signal);
     };
     window.sent = [];
     window.writes = [];
+    window.writeOffsets = [];
     const readBlock = 384 * 1024;
     const dmgSize = readBlock + 32768 + 17;
     function dmgBytes(offset, length) {
       return Uint8Array.from({ length }, (_, i) => ((offset + i) * 31 + Math.floor((offset + i) / 1024)) % 256);
     }
-    if (!location.search) window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+    if (!location.search) window.__TAURI_INTERNALS__ = { invoke: async (cmd, args, options) => {
       const entries = [{name:"Documents",is_dir:true}, {name:"local.txt",is_dir:false,size:5}];
       if (window.testNativeReads) entries.push({name:"XDesk-test.dmg", is_dir:false, size:dmgSize});
       if(cmd === "local_browse" || cmd === "choose_local_folder") {
@@ -51,7 +52,19 @@ const fixture = await buildFixture(`
       if(cmd === "local_begin") { writes.push(args); return "tmp"; }
       if(cmd === "local_append") {
         if (window.failLocalWrite) throw new Error("Disk full");
-        writes.push(atob(args.data));
+        if (args instanceof Uint8Array) {
+          const headers = options?.headers;
+          if (headers?.["x-xdesk-file-key"] !== "tmp" ||
+              !/^[0-9]+$/.test(headers["x-xdesk-file-grant"]) ||
+              !/^[0-9]+$/.test(headers["x-xdesk-file-offset"])) throw new Error("Missing binary IPC headers");
+          if (window.forceJSONFileWrite) return false;
+          writeOffsets.push(Number(headers["x-xdesk-file-offset"]));
+          writes.push(new TextDecoder().decode(args));
+        } else {
+          if (!window.forceJSONFileWrite || typeof args.offset !== "number") throw new Error("Unexpected JSON file block");
+          writes.push(atob(args.data));
+        }
+        return true;
       }
       if(cmd === "local_finish") {
         if (window.failLocalWrite) throw new Error("Cleanup failed");
@@ -290,6 +303,22 @@ try {
   });
   await page.waitForFunction(() => writes.length === 3);
   assert.deepEqual(await page.evaluate(() => writes), [{ id: 8, parts: [], name: "remote.txt" }, "remote", true]);
+  await page.evaluate(async () => {
+    window.forceJSONFileWrite = true;
+    try {
+      await window.writeTestDownload(true, "compatibility.txt", new AbortController().signal);
+    } finally {
+      window.forceJSONFileWrite = false;
+    }
+  });
+  assert.deepEqual(await page.evaluate(() => writes.slice(3)), [{ id: 7, parts: [], name: "compatibility.txt" }, "\x01", true]);
+  assert.deepEqual(await page.evaluate(async () => {
+    const prior = writes.length;
+    writeOffsets.length = 0;
+    const block = 384 * 1024;
+    await window.writeTestDownload(true, "blocks.txt", new AbortController().signal, new Uint8Array(block + 17).fill(65));
+    return [writeOffsets, writes.slice(prior + 1, -1).map((part) => part.length), writes.at(-1)];
+  }), [[0, 384 * 1024], [384 * 1024, 17], true]);
   await remote.getByText("ZIP").click();
   assert.equal(await page.evaluate(() => fs.queue.tasks.at(-1).name), "Archive.zip");
   await page.evaluate(() => {

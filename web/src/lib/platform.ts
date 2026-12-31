@@ -1,3 +1,4 @@
+import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { readBrowserStorage, writeBrowserStorage } from "./browserStorage.ts";
 import { tr } from "../i18n/index.ts";
 import type { DesktopInfo } from "./deviceOs.ts";
@@ -187,10 +188,10 @@ export async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>
   }
 }
 
-export async function invokeTauriStrict<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+export async function invokeTauriStrict<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   if (!isTauriRuntime()) {
     throw new Error(tr("desktopClientRequired"));
   }
   const { invoke } = await import("@tauri-apps/api/core");
-  return await invoke<T>(cmd, args);
+  return await invoke<T>(cmd, args, options);
 }

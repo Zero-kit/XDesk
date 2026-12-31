@@ -37,3 +37,23 @@ test("cursor LRU follows arrival order, including pending decodes and shape chan
   assert.match(seen.at(-1), /base64,first/);
   assert.equal(images.length, 66);
 });
+
+test("late decode failure cannot promote a replacement with the same hash", t => {
+  const images = [];
+  const original = globalThis.Image;
+  t.after(() => { globalThis.Image = original; });
+  globalThis.Image = class {
+    constructor() { images.push(this); }
+  };
+  const cache = new CursorImages();
+  const add = hash => cache.show({ hash, png: hash }, () => {});
+  add("a");
+  for (let i = 0; i < 64; i++) add(String(i));
+  add("a");
+  for (let i = 0; i < 63; i++) add(String(i));
+  images[0].onerror();
+  add("last");
+  let result;
+  cache.show({ hash: "a", cached: true }, css => { result = css; });
+  assert.equal(result, "");
+});

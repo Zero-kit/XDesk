@@ -408,7 +408,8 @@ func waylandGStreamerArgs(portal *waylandPortal, fps, bitrateKbps int) []string 
 		"!", "videorate", "name=rate", "drop-only=true", "max-rate=" + fpsStr,
 		"!", "valve", "name=gate",
 		"!", "videoconvert",
-		"!", "video/x-raw,format=I420",
+		// GstVideoColorimetry: limited range, BT.709 matrix, sRGB transfer, BT.709 primaries.
+		"!", "video/x-raw,format=I420,colorimetry=2:3:7:1",
 		"!", "x264enc", "name=encoder", "tune=zerolatency", "speed-preset=ultrafast",
 		"bitrate=" + brStr, "key-int-max=" + strconv.Itoa(max(15, fps)), "bframes=0",
 		"!", "video/x-h264,stream-format=byte-stream,alignment=au",

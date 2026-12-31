@@ -33,6 +33,19 @@ func IdleFilterFor(fps int, pixelFormat string) string {
 	return "format=" + pixelFormat + ",mpdecimate=hi=0:lo=0:frac=0:max=" + strconv.Itoa(max(1, fps-1))
 }
 
+// Only for RGB desktop sources. Select the matrix at conversion time,
+// then describe the resulting samples to the encoder. AVFoundation may
+// already supply YUV, so it must not use this RGB input contract.
+const (
+	desktopScale      = "scale=in_range=full:out_range=tv:out_color_matrix=bt709"
+	desktopSDR        = "setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1"
+	desktopX264Params = "repeat-headers=1:colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709"
+)
+
+func desktopIdleFilter(fps int, pixelFormat string) string {
+	return desktopScale + "," + IdleFilterFor(fps, pixelFormat) + "," + desktopSDR
+}
+
 // The encoder GOP still bounds recovery during motion. During idle, a forced
 // full image every two seconds can account for nearly all of the video traffic.
 const IdleKeyframes = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+15))"
@@ -63,9 +76,9 @@ func FFmpegArgs(fps, bitrateKbps int, drawMouse bool) []string {
 			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 			"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
 			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-			"-x264-params", "repeat-headers=1", "-maxrate", brStr, "-bufsize", x264Buffer(bitrateKbps),
+			"-x264-params", desktopX264Params, "-maxrate", brStr, "-bufsize", x264Buffer(bitrateKbps),
 			"-bf", "0", "-g", strconv.Itoa(max(15, fps)), "-b:v", brStr,
-			"-vf", IdleFilter(fps), "-force_key_frames", IdleKeyframes,
+			"-vf", desktopIdleFilter(fps, "yuv420p"), "-force_key_frames", IdleKeyframes,
 			"-pix_fmt", "yuv420p",
 		}
 	}

@@ -373,6 +373,7 @@ typedef struct {
     int width;
     int height;
     int format;
+    SDL_YUV_CONVERSION_MODE yuv_mode;
 } LinuxVideoTexture;
 
 static SDL_Window *create_viewer_window(void) {
@@ -780,6 +781,10 @@ static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) 
             AVFrame *cpu = av_frame_alloc();
             int valid = cpu && av_hwframe_transfer_data(cpu, src, 0) >= 0 &&
                 cpu->format == AV_PIX_FMT_NV12 && cpu->width == src->width && cpu->height == src->height;
+            if (valid && xdesk_linux_full709(src)) {
+                valid = xdesk_linux_store_full709(cpu);
+                av_frame_free(&cpu);
+            }
             av_frame_free(&g_state.mapped_nv12);
             if (!valid) {
                 av_frame_free(&cpu);
@@ -788,13 +793,19 @@ static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) 
             }
             g_state.mapped_nv12 = cpu;
         }
-        if (!video->texture || video->width != g_state.frame_w || video->height != g_state.frame_h || video->format != g_state.frame_is_nv12) {
+        // SDL2 has a process-wide conversion mode. Change it only on the render
+        // thread, before creating or updating a texture (some backends cache it).
+        int yuv = g_state.frame_is_nv12 != 2;
+        if (yuv) SDL_SetYUVConversionMode(g_state.frame_yuv_mode);
+        if (!video->texture || video->width != g_state.frame_w || video->height != g_state.frame_h ||
+            video->format != g_state.frame_is_nv12 || (yuv && video->yuv_mode != g_state.frame_yuv_mode)) {
             release_video_texture(ren, video, 1);
             Uint32 fmt = g_state.frame_is_nv12 == 2 ? SDL_PIXELFORMAT_RGBA32 : (g_state.frame_is_nv12 == 1 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV);
             video->texture = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STREAMING, g_state.frame_w, g_state.frame_h);
             video->width = g_state.frame_w;
             video->height = g_state.frame_h;
             video->format = g_state.frame_is_nv12;
+            video->yuv_mode = g_state.frame_yuv_mode;
         }
         if (video->texture) {
             int uploaded;

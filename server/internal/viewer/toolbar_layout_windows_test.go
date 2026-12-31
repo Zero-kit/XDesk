@@ -53,6 +53,24 @@ func TestWinNarrowToolbarKeepsTransportReachable(t *testing.T) {
 	}
 }
 
+func TestWinStatusPillReservesInfoGlyph(t *testing.T) {
+	for _, dpi := range []int32{96, 120, 144, 168, 192, 240} {
+		sc := func(v int32) int32 { return scaleDPI(v, dpi) }
+		for _, glyph := range []int32{sc(10), sc(14), sc(18)} {
+			for _, room := range []int32{sc(84), sc(96), sc(150), sc(360)} {
+				bounds := winRect{sc(50), sc(7), sc(50) + room, sc(33)}
+				pill, dot, text, info := winStatusPill(bounds, sc(200), glyph, dpi)
+				if pill.Right > bounds.Right || dot.Left-pill.Left != sc(8) || pill.Right-info.Right != sc(8) ||
+					text.Left-dot.Right != sc(7) || info.Left-text.Right != sc(7) ||
+					info.Right-info.Left < glyph+sc(2) || text.Right <= text.Left ||
+					(room == sc(360) && text.Right-text.Left != sc(200)) {
+					t.Fatalf("status at %d DPI, room=%d, glyph=%d: pill=%v dot=%v text=%v info=%v", dpi, room, glyph, pill, dot, text, info)
+				}
+			}
+		}
+	}
+}
+
 func TestWinMetricsHeaderReservesMeasuredTitle(t *testing.T) {
 	for _, dpi := range []int32{96, 120, 144, 192, 240} {
 		sc := func(v int32) int32 { return scaleDPI(v, dpi) }

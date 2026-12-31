@@ -35,6 +35,42 @@ static int fixture_h444(const uint8_t *y, int ys, const uint8_t *u, int us,
     return 0;
 }
 
+// All samples encode red. Switch matrix and range at a fixed size, including
+// an NV12 frame and a planar frame which SDL2 cannot convert directly.
+static int check_yuv_modes(void) {
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer *ren = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
+    LinuxVideoTexture video = {.format = -1};
+    if (!ren) return 76;
+    uint8_t y[256], u[128], v[64];
+    AVFrame f = {.width = 16, .height = 16, .data = {y, u, v}, .linesize = {16, 8, 8}};
+    const uint8_t samples[][3] = {{63,102,240}, {81,90,240}, {76,85,255}, {54,99,255}, {54,99,255}};
+    for (int i = 0; i < 5; i++) {
+        f.format = i == 4 ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+        f.colorspace = i == 1 || i == 2 ? AVCOL_SPC_SMPTE170M : AVCOL_SPC_BT709;
+        f.color_range = i < 2 ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG;
+        memset(y, samples[i][0], sizeof(y));
+        memset(u, samples[i][1], sizeof(u));
+        memset(v, samples[i][2], sizeof(v));
+        if (i == 4) {
+            f.linesize[1] = 16;
+            for (int j = 1; j < 128; j += 2) u[j] = samples[i][2];
+        }
+        if (publish_avframe(&f, 5) || upload_video_frame(ren, &video) != 5 ||
+            SDL_RenderCopy(ren, video.texture, NULL, NULL)) return 77;
+        SDL_RenderPresent(ren);
+        const uint8_t *rgb = surface->pixels;
+        if (rgb[0] < 251 || rgb[1] > 4 || rgb[2] > 4) {
+            fprintf(stderr, "YUV sample %d yielded %u,%u,%u\n", i, rgb[0], rgb[1], rgb[2]);
+            return 78;
+        }
+    }
+    release_video_texture(ren, &video, 0);
+    SDL_DestroyRenderer(ren);
+    SDL_FreeSurface(surface);
+    return 0;
+}
+
 static int check_libyuv_fallback(void) {
     uint8_t y[] = {63}, u[] = {102}, v[] = {240};
     AVFrame f = {
@@ -114,8 +150,11 @@ static int check_dma_fallback(void) {
     if (!ren || !src || !ref) return 60;
     int retire = check_dma_retirement(ren, ref);
     if (retire) return retire;
-    for (transfer_fails = 0; transfer_fails <= 1; ++transfer_fails) {
+    for (int i = 0; i < 3; ++i) {
+        transfer_fails = i == 2;
         src->format = AV_PIX_FMT_VAAPI;
+        src->colorspace = AVCOL_SPC_BT709;
+        src->color_range = i == 1 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         src->buf[0] = av_buffer_ref(ref);
         src->height = 16;
         src->width = 15;
@@ -125,6 +164,8 @@ static int check_dma_fallback(void) {
         if (!publish_mapped_nv12(src, 1) || av_buffer_get_ref_count(ref) != 2) return 62;
         uint64_t owner = upload_video_frame(ren, &video);
         if (owner != (transfer_fails ? 0 : 1) || !video.texture || video.surface) return 63;
+        if (i == 0 && (video.format != 1 || video.yuv_mode != SDL_YUV_CONVERSION_BT709)) return 79;
+        if (i == 1 && video.format != 2) return 80;
         if (atomic_load(&g_state.dma_enabled) || g_state.frame_ready ||
             g_state.mapped_nv12 || av_buffer_get_ref_count(ref) != 1) return 64;
     }
@@ -294,6 +335,7 @@ int main(void) {
         if (publish_avframe(&f, 5) || g_state.plane_y[0] < 253 ||
             g_state.plane_y[1] > 2 || g_state.plane_y[2] > 2 || g_state.plane_y[3] != 255) return 26;
     }
+    if ((rc = check_yuv_modes())) return rc;
     if ((rc = check_libyuv_fallback())) return rc;
 
     for (int i = 0; i < LINUX_FRAME_Q_CAP; ++i) free(g_state.q[i].data);

@@ -811,14 +811,9 @@ func paintWinToolbar(hwnd uintptr) {
 	availW := rightBound - lx
 	if availW >= sc(84) {
 		textW := measureWinText(memDC, hudStr)
-		pillW := textW + sc(42)
-		if pillW < sc(96) {
-			pillW = sc(96)
-		}
-		if pillW > availW {
-			pillW = availW
-		}
-		rc := winRect{Left: lx, Top: pillY, Right: lx + pillW, Bottom: pillY + pillH}
+		const infoGlyph = "ⓘ"
+		bounds := winRect{Left: lx, Top: pillY, Right: rightBound, Bottom: pillY + pillH}
+		rc, dot, txtRC, info := winStatusPill(bounds, textW, measureWinText(memDC, infoGlyph), dpi)
 		fill := cPillBg
 		if hoverID == barHitStatus {
 			fill = cPillHover
@@ -830,17 +825,9 @@ func paintWinToolbar(hwnd uintptr) {
 		if connected {
 			dotCol = cGreen
 		}
-		dotS := sc(7)
-		dotX := rc.Left + sc(9)
-		dotY := rc.Top + (pillH-dotS)/2
-		fillWinChromeDot(memDC, dotX, dotY, dotS, dotCol)
-
-		txtRC := winRect{Left: rc.Left + sc(22), Top: rc.Top, Right: rc.Right - sc(18), Bottom: rc.Bottom}
+		fillWinChromeDot(memDC, dot.Left, dot.Top, dot.Right-dot.Left, dotCol)
 		drawWinText(memDC, hudStr, txtRC, cTextMain, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
-
-		procSelectObject.Call(memDC, fontReg)
-		chevRC := winRect{Left: rc.Right - sc(18), Top: rc.Top, Right: rc.Right - sc(4), Bottom: rc.Bottom}
-		drawWinText(memDC, "ⓘ", chevRC, cTextMuted, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		drawWinText(memDC, infoGlyph, info, cTextMuted, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 
 		item := barItem{id: barHitStatus, rect: rc, tip: Localized("性能监控面板", "Performance panel")}
 		if textW > txtRC.Right-txtRC.Left {

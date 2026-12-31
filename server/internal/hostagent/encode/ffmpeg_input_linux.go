@@ -58,14 +58,14 @@ func LinuxCandidates(fps, bitrateKbps int, wayland, drawMouse, chroma444, av1 bo
 			"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
 		}
 		if av1 && !wayland {
-			args := append(baseIn[:len(baseIn):len(baseIn)], "-vf", IdleFilter(fps)+",format=nv12",
+			args := append(baseIn[:len(baseIn):len(baseIn)], "-vf", desktopIdleFilter(fps, "yuv420p")+",format=nv12",
 				"-c:v", "av1_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0",
 				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr, "-g", gopStr, "-bf", "0", "-force_key_frames", IdleKeyframes)
 			cands = append(cands, Candidate{Name: "x11grab+av1_nvenc", AV1: true, Args: args})
 			if vaapiDev != "" {
 				args = []string{"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin", "-vaapi_device", vaapiDev,
 					"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
-					"-vf", IdleFilter(fps) + ",format=nv12,hwupload", "-c:v", "av1_vaapi", "-async_depth", "1",
+					"-vf", desktopIdleFilter(fps, "yuv420p") + ",format=nv12,hwupload", "-c:v", "av1_vaapi", "-async_depth", "1",
 					"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr, "-g", gopStr, "-bf", "0", "-force_key_frames", IdleKeyframes}
 				cands = append(cands, Candidate{Name: "x11grab+av1_vaapi", AV1: true, Args: args})
 			}
@@ -77,7 +77,7 @@ func LinuxCandidates(fps, bitrateKbps int, wayland, drawMouse, chroma444, av1 bo
 					"-c:v", "h264_nvenc", "-profile:v", "high444p", "-preset", "p1", "-tune", "ull",
 					"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
 					"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-delay", "0", "-aud", "1",
-					"-vf", IdleFilterFor(fps, "yuv444p"), "-force_key_frames", IdleKeyframes,
+					"-vf", desktopIdleFilter(fps, "yuv444p"), "-force_key_frames", IdleKeyframes,
 					"-pix_fmt", "yuv444p",
 				),
 			})
@@ -85,9 +85,9 @@ func LinuxCandidates(fps, bitrateKbps int, wayland, drawMouse, chroma444, av1 bo
 				Name: "x11grab+libx264_444",
 				Args: append(append([]string{}, baseIn...),
 					"-c:v", "libx264", "-profile:v", "high444", "-preset", "ultrafast", "-tune", "zerolatency",
-					"-x264-params", "repeat-headers=1",
+					"-x264-params", desktopX264Params,
 					"-bf", "0", "-g", gopStr, "-b:v", brStr, "-maxrate", brStr, "-bufsize", x264Buffer(bitrateKbps),
-					"-vf", IdleFilterFor(fps, "yuv444p"), "-force_key_frames", IdleKeyframes,
+					"-vf", desktopIdleFilter(fps, "yuv444p"), "-force_key_frames", IdleKeyframes,
 					"-pix_fmt", "yuv444p",
 				),
 			})
@@ -99,7 +99,7 @@ func LinuxCandidates(fps, bitrateKbps int, wayland, drawMouse, chroma444, av1 bo
 				"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
 				"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
 				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-delay", "0", "-aud", "1",
-				"-vf", IdleFilter(fps), "-force_key_frames", IdleKeyframes,
+				"-vf", desktopIdleFilter(fps, "yuv420p"), "-force_key_frames", IdleKeyframes,
 				"-pix_fmt", "yuv420p",
 			),
 		})
@@ -111,7 +111,7 @@ func LinuxCandidates(fps, bitrateKbps int, wayland, drawMouse, chroma444, av1 bo
 					"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 					"-vaapi_device", vaapiDev,
 					"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
-					"-vf", IdleFilter(fps) + ",format=nv12,hwupload",
+					"-vf", desktopIdleFilter(fps, "yuv420p") + ",format=nv12,hwupload",
 					"-c:v", "h264_vaapi", "-async_depth", "1", "-rc_mode", "VBR",
 					"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
 					"-g", gopStr, "-bf", "0",
@@ -124,9 +124,9 @@ func LinuxCandidates(fps, bitrateKbps int, wayland, drawMouse, chroma444, av1 bo
 			Name: "x11grab+libx264",
 			Args: append(append([]string{}, baseIn...),
 				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-				"-x264-params", "repeat-headers=1",
+				"-x264-params", desktopX264Params,
 				"-bf", "0", "-g", gopStr, "-b:v", brStr, "-maxrate", brStr, "-bufsize", x264Buffer(bitrateKbps),
-				"-vf", IdleFilter(fps), "-force_key_frames", IdleKeyframes,
+				"-vf", desktopIdleFilter(fps, "yuv420p"), "-force_key_frames", IdleKeyframes,
 				"-pix_fmt", "yuv420p",
 			),
 		})
@@ -140,7 +140,7 @@ func LinuxCandidates(fps, bitrateKbps int, wayland, drawMouse, chroma444, av1 bo
 			Args: []string{
 				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 				"-f", "kmsgrab", "-device", device, "-framerate", fpsStr, "-i", "-",
-				"-vf", "hwmap=derive_device=vaapi,scale_vaapi=format=nv12",
+				"-vf", "hwmap=derive_device=vaapi,scale_vaapi=format=nv12:out_color_matrix=bt709:out_range=tv:out_color_primaries=bt709:out_color_transfer=iec61966-2-1",
 				"-c:v", "h264_vaapi", "-async_depth", "1", "-rc_mode", "VBR",
 				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
 				"-g", gopStr, "-bf", "0",

@@ -234,11 +234,16 @@ class ScreenShareService : Service() {
 
     }
 
-    private fun startVideoEncoder(w: Int, h: Int): Pair<MediaCodec, Surface> {
+    private fun startVideoEncoder(w: Int, h: Int, requestSdr: Boolean = true): Pair<MediaCodec, Surface> {
         val mime = videoMime(activeCodecName)
         val fps = activeProfile.fps
         val format = MediaFormat.createVideoFormat(mime, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            if (requestSdr) {
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
             setInteger(MediaFormat.KEY_BIT_RATE, activeProfile.bitrateKbps(activeCodecName) * 1000)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
@@ -261,6 +266,11 @@ class ScreenShareService : Service() {
         } catch (e: Exception) {
             runCatching { codec.release() }
             runCatching { surface?.release() }
+            // Some vendor codecs reject optional color keys. Retry once with a fresh codec.
+            if (requestSdr && (e is IllegalArgumentException || e is MediaCodec.CodecException)) {
+                Log.w("XDeskShare", "Retrying encoder with device color defaults", e)
+                return startVideoEncoder(w, h, requestSdr = false)
+            }
             throw e
         }
     }

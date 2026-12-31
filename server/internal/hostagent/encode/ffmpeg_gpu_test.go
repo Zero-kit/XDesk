@@ -152,7 +152,7 @@ func TestAV1QSVDownloadFallback(t *testing.T) {
 	for _, candidate := range buildAV1Candidates("60", "5000k", "10000k", "ddagrab") {
 		if candidate.Name == "ddagrab+hwdownload+av1_qsv" {
 			args := strings.Join(candidate.Args, " ")
-			if !candidate.AV1 || !strings.Contains(args, "-filter_complex ddagrab,hwdownload,format=bgra,format=nv12 -c:v av1_qsv") ||
+			if !candidate.AV1 || !strings.Contains(args, "-filter_complex ddagrab"+readbackNV12+" -c:v av1_qsv") ||
 				strings.Contains(args, "qsv=qs@d3d") {
 				t.Fatalf("unexpected AV1 QSV download path: %s", args)
 			}
@@ -268,7 +268,7 @@ func TestAMDVPPKeepsReadbackAndRateControls(t *testing.T) {
 			t.Fatal("missing VPP candidate")
 		}
 		args := strings.Join(RateArgs(got[0].Args, 4000), " ")
-		for _, want := range []string{"d3d11va=dx:2", "dup_frames=0,vpp_amf=format=nv12:color_profile=bt709,format=amf", "range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v h264_amf", "-b:v 4000k", "-stats_mux_pre_fmt XDESK-{size}"} {
+		for _, want := range []string{"d3d11va=dx:2", "dup_frames=0,vpp_amf=format=nv12:color_profile=bt709,format=amf", "range=limited:colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1", "-c:v h264_amf", "-b:v 4000k", "-stats_mux_pre_fmt XDESK-{size}"} {
 			if !strings.Contains(args, want) {
 				t.Errorf("missing %s in %s", want, args)
 			}

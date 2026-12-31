@@ -112,6 +112,10 @@ void xdeskSetChromeBackground(NSView *view, CGColorRef color);
 void xdeskAnimatePanelEntry(NSView *view);
 void xdeskAnimatePress(NSView *view);
 @interface XDeskChromePill : NSView
+@property (nonatomic, readonly) NSView *statusDot;
+@property (nonatomic, readonly) NSTextField *label;
+@property (nonatomic, readonly) NSImageView *infoIcon;
+- (void)fitAtX:(CGFloat)x availableWidth:(CGFloat)available;
 @end
 void styleSegmentButton(NSButton *btn, BOOL active, BOOL dark);
 void styleActionButton(NSButton *btn, BOOL danger, BOOL dark);

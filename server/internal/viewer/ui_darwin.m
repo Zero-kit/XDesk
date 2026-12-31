@@ -39,10 +39,7 @@
 - (void)showCreateModeMenu:(NSView *)anchor;
 - (void)showModes:(NSArray *)modes display:(uint32_t)displayID command:(int)command anchor:(NSView *)anchor;
 
-@property (nonatomic, strong) NSView *hudPill;
-@property (nonatomic, strong) NSView *statusDot;
-@property (nonatomic, strong) NSTextField *hudLabel;
-@property (nonatomic, strong) NSTextField *hudChevron;
+@property (nonatomic, strong) XDeskChromePill *hudPill;
 @property (nonatomic, strong) NSView *qualityTrack;
 @property (nonatomic, strong) NSView *fpsTrack;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *qualityButtons;
@@ -108,14 +105,10 @@
         self.hudPill.layer.borderColor = pillBd;
         CGColorRelease(pillBg);
         CGColorRelease(pillBd);
-    }
-    if (self.hudLabel) {
-        self.hudLabel.textColor = dark
+        self.hudPill.label.textColor = dark
             ? [NSColor colorWithSRGBRed:0.894 green:0.894 blue:0.906 alpha:1.0]
             : [NSColor colorWithSRGBRed:0.153 green:0.153 blue:0.165 alpha:1.0];
-    }
-    if (self.hudChevron) {
-        self.hudChevron.textColor = dark
+        self.hudPill.infoIcon.contentTintColor = dark
             ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]
             : [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0];
     }
@@ -163,7 +156,7 @@
 }
 
 - (void)layoutHudPill {
-    if (!self.hudPill || !self.hudLabel || !self.leftGroup) return;
+    if (!self.hudPill || !self.leftGroup) return;
     if (self.rightGroup) {
         self.leftGroup.frame = xdeskLeftGroupFrame(NSMinX(self.rightGroup.frame), NSHeight(self.titleBar.bounds),
                                                   self.fullscreenHUD);
@@ -219,16 +212,7 @@
     self.displayAdd.toolTip = self.displayBusy.length ? self.displayBusy : XDText(@"添加无线副屏", @"Add wireless display");
     self.displayAdd.frame = NSMakeRect(MAX(3, tabW - 51), 3, 24, 20);
     CGFloat pillX = tabX + (tabW ? tabW + 8 : 0);
-    self.hudPill.hidden = self.leftGroup.bounds.size.width - pillX < 96;
-    CGFloat maxW = MAX(96.0, self.leftGroup.bounds.size.width - pillX);
-    CGFloat chromeWidth = 46.0;
-    NSSize fit = [self.hudLabel sizeThatFits:NSMakeSize(maxW - chromeWidth, 16.0)];
-    CGFloat pillW = MIN(maxW, MAX(96.0, ceil(fit.width) + chromeWidth));
-    self.hudPill.frame = NSMakeRect(pillX, 7.0, pillW, 26.0);
-    self.hudLabel.frame = NSMakeRect(22.0, 5.0, pillW - chromeWidth, 16.0);
-    if (self.hudChevron) {
-        self.hudChevron.frame = NSMakeRect(pillW - 18.0, 5.0, 12.0, 16.0);
-    }
+    [self.hudPill fitAtX:pillX availableWidth:NSWidth(self.leftGroup.bounds) - pillX];
 }
 
 - (void)layoutStatusBanner {
@@ -1345,7 +1329,6 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         [tabs addSubview:gController.displayAdd];
         [leftGroup addSubview:tabs];
         gController.displayTabs = tabs;
-        CGFloat pillX = tabX;
         NSString *actionsTitle = XDText(@"操作 ▾", @"Tools ▾");
         CGFloat actionsWidth = MAX(48, ceil([actionsTitle sizeWithAttributes:@{
             NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold],
@@ -1355,39 +1338,10 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
         leftGroup.autoresizingMask = NSViewWidthSizable;
 
-        NSView *hudPill = [[XDeskChromePill alloc] initWithFrame:NSMakeRect(pillX, 7, 120, 26)];
-        hudPill.wantsLayer = YES;
-        hudPill.layer.cornerRadius = 6.0;
-        hudPill.layer.borderWidth = 1.0;
+        XDeskChromePill *hudPill = [[XDeskChromePill alloc] initWithFrame:NSZeroRect];
+        hudPill.label.stringValue = XDText(@"连接中...", @"Connecting…");
         hudPill.toolTip = XDText(@"点击切换性能监控", @"Toggle performance panel");
         [hudPill addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(toggleMetricsOverlay:)]];
-
-        NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(8, 9.5, 7, 7)];
-        dot.wantsLayer = YES;
-        CGColorRef dotColor = CGColorCreateGenericRGB(0.55, 0.55, 0.55, 1.0);
-        dot.layer.backgroundColor = dotColor;
-        CGColorRelease(dotColor);
-        dot.layer.cornerRadius = 3.5;
-        [hudPill addSubview:dot];
-        gController.statusDot = dot;
-
-        NSTextField *hudLabel = makeHudTextField(XDText(@"连接中...", @"Connecting…"), 11.0, [NSColor secondaryLabelColor]);
-        hudLabel.font = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightMedium];
-        hudLabel.frame = NSMakeRect(21, 5, 80, 16);
-        hudLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-        [hudPill addSubview:hudLabel];
-        gController.hudLabel = hudLabel;
-
-        NSTextField *hudChevron = [NSTextField labelWithString:@"ⓘ"];
-        hudChevron.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
-        hudChevron.alignment = NSTextAlignmentCenter;
-        hudChevron.bordered = NO;
-        hudChevron.editable = NO;
-        hudChevron.selectable = NO;
-        hudChevron.backgroundColor = [NSColor clearColor];
-        hudChevron.frame = NSMakeRect(102, 5, 12, 16);
-        [hudPill addSubview:hudChevron];
-        gController.hudChevron = hudChevron;
 
         gController.hudPill = hudPill;
         [leftGroup addSubview:hudPill];
@@ -1562,10 +1516,10 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text, co
                 if (stStr.length == 0) {
                     gController.statusBanner.hidden = YES;
                 } else {
-                    gController.hudLabel.stringValue = @"—";
+                    gController.hudPill.label.stringValue = @"—";
                     gController.hudPill.toolTip = XDText(@"点击切换性能监控", @"Toggle performance panel");
                     [gController layoutHudPill];
-                    gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0].CGColor;
+                    gController.hudPill.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0].CGColor;
                     gController.statusLabel.stringValue = stStr;
                     [gController layoutStatusBanner];
                     gController.statusBanner.hidden = NO;
@@ -1579,11 +1533,11 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text, co
                 if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
                     displayHud = [NSString stringWithFormat:@"%@ · %d×%d", hdStr, gController.videoView.videoWidth, gController.videoView.videoHeight];
                 }
-                gController.hudLabel.stringValue = summary ?: @"—";
+                gController.hudPill.label.stringValue = summary ?: @"—";
                 NSArray<NSString *> *details = [displayHud componentsSeparatedByString:@" · "];
                 gController.hudPill.toolTip = [[details componentsJoinedByString:@"\n"] stringByAppendingString:XDText(@"\n\n点击切换性能监控", @"\n\nToggle performance panel")];
                 [gController layoutHudPill];
-                gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0].CGColor;
+                gController.hudPill.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0].CGColor;
             }
         });
     }

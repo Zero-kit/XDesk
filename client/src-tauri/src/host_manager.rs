@@ -239,40 +239,49 @@ impl HostProcessManager {
         }
     }
 
-    pub fn query_windows_service_status() -> WinServiceStatus {
-        #[cfg(target_os = "windows")]
+    pub fn query_windows_service_status() -> Result<WinServiceStatus, String> {
+        #[cfg(windows)]
         {
-            let out = Command::new("sc")
-                .args(["query", "XDeskHostService"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    let text = String::from_utf8_lossy(&o.stdout).to_ascii_uppercase();
-                    let running = text.contains("RUNNING") || text.lines().any(|line| {
-                        line.split_once(':').and_then(|(_,value)|value.split_whitespace().next()) == Some("4")
-                    });
-                    WinServiceStatus {
-                        supported: true,
-                        installed: true,
-                        running,
+            use windows::core::{w, Owned, PCWSTR};
+            use windows::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
+            use windows::Win32::System::Services::{
+                OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_MANAGER_CONNECT,
+                SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS,
+            };
+
+            // Each successful Open returns a new handle owned by this scope.
+            // A denied query must not authorize launching a second Host.
+            unsafe {
+                let manager = Owned::new(
+                    OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)
+                        .map_err(|e| e.to_string())?,
+                );
+                let service = match OpenServiceW(*manager, w!("XDeskHostService"), SERVICE_QUERY_STATUS) {
+                    Ok(handle) => Owned::new(handle),
+                    Err(e) if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => {
+                        return Ok(WinServiceStatus {
+                            supported: true,
+                            installed: false,
+                            running: false,
+                        });
                     }
-                }
-                _ => WinServiceStatus {
+                    Err(e) => return Err(e.to_string()),
+                };
+                let mut status = SERVICE_STATUS::default();
+                QueryServiceStatus(*service, &mut status).map_err(|e| e.to_string())?;
+                Ok(WinServiceStatus {
                     supported: true,
-                    installed: false,
-                    running: false,
-                },
+                    installed: true,
+                    running: status.dwCurrentState == SERVICE_RUNNING,
+                })
             }
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            WinServiceStatus {
-                supported: false,
-                installed: false,
-                running: false,
-            }
-        }
+        #[cfg(not(windows))]
+        Ok(WinServiceStatus {
+            supported: false,
+            installed: false,
+            running: false,
+        })
     }
 
     pub fn install_windows_service(&self, _session: ServiceSession) -> Result<WinServiceStatus, String> {
@@ -329,7 +338,7 @@ impl HostProcessManager {
                 *last = Some(params);
             }
             drop(last);
-            Ok(Self::query_windows_service_status())
+            Self::query_windows_service_status()
         }
     }
 
@@ -362,7 +371,7 @@ impl HostProcessManager {
                     err
                 });
             }
-            let status = Self::query_windows_service_status();
+            let status = Self::query_windows_service_status()?;
             let restore = self.last_params.lock().ok().and_then(|g| g.clone());
             drop(service);
             if let Some(params) = restore {
@@ -385,7 +394,7 @@ impl HostProcessManager {
         #[cfg(windows)]
         let generation = self.stop_generation.load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
-        let service_running = Self::query_windows_service_status().running;
+        let service_running = Self::query_windows_service_status()?.running;
         // Keep the whole check / stop / spawn / publish transaction atomic.
         let mut child = self.child.lock().map_err(|e| e.to_string())?;
         params.check_access(&crate::config::load_host_config())?;
@@ -430,29 +439,7 @@ impl HostProcessManager {
             None => return Ok(false),
         };
 
-        let log_dir = Self::state_dir();
-        let _ = std::fs::create_dir_all(&log_dir);
-        let log_path = log_dir.join("host.log");
-        if let Ok(meta) = std::fs::metadata(&log_path) {
-            if meta.len() > 5 * 1024 * 1024 {
-                let _ = std::fs::rename(&log_path, log_dir.join("host.log.old"));
-            }
-        }
-        let log_file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .ok();
-        let (stdout_cfg, stderr_cfg) = match log_file {
-            Some(file) => {
-                let err_cfg = file
-                    .try_clone()
-                    .map(Stdio::from)
-                    .unwrap_or_else(|_| Stdio::null());
-                (Stdio::from(file), err_cfg)
-            }
-            None => (Stdio::null(), Stdio::null()),
-        };
+        let (stdout_cfg, stderr_cfg) = crate::system_ops::sidecar_stdio("host.log");
 
         let mut cmd = Command::new(bin);
         cmd.arg("-server")
@@ -504,7 +491,7 @@ impl HostProcessManager {
             *guard = None;
         }
         drop(guard);
-        Ok(Self::query_windows_service_status().running)
+        Ok(Self::query_windows_service_status()?.running)
     }
 
     pub fn stop(&self) {

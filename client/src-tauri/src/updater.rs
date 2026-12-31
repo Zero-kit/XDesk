@@ -215,18 +215,22 @@ fn check_rebuild(
     {
         return;
     }
-    let name = format!("SHA256SUMS-{platform}.txt");
+    let legacy_name = format!("SHA256SUMS-{platform}.txt");
+    let sorted_name = format!("90-{legacy_name}");
+    let name = if info.assets.iter().any(|asset| asset.name == sorted_name) {
+        sorted_name
+    } else {
+        legacy_name
+    };
     let url = format!(
         "https://github.com/{GITHUB_REPO}/releases/download/{}/{name}",
         info.tag_name
     );
-    let Some(asset) = info
-        .assets
-        .iter_mut()
-        .find(|a| a.name == name && a.download_url == url)
-    else {
+    let mut candidates = info.assets.iter_mut().filter(|asset| asset.name == name);
+    let Some(asset) = candidates.next() else { return };
+    if candidates.next().is_some() || asset.download_url != url {
         return;
-    };
+    }
     // This header only announces availability. Installation independently
     // rechecks the build number bound to the signed package digest.
     let Some(text) = read_checksum(&url) else {
@@ -299,12 +303,36 @@ fn retried_platform_jobs_compare_only_their_native_build() {
     }
 }
 
+#[test]
+fn sorted_checksum_manifest_supersedes_legacy_for_rebuild_detection() {
+    let tag = concat!("v", env!("CARGO_PKG_VERSION"));
+    let assets: Vec<_> = ["SHA256SUMS-macos.txt", "90-SHA256SUMS-macos.txt"]
+        .iter()
+        .map(|name| serde_json::json!({
+            "name": name,
+            "browser_download_url": format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{name}"),
+        }))
+        .collect();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "releases": [{ "tag_name": tag, "assets": assets }],
+    });
+    let mut info = select_manifest_release(&manifest.to_string(), true).unwrap();
+    info.current_build_id = Some("1-1");
+    check_rebuild(&mut info, "macos", |url| {
+        assert!(url.ends_with("/90-SHA256SUMS-macos.txt"));
+        Some("# XDesk build: 2-1\n".to_owned())
+    });
+    assert!(info.is_rebuild);
+}
+
 pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> {
     update_log(&format!("check client={}", env!("CARGO_PKG_VERSION")));
     let (owner, repo) = GITHUB_REPO.split_once('/').expect("validated repository");
     let channel = if preview { "preview" } else { "stable" };
-    let url = format!("https://{}.github.io/{repo}/manifest-{channel}.json", owner.to_ascii_lowercase());
-    let body = get_text("update manifest", &url, 10, 15)?;
+    let base = format!("https://{}.github.io/{repo}", owner.to_ascii_lowercase());
+    let body = get_text("update manifest", &format!("{base}/manifest-v2-{channel}.json"), 10, 15)
+        .or_else(|_| get_text("legacy update manifest", &format!("{base}/manifest-{channel}.json"), 10, 15))?;
     let mut info = select_manifest_release(&body, preview)?;
     info.manifest = Some(body);
 
@@ -321,7 +349,13 @@ pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> 
 }
 
 fn is_desktop_installer(name: &str, os: &str) -> bool {
-    let lowercase = name.to_ascii_lowercase();
+    let prefix = match os {
+        "windows" => "01-",
+        "macos" => "02-",
+        "linux" => "03-",
+        _ => return false,
+    };
+    let lowercase = name.strip_prefix(prefix).unwrap_or(name).to_ascii_lowercase();
     let mut parts = lowercase.split(['-', '_', '.']);
     if parts.next() != Some("xdesk")
         || matches!(parts.next(), Some("host" | "server" | "viewer" | "android"))
@@ -349,6 +383,9 @@ fn accepts_only_platform_installers() {
     assert!(is_desktop_installer("xdesk_1.2.3_amd64.deb", "linux"));
     assert!(is_desktop_installer("XDesk-1.2.3-1.x86_64.rpm", "linux"));
     assert!(is_desktop_installer("XDesk_amd64.AppImage", "linux"));
+    assert!(is_desktop_installer("02-XDesk_aarch64.dmg", "macos"));
+    assert!(!is_desktop_installer("03-XDesk_aarch64.dmg", "macos"));
+    assert!(!is_desktop_installer("91-02-XDesk_aarch64.dmg.ed25519", "macos"));
 }
 
 fn installer_matches_arch(name: &str, arch: &str, default_arch: &str) -> bool {

@@ -107,7 +107,12 @@ pub(super) fn verify_release_signature(download_url: &str, dest: &Path) -> Resul
     {
         return Err(invalid());
     }
-    let response = get_response("signature", &format!("{download_url}.ed25519"), 8, 15)?;
+    let signature_url = if ["01-", "02-", "03-"].iter().any(|prefix| name.starts_with(*prefix)) {
+        format!("{prefix}{tag}/91-{name}.ed25519")
+    } else {
+        format!("{download_url}.ed25519")
+    };
+    let response = get_response("signature", &signature_url, 8, 15)?;
     let mut sidecar = String::new();
     response
         .into_body()

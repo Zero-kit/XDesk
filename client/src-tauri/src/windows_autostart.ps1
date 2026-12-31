@@ -1,16 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $exe = [IO.Path]::GetFullPath($env:XDESK_STARTUP_EXE)
-
-function Set-XDeskLoginStartup($key, $exe, [bool]$enabled) {
-    if ($enabled) {
-        if (-not (Test-Path -LiteralPath $key)) { $null = New-Item -Path $key -Force }
-        $command = '"' + $exe + '" --login-autostart'
-        $null = New-ItemProperty -LiteralPath $key -Name XDesk -Value $command -PropertyType String -Force
-    } elseif ($null -ne (Get-ItemProperty -LiteralPath $key -Name XDesk -ErrorAction SilentlyContinue)) {
-        Remove-ItemProperty -LiteralPath $key -Name XDesk
-    }
-}
 
 function Remove-XDeskLegacyStartup($exe) {
     try {
@@ -25,8 +14,6 @@ function Remove-XDeskLegacyStartup($exe) {
         Write-Warning "Could not retire the legacy XDesk startup task: $_"
     }
 }
-
-Set-XDeskLoginStartup $key $exe ($env:XDESK_STARTUP_ENABLED -eq '1')
 
 # A legacy highest-privilege task is allowed to remove itself.
 # Do not ask for elevation from ordinary application startup.

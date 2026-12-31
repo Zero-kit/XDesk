@@ -1,5 +1,4 @@
 use crate::config::{self, load_host_config};
-use crate::host_manager::HostProcessManager;
 use crate::{local_ipc, system_ops::resolve_sidecar_binary};
 use std::{collections::HashMap, process::Child, sync::Mutex};
 use tokio::sync::watch;
@@ -336,29 +335,7 @@ fn spawn_native_viewer(app: &tauri::AppHandle, request: NativeViewerRequest) -> 
     };
     let endpoint_key = crate::pairing::controller_key(account_scope.as_deref().unwrap_or(""), &device_id)?
         .ok_or("endpoint_pairing_required")?;
-    let log_dir = HostProcessManager::state_dir();
-    let _ = std::fs::create_dir_all(&log_dir);
-    let log_path = log_dir.join("viewer.log");
-    static ROTATE_LOG: Mutex<()> = Mutex::new(());
-    if let Ok(_rotate) = ROTATE_LOG.try_lock() {
-        if std::fs::metadata(&log_path).is_ok_and(|meta| meta.len() > 5 * 1024 * 1024) {
-            let _ = std::fs::rename(&log_path, log_dir.join("viewer.log.old"));
-        }
-    }
-    let (stdout_cfg, stderr_cfg) = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-    {
-        Ok(file) => {
-            let err_cfg = file
-                .try_clone()
-                .map(std::process::Stdio::from)
-                .unwrap_or_else(|_| std::process::Stdio::null());
-            (std::process::Stdio::from(file), err_cfg)
-        }
-        Err(_) => (std::process::Stdio::null(), std::process::Stdio::null()),
-    };
+    let (stdout_cfg, stderr_cfg) = crate::system_ops::sidecar_stdio("viewer.log");
 
     let mut cmd = std::process::Command::new(bin);
     if let Some(limit) = video_limit_kbps.filter(|v| *v > 0) {

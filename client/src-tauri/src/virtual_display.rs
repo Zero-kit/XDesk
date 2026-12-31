@@ -36,7 +36,7 @@ fn staged_vdd(output: &[u8]) -> &'static str {
 #[tauri::command]
 pub async fn virtual_driver_status() -> Result<&'static str, ()> {
     #[cfg(windows)]
-    {
+    return tauri::async_runtime::spawn_blocking(|| {
         use std::os::windows::process::CommandExt;
         let tool = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or(())?)
             .join(r"System32\pnputil.exe");
@@ -49,7 +49,9 @@ pub async fn virtual_driver_status() -> Result<&'static str, ()> {
             return Err(());
         }
         Ok(staged_vdd(&result.stdout))
-    }
+    })
+    .await
+    .map_err(|_| ())?;
     #[cfg(not(windows))]
     Err(())
 }
@@ -57,7 +59,7 @@ pub async fn virtual_driver_status() -> Result<&'static str, ()> {
 #[tauri::command]
 pub async fn install_virtual_driver() -> Result<(), String> {
     #[cfg(windows)]
-    {
+    return tauri::async_runtime::spawn_blocking(|| {
         use std::os::windows::process::CommandExt;
         let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot")?)
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
@@ -75,7 +77,9 @@ pub async fn install_virtual_driver() -> Result<(), String> {
             return Ok(());
         }
         return Err(format!("VDD {:?}", status.code()));
-    }
+    })
+    .await
+    .map_err(|err| err.to_string())?;
     #[cfg(not(windows))]
     Err("Windows".into())
 }
@@ -83,33 +87,28 @@ pub async fn install_virtual_driver() -> Result<(), String> {
 #[tauri::command]
 pub async fn can_remove_virtual_driver() -> bool {
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let Some(root) = std::env::var_os("SystemRoot") else {
+    return tauri::async_runtime::spawn_blocking(|| {
+        use windows_registry::{Type, LOCAL_MACHINE};
+        let Ok(key) = LOCAL_MACHINE.open(r"SOFTWARE\XDesk\VirtualDisplayPackages") else {
             return false;
         };
-        Command::new(std::path::PathBuf::from(root).join(r"System32\reg.exe"))
-            .args(["query", r"HKLM\SOFTWARE\XDesk\VirtualDisplayPackages"])
-            .creation_flags(0x08000000)
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .is_some_and(|out| {
-                String::from_utf8_lossy(&out.stdout).lines().any(|line| {
-                    let mut fields = line.split_whitespace();
-                    let (Some(name), Some("REG_SZ"), Some(marker)) =
-                        (fields.next(), fields.next(), fields.next())
-                    else {
-                        return false;
-                    };
-                    name.starts_with("oem") && name.ends_with(".inf")
-                        && marker.split_once('/').is_some_and(|(digest, ticks)| {
-                            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        key.values().is_ok_and(|mut values| {
+            values.any(|(name, value)| {
+                name.starts_with("oem")
+                    && name.ends_with(".inf")
+                    && value.ty() == Type::String
+                    && String::try_from(value).is_ok_and(|marker| {
+                        marker.split_once('/').is_some_and(|(digest, ticks)| {
+                            digest.len() == 64
+                                && digest.bytes().all(|b| b.is_ascii_hexdigit())
                                 && ticks.parse::<u64>().is_ok()
                         })
-                })
+                    })
             })
-    }
+        })
+    })
+    .await
+    .unwrap_or(false);
     #[cfg(not(windows))]
     false
 }
@@ -117,23 +116,31 @@ pub async fn can_remove_virtual_driver() -> bool {
 #[tauri::command]
 pub async fn remove_virtual_driver() -> Result<(), String> {
     #[cfg(windows)]
-    {
+    return tauri::async_runtime::spawn_blocking(|| {
         use std::os::windows::process::CommandExt;
         let root = std::env::var_os("SystemRoot").ok_or("driver_remove_failed")?;
         // The Windows desktop executable already requests administrator rights.
-        let status = Command::new(std::path::PathBuf::from(root)
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-            .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("remove_vdd.ps1")])
-            .creation_flags(0x08000000)
-            .status()
-            .map_err(|_| "driver_remove_failed")?;
+        let status = Command::new(
+            std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        )
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("remove_vdd.ps1"),
+        ])
+        .creation_flags(0x08000000)
+        .status()
+        .map_err(|_| "driver_remove_failed")?;
         match status.code() {
             Some(0) => Ok(()),
             Some(20) => Err("driver_unmanaged".into()),
             Some(21) => Err("driver_in_use".into()),
             _ => Err("driver_remove_failed".into()),
         }
-    }
+    })
+    .await
+    .map_err(|_| "driver_remove_failed".to_string())?;
     #[cfg(not(windows))]
     Err("driver_remove_failed".into())
 }
@@ -158,7 +165,7 @@ fn active_virtual(line: &str) -> Option<&str> {
 #[tauri::command]
 pub async fn linux_outputs() -> Option<serde_json::Value> {
     #[cfg(target_os = "linux")]
-    {
+    return tauri::async_runtime::spawn_blocking(|| {
         use std::{env, fs};
         let desktop = env::var("XDG_CURRENT_DESKTOP")
             .unwrap_or_default()
@@ -213,7 +220,10 @@ pub async fn linux_outputs() -> Option<serde_json::Value> {
             }
         }
         return Some(serde_json::json!({"kind":kind,"outputs":outputs,"probed":probed}));
-    }
+    })
+    .await
+    .ok()
+    .flatten();
     #[cfg(not(target_os = "linux"))]
     None
 }

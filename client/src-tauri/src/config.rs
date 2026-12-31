@@ -365,9 +365,66 @@ fn apply_auto_start(enabled: bool) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn apply_auto_start(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    set_windows_login_startup(
+        windows_registry::CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        &exe,
+        enabled,
+    )?;
+    // The Run value is per-user. Only an already elevated instance may
+    // retire the old highest-privilege task, just as with the previous script.
+    if unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() } {
+        if let Err(error) = retire_windows_startup_task(&exe) {
+            eprintln!("Could not retire the legacy XDesk startup task: {error}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_login_startup(
+    root: &windows_registry::Key,
+    path: &str,
+    exe: &std::path::Path,
+    enabled: bool,
+) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+
+    if enabled {
+        let command: Vec<u8> = "\""
+            .encode_utf16()
+            .chain(exe.as_os_str().encode_wide())
+            .chain("\" --login-autostart\0".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        root.create(path)
+            .and_then(|key| key.set_bytes("XDesk", windows_registry::Type::String, &command))
+            .map_err(|e| e.to_string())
+    } else {
+        let result = root
+            .options()
+            .write()
+            .open(path)
+            .and_then(|key| key.remove_value("XDesk"));
+        match result {
+            Err(e)
+                if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]
+                    .into_iter()
+                    .any(|code| e.code().0 == code.to_hresult().0) =>
+            {
+                Ok(())
+            }
+            result => result.map_err(|e| e.to_string()),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn retire_windows_startup_task(exe: &std::path::Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let root = std::env::var_os("SystemRoot").ok_or("Windows system directory missing")?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let result = std::process::Command::new(
         PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
     )
@@ -378,7 +435,6 @@ fn apply_auto_start(enabled: bool) -> Result<(), String> {
         include_str!("windows_autostart.ps1"),
     ])
     .env("XDESK_STARTUP_EXE", exe)
-    .env("XDESK_STARTUP_ENABLED", if enabled { "1" } else { "0" })
     .creation_flags(0x08000000)
     .output()
     .map_err(|e| e.to_string())?;
@@ -449,6 +505,33 @@ impl HostConfig {
 #[cfg(test)]
 mod host_config_tests {
     use super::HostConfig;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_login_startup_registration_is_idempotent() {
+        use windows_registry::CURRENT_USER;
+
+        struct TestKey(String);
+        impl Drop for TestKey {
+            fn drop(&mut self) {
+                let _ = CURRENT_USER.remove_tree(&self.0);
+            }
+        }
+        let key = TestKey(format!(r"Software\XDeskStartupTest-{}", std::process::id()));
+        let exe = std::path::Path::new(r"C:\XDesk Install\xdesk-client.exe");
+        super::set_windows_login_startup(CURRENT_USER, &key.0, exe, false).unwrap();
+        let scratch = CURRENT_USER.create(&key.0).unwrap();
+        scratch.set_string("Unrelated", "leave me").unwrap();
+        super::set_windows_login_startup(CURRENT_USER, &key.0, exe, true).unwrap();
+        assert_eq!(
+            scratch.get_string("XDesk").unwrap(),
+            format!("\"{}\" --login-autostart", exe.display())
+        );
+        super::set_windows_login_startup(CURRENT_USER, &key.0, exe, false).unwrap();
+        super::set_windows_login_startup(CURRENT_USER, &key.0, exe, false).unwrap();
+        assert!(scratch.get_string("XDesk").is_err());
+        assert_eq!(scratch.get_string("Unrelated").unwrap(), "leave me");
+    }
 
     #[test]
     fn failed_startup_registration_never_commits_settings() {

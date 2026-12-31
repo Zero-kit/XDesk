@@ -1,4 +1,4 @@
-# Exercise registration and migration without touching the registry or Task Scheduler.
+# Exercise legacy migration without touching Task Scheduler.
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '../client/src-tauri'
 $source = Join-Path $root 'src/windows_autostart.ps1'
@@ -13,20 +13,11 @@ foreach ($definition in $script.FindAll({
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 
-$state = @{ Value=$null; Task=$null; Removed=0 }
-function Test-Path { $true }
-function New-ItemProperty { param($LiteralPath, $Name, $Value, $PropertyType, [switch]$Force) $state.Value = $Value }
-function Get-ItemProperty { param($LiteralPath, $Name) $state.Value }
-function Remove-ItemProperty { param($LiteralPath, $Name) $state.Value = $null }
+$state = @{ Task=$null; Removed=0 }
 function Get-ScheduledTask { $state.Task }
 function Unregister-ScheduledTask { param($InputObject, [switch]$Confirm) $state.Removed++ }
 
 $exe = Join-Path ([IO.Path]::GetTempPath()) 'XDesk Install/xdesk-client.exe'
-Set-XDeskLoginStartup 'HKCU:\Test' $exe $true
-if ($state.Value -ne ('"' + $exe + '" --login-autostart')) { throw 'Unexpected Run command.' }
-Set-XDeskLoginStartup 'HKCU:\Test' $exe $false
-if ($null -ne $state.Value) { throw 'Disabled startup left a Run entry.' }
-
 $state.Task = @{ Actions=@(@{ Execute=$exe; Arguments='--autostart' }) }
 Remove-XDeskLegacyStartup $exe
 $state.Task.Actions[0].Execute = Join-Path ([IO.Path]::GetTempPath()) 'Other Install/xdesk-client.exe'
@@ -44,4 +35,4 @@ if ($privilege.level -ne 'asInvoker' -or $dpi.InnerText -ne 'PerMonitorV2,PerMon
     $os.Id -ne '{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}') {
     throw 'Missing required Windows manifest settings.'
 }
-Write-Output 'Windows startup registration and manifest checks passed.'
+Write-Output 'Windows legacy startup migration and manifest checks passed.'

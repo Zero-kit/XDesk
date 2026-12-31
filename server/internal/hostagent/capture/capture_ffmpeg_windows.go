@@ -214,10 +214,15 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 		}
 		return encode.Rank(candidates[i].Name, preference, last) < encode.Rank(candidates[j].Name, preference, last)
 	})
-	if !graphicsCapture && !preferHEVC && !ctrl.AV1 && !ctrl.Chroma444 &&
-		d.vendor == 0x1002 && (rotation == 90 || rotation == 270) &&
+	if !preferHEVC && !ctrl.AV1 && !ctrl.Chroma444 && d.vendor == 0x1002 &&
 		(preference == "" || preference == "auto" || preference == "amf") {
-		candidates = encode.PrioritizeAMDReadback(candidates)
+		if !graphicsCapture && (rotation == 90 || rotation == 270) {
+			candidates = encode.PrioritizeAMDReadback(candidates)
+		}
+		// Opt in until limited-range BT.709 has passed end-to-end color checks.
+		if os.Getenv("XDESK_AMD_VPP") == "1" && windowsGraphicsCaptureDesktop(ctx) {
+			candidates = encode.WithAMDVideoProcessor(candidates)
+		}
 	}
 	probeStarted := time.Now()
 	for _, cand := range candidates {

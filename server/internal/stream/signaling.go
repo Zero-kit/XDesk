@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 // or a response body to session callbacks.
 type SignalingHTTPError struct {
 	StatusCode int
+	RetryAfter time.Duration
 	cause      error
 }
 
@@ -45,7 +47,7 @@ func DialSignalingWithWelcome(ctx context.Context, endpoint, token string) (*web
 			return nil, SignalWelcome{}, err
 		}
 		defer response.Body.Close()
-		return nil, SignalWelcome{}, &SignalingHTTPError{StatusCode: response.StatusCode, cause: err}
+		return nil, SignalWelcome{}, &SignalingHTTPError{StatusCode: response.StatusCode, RetryAfter: RetryAfter(response), cause: err}
 	}
 
 	// A proxy can complete the upgrade without forwarding the greeting.
@@ -85,4 +87,21 @@ func RelayTool(payload json.RawMessage) (tool string, valid bool) {
 	default:
 		return "", false
 	}
+}
+
+// RetryAfter accepts both HTTP dates and delta seconds on temporary overload.
+// Limit server-directed waits so a bad clock cannot strand an unattended host.
+func RetryAfter(resp *http.Response) time.Duration {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
+		return 0
+	}
+	value := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	const ceiling = 30 * time.Second
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return time.Duration(min(seconds, 30)) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return min(ceiling, max(0, time.Until(at)))
+	}
+	return 0
 }

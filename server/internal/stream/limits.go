@@ -1,5 +1,8 @@
 package stream
 
+// CursorCacheSize must match the ordered cursor.image protocol on both peers.
+const CursorCacheSize = 64
+
 // Maximum encoded video access unit, excluding transport framing.
 const MaxVideoFrameSize = 32 << 20
 

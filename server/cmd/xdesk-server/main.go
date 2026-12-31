@@ -59,6 +59,7 @@ type Server struct {
 	hub            *signaling.Hub
 	relay          *relay.RelayServer
 	relayHostMu    sync.Mutex
+	turnSecret     atomic.Pointer[string]
 	wsRelay        *relay.WSRelay
 	authLimiter    *authRateLimiter
 	loginAccounts  *authRateLimiter

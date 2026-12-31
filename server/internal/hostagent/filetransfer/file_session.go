@@ -83,7 +83,7 @@ func (ps *Session) Command(kind, id string, pkt *controlwire.Files) func() {
 	case "fs.get.rate":
 		ps.fsCancelMu.Lock()
 		if download := ps.fsDownloads[id]; download != nil {
-			download.rate = pkt.Rate
+			download.setRate(pkt.Rate)
 		}
 		ps.fsCancelMu.Unlock()
 	case "fs.get.cancel":

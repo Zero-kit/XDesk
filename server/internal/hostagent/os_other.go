@@ -4,13 +4,10 @@ package hostagent
 
 import (
 	"context"
-	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,92 +34,10 @@ func InjectText(text string) {
 	_ = exec.CommandContext(ctx, "xdotool", "type", "--clearmodifiers", "--delay", "12", "--", text).Run()
 }
 
-func LockWorkstation() error {
-	if runtime.GOOS != "linux" {
-		return fmt.Errorf("desktop lock unavailable on %s", runtime.GOOS)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	session := os.Getenv("XDG_SESSION_ID")
-	if session == "" {
-		session = "auto"
-	}
-	command := func(name string, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.WaitDelay = 250 * time.Millisecond
-		out, err := cmd.Output()
-		return strings.TrimSpace(string(out)), err
-	}
-	locked := func() bool {
-		out, err := command("loginctl", "show-session", session, "--property=LockedHint", "--value")
-		return err == nil && out == "yes"
-	}
-	if locked() {
-		return nil
-	}
-	if _, err := command("loginctl", "lock-session", session); err != nil {
-		if _, dbusErr := command("gdbus", "call", "--session", "--dest", "org.freedesktop.ScreenSaver", "--object-path", "/org/freedesktop/ScreenSaver", "--method", "org.freedesktop.ScreenSaver.Lock"); dbusErr != nil {
-			return fmt.Errorf("desktop lock failed: loginctl: %v, screensaver: %w", err, dbusErr)
-		}
-	}
-	return verifySessionLock(ctx, locked)
-}
-
 // X11 has no additional cursor tracking state to clear after targeted releases.
 func ResetInputState() {}
 
 func displayGPU() string { return "" }
-
-func xDisplay() DisplayInfo {
-	if os.Getenv("DISPLAY") == "" {
-		return DisplayInfo{}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	raw, err := exec.CommandContext(ctx, "xrandr", "--current").Output()
-	if err != nil {
-		return DisplayInfo{}
-	}
-	var active, current DisplayInfo
-	for _, line := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		if fields[1] == "connected" || fields[1] == "disconnected" {
-			current = DisplayInfo{}
-			if fields[1] == "connected" {
-				current = DisplayInfo{ID: 1, Name: fields[0], IsMain: len(fields) > 2 && fields[2] == "primary"}
-				for _, prefix := range []string{"VIRTUAL", "HEADLESS", "VKMS", "DUMMY"} {
-					if strings.HasPrefix(strings.ToUpper(fields[0]), prefix) {
-						current.IsVirtual = true
-						break
-					}
-				}
-			}
-			continue
-		}
-		if current.Name == "" || !strings.Contains(line, "*") {
-			continue
-		}
-		if n, _ := fmt.Sscanf(fields[0], "%dx%d", &current.Width, &current.Height); n != 2 {
-			continue
-		}
-		for _, f := range fields[1:] {
-			if strings.Contains(f, "*") {
-				hz, _ := strconv.ParseFloat(strings.TrimRight(f, "*+"), 64)
-				current.RefreshRate = int(math.Round(hz))
-			}
-		}
-		if current.IsMain {
-			return current
-		}
-		if active.Name == "" {
-			active = current
-		}
-	}
-	return active
-}
 
 func PrimaryScreenInfo() (int, int)                { d := xDisplay(); return d.Width, d.Height }
 func PrimaryRefreshRate() int                      { return xDisplay().RefreshRate }

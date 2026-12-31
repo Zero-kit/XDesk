@@ -81,7 +81,7 @@ func expireInstallingTasks(tx *sql.Tx, userID, deviceID string, now time.Time) e
 func (s *Store) UpdateTarget(userID, sessionID, deviceID string) (string, DeviceUpdatePolicy, error) {
 	var platform string
 	var policy DeviceUpdatePolicy
-	err := s.db.QueryRow(
+	err := s.readDB().QueryRow(
 		"SELECT d.os, d.reported_update_installer, d.update_channel_rev, COALESCE(NULLIF(d.update_channel,''), u.update_channel) "+
 			"FROM devices d JOIN users u ON u.id=d.user_id JOIN sessions s ON s.user_id=u.id "+
 			"WHERE d.user_id=? AND s.id=? AND d.id=?",
@@ -200,7 +200,7 @@ func (s *Store) CancelUpdateTask(audit AuditLog, id string, endWaiting bool) err
 
 func (s *Store) LocalUpdateTask(userID, sessionID string) (*UpdateTask, error) {
 	var device string
-	if err := s.db.QueryRow(`SELECT COALESCE(update_device_id,'') FROM sessions WHERE user_id=? AND id=?`,
+	if err := s.readDB().QueryRow(`SELECT COALESCE(update_device_id,'') FROM sessions WHERE user_id=? AND id=?`,
 		userID, sessionID).Scan(&device); err != nil || device == "" {
 		return nil, ErrForbidden
 	}

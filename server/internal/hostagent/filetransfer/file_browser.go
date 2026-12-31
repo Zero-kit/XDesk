@@ -2,18 +2,22 @@ package filetransfer
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
@@ -27,23 +31,54 @@ type remoteFSEntry struct {
 	ModTime int64  `json:"mod_time"`
 }
 
+type remoteEntryOrder struct {
+	items []remoteFSEntry
+	keys  []string
+}
+
+func (o remoteEntryOrder) Len() int { return len(o.items) }
+
+func (o remoteEntryOrder) Less(i, j int) bool {
+	if o.items[i].IsDir != o.items[j].IsDir {
+		return o.items[i].IsDir
+	}
+	if o.keys == nil || o.keys[i] == o.keys[j] {
+		return o.items[i].Name < o.items[j].Name
+	}
+	return o.keys[i] < o.keys[j]
+}
+
+func (o remoteEntryOrder) Swap(i, j int) {
+	o.items[i], o.items[j] = o.items[j], o.items[i]
+	if o.keys != nil {
+		o.keys[i], o.keys[j] = o.keys[j], o.keys[i]
+	}
+}
+
+func sortRemoteEntries(items []remoteFSEntry) {
+	if len(items) < 2 {
+		return
+	}
+	// Fold each name once. Already-lowercase listings need no extra key array.
+	var keys []string
+	for i := range items {
+		key := strings.ToLower(items[i].Name)
+		if keys == nil {
+			if key == items[i].Name {
+				continue
+			}
+			keys = make([]string, len(items))
+			for j := range items[:i] {
+				keys[j] = items[j].Name
+			}
+		}
+		keys[i] = key
+	}
+	sort.Sort(remoteEntryOrder{items: items, keys: keys})
+}
+
 // Limit concurrent remote file/folder downloads so repeated large directory zips cannot exhaust /tmp.
 var fsGetSem = make(chan struct{}, 2)
-
-func listWindowsDrives() []remoteFSEntry {
-	var out []remoteFSEntry
-	for c := 'A'; c <= 'Z'; c++ {
-		root := fmt.Sprintf("%c:\\", c)
-		if info, err := os.Stat(root); err == nil && info.IsDir() {
-			out = append(out, remoteFSEntry{
-				Name:  root,
-				Path:  root,
-				IsDir: true,
-			})
-		}
-	}
-	return out
-}
 
 func (ps *Session) handleFSList(reqPath string) {
 	scope, ok := ps.beginFS(reqPath, "fs.list.res")
@@ -63,11 +98,17 @@ func (ps *Session) handleFSList(reqPath string) {
 	}
 
 	if runtime.GOOS == "windows" && (reqPath == "/" || reqPath == "\\") {
+		drives, err := listWindowsDrives()
+		if err != nil {
+			payload, _ := messages.Marshal(map[string]any{"type": "fs.list.res", "path": "/", "error": err.Error()})
+			ps.channel.Reply(payload)
+			return
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"type":    "fs.list.res",
 			"path":    "/",
 			"parent":  "",
-			"entries": listWindowsDrives(),
+			"entries": drives,
 		})
 		ps.channel.Reply(payload)
 		return
@@ -99,12 +140,7 @@ func (ps *Session) handleFSList(reqPath string) {
 			ModTime: info.ModTime().Unix(),
 		})
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].IsDir != items[j].IsDir {
-			return items[i].IsDir
-		}
-		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
-	})
+	sortRemoteEntries(items)
 
 	parent := filepath.Dir(cleanPath)
 	if parent == cleanPath {
@@ -137,6 +173,18 @@ func (r transferReader) Read(dst []byte) (int, error) {
 }
 
 func zipDirToTempFile(ctx context.Context, srcDir, tempDir string, maxBytes int64) (string, int64, error) {
+	name, size, err := writeDirectoryZIP(ctx, srcDir, tempDir, maxBytes, true)
+	if errors.Is(err, errStoredZIPTooLarge) {
+		// An unusual compressed file can still benefit from deflate. Give
+		// directories near the transfer limit the same chance as before.
+		return writeDirectoryZIP(ctx, srcDir, tempDir, maxBytes, false)
+	}
+	return name, size, err
+}
+
+var errStoredZIPTooLarge = errors.New("stored zip exceeded the transfer limit")
+
+func writeDirectoryZIP(ctx context.Context, srcDir, tempDir string, maxBytes int64, storeCompressed bool) (string, int64, error) {
 	tmp, err := os.CreateTemp(tempDir, "xdesk-dir-*.zip")
 	if err != nil {
 		return "", 0, err
@@ -145,6 +193,7 @@ func zipDirToTempFile(ctx context.Context, srcDir, tempDir string, maxBytes int6
 	zw := zip.NewWriter(tmp)
 	baseName := filepath.Base(srcDir)
 	var totalRaw int64
+	var stored bool
 
 	walkErr := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -176,16 +225,20 @@ func zipDirToTempFile(ctx context.Context, srcDir, tempDir string, maxBytes int6
 		}
 		hdr.Name = zipName
 		hdr.Method = zip.Deflate
-		w, err := zw.CreateHeader(hdr)
-		if err != nil {
-			return err
-		}
 		f, err := os.Open(path)
 		if err != nil {
 			return nil
 		}
+		defer f.Close()
+		if storeCompressed && info.Size() >= 64<<10 && alreadyCompressed(f, filepath.Ext(path)) {
+			hdr.Method = zip.Store
+			stored = true
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
 		_, copyErr := io.Copy(w, transferReader{ctx, f})
-		_ = f.Close()
 		return copyErr
 	})
 
@@ -206,14 +259,65 @@ func zipDirToTempFile(ctx context.Context, srcDir, tempDir string, maxBytes int6
 	}
 	if fi.Size() > maxBytes {
 		_ = os.Remove(tmpPath)
+		if stored {
+			return "", 0, errStoredZIPTooLarge
+		}
 		return "", 0, fmt.Errorf("zip_too_large")
 	}
 	return tmpPath, fi.Size(), nil
 }
 
+var compressedMediaTypes = map[string]string{
+	".zip": "application/zip", ".jar": "application/zip", ".apk": "application/zip",
+	".docx": "application/zip", ".xlsx": "application/zip", ".pptx": "application/zip",
+	".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg", ".webp": "image/webp",
+	".gz": "application/x-gzip", ".tgz": "application/x-gzip",
+	".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/webm", ".mp3": "audio/mpeg",
+}
+
+// Match the extension and detected content. Unknown and renamed files keep
+// deflate. Only the formats absent from net/http need explicit signatures.
+func alreadyCompressed(f *os.File, ext string) bool {
+	ext = strings.ToLower(ext)
+	if mime, ok := compressedMediaTypes[ext]; ok {
+		var header [512]byte
+		n, _ := f.ReadAt(header[:], 0)
+		return http.DetectContentType(header[:n]) == mime
+	}
+	var magic string
+	switch ext {
+	case ".7z":
+		magic = "7z\xbc\xaf\x27\x1c"
+	case ".xz":
+		magic = "\xfd7zXZ\x00"
+	case ".zst":
+		magic = "\x28\xb5\x2f\xfd"
+	default:
+		return false
+	}
+	var header [8]byte
+	n, _ := f.ReadAt(header[:len(magic)], 0)
+	return bytes.Equal(header[:n], []byte(magic))
+}
+
 type fsDownload struct {
-	cancel context.CancelFunc
-	rate   int
+	cancel  context.CancelFunc
+	limiter *rate.Limiter
+}
+
+// Called under fsCancelMu or before publication. Apply the new rate at
+// command time, even while the sender is waiting for channel capacity.
+func (d *fsDownload) setRate(bytesPerSecond int) {
+	if bytesPerSecond <= 0 {
+		d.limiter = nil
+		return
+	}
+	target := rate.Limit(max(64*1024, bytesPerSecond))
+	if d.limiter == nil {
+		d.limiter = rate.NewLimiter(target, fsChunkBytes)
+	} else {
+		d.limiter.SetLimit(target)
+	}
 }
 
 func (ps *Session) registerFSGet(id string, rate int) (context.Context, func()) {
@@ -222,7 +326,8 @@ func (ps *Session) registerFSGet(id string, rate int) (context.Context, func()) 
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
-	download := &fsDownload{cancel: cancel, rate: rate}
+	download := &fsDownload{cancel: cancel}
+	download.setRate(rate)
 	ps.fsCancelMu.Lock()
 	if ps.fsDownloads == nil {
 		ps.fsDownloads = make(map[string]*fsDownload)
@@ -387,25 +492,33 @@ func (ps *Session) handleFSGet(dlCtx context.Context, id, filePath string, reqOf
 		return
 	}
 
-	buf := make([]byte, fsChunkBytes)
-	for idx := 0; idx < chunks; idx++ {
-		// Reserve space on the reliable channel for interactive controls.
-		for {
-			if ps.channel.Ready() {
-				break
-			}
-			select {
-			case <-dlCtx.Done():
-				return
-			case <-time.After(10 * time.Millisecond):
+	// Backpressure may change while waiting for tokens. Avoid spending
+	// credit on a blocked channel or crowding out control messages.
+	waitReady := func() bool {
+		for !ps.channel.Ready() {
+			if !waitForDownload(dlCtx, 10*time.Millisecond) {
+				return false
 			}
 		}
-		if dlCtx.Err() != nil {
+		return dlCtx.Err() == nil
+	}
+	buf := make([]byte, fsChunkBytes)
+	for idx := 0; idx < chunks; idx++ {
+		if !waitReady() {
 			return
 		}
 		n, readErr := io.ReadFull(f, buf[:min(int64(len(buf)), remaining)])
 		if readErr != nil {
 			sendErr("file_read_failed", readErr.Error())
+			return
+		}
+		ps.fsCancelMu.Lock()
+		var limiter *rate.Limiter
+		if download := ps.fsDownloads[id]; download != nil {
+			limiter = download.limiter
+		}
+		ps.fsCancelMu.Unlock()
+		if limiter != nil && (limiter.WaitN(dlCtx, n) != nil || !waitReady()) {
 			return
 		}
 		frame := stream.EncodeFileChunk(stream.FileChunkDownload, id, idx, buf[:n])
@@ -416,20 +529,7 @@ func (ps *Session) handleFSGet(dlCtx context.Context, id, filePath string, reqOf
 		if remaining == 0 {
 			break
 		}
-		ps.fsCancelMu.Lock()
-		rate := 0
-		if download := ps.fsDownloads[id]; download != nil {
-			rate = download.rate
-		}
-		ps.fsCancelMu.Unlock()
-		var delay time.Duration
-		if rate > 0 {
-			rate = max(64*1024, rate)
-			delay = time.Duration(n) * time.Second / time.Duration(rate)
-		} else if idx%8 == 7 {
-			delay = 2 * time.Millisecond
-		}
-		if delay > 0 && !waitForDownload(dlCtx, delay) {
+		if limiter == nil && idx%8 == 7 && !waitForDownload(dlCtx, 2*time.Millisecond) {
 			return
 		}
 	}

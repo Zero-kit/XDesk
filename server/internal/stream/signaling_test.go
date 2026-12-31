@@ -52,3 +52,16 @@ func TestSignalingRequiresValidGreeting(t *testing.T) {
 		})
 	}
 }
+
+func TestSignalingRetryAfter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	_, err := DialSignaling(t.Context(), "ws"+server.URL[4:], "test")
+	var response *SignalingHTTPError
+	if !errors.As(err, &response) || response.StatusCode != 429 || response.RetryAfter != 7*time.Second {
+		t.Fatalf("lost overload hint: %v", err)
+	}
+}

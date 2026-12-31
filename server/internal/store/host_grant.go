@@ -18,7 +18,7 @@ func (s *Store) EnsureHostGrant(user, device, id string) (string, error) {
 
 func (s *Store) HostGrantActive(user, device, id string) bool {
 	var active bool
-	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM host_grants g
+	err := s.readDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM host_grants g
 		JOIN devices d ON d.id=g.device_id WHERE g.id=? AND g.device_id=? AND d.user_id=?
 		AND d.allow_remote_control=1)`, id, device, user).Scan(&active)
 	return err == nil && active
@@ -27,7 +27,7 @@ func (s *Store) HostGrantActive(user, device, id string) bool {
 // A TURN username carries a signed session ID, not the device credential.
 func (s *Store) HostGrantSessionActive(id string) bool {
 	var active bool
-	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM host_grants g
+	err := s.readDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM host_grants g
 		JOIN devices d ON d.id=g.device_id WHERE g.id=? AND d.allow_remote_control=1)`, id).Scan(&active)
 	return err == nil && active
 }

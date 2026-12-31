@@ -25,6 +25,33 @@ func TestClipboardDIBAndPNGRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUnpackBGRXIgnoresReservedBytes(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i*17 + 1)
+	}
+	raw := PackDIB(img)
+	for _, topDown := range []bool{false, true} {
+		if topDown {
+			binary.LittleEndian.PutUint32(raw[8:], ^uint32(1)) // height -2
+		}
+		got := UnpackDIB(raw)
+		for y := 0; y < 2; y++ {
+			srcY := y
+			if topDown {
+				srcY = 1 - y
+			}
+			for x := 0; x < 3; x++ {
+				want := img.NRGBAAt(x, srcY)
+				want.A = 255
+				if got == nil || got.NRGBAAt(x, y) != want {
+					t.Fatalf("BGRX mismatch at (%d,%d), topDown=%v", x, y, topDown)
+				}
+			}
+		}
+	}
+}
+
 func TestUnpackDIBBitfields(t *testing.T) {
 	raw := make([]byte, 56)
 	put := binary.LittleEndian

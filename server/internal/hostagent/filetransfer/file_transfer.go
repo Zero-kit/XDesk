@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -68,6 +69,16 @@ func sanitizeTransferFilename(name string) string {
 		}
 	}
 	out := strings.TrimSpace(b.String())
+	if runtime.GOOS == "windows" {
+		out = strings.TrimRight(out, " .")
+		// Windows versions differ on device names with extensions.
+		// Check the bare stem for interoperability and preserve dotfiles.
+		stem, _, _ := strings.Cut(out, ".")
+		stem = strings.TrimRight(stem, " ")
+		if stem != "" && !filepath.IsLocal(stem) {
+			out = "_" + out
+		}
+	}
 	if out == "" {
 		return "xdesk_file"
 	}

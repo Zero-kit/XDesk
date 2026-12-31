@@ -17,16 +17,34 @@ import (
 
 var av1Sample = []byte{0x12, 0, 0x0a, 2, 0, 0, 0x32, 2, 0, 0}
 
-func TestRTCVideoNegotiation(t *testing.T) {
-	sdp := "a=rtpmap:99 H265/90000\r\na=rtpmap:100 AV1/90000\r\n"
-	for _, tt := range []struct{ sdp, request, want string }{
-		{sdp, codecH264, codecH264}, {sdp, codecAV1, codecAV1}, {sdp, "", codecHEVC},
-		{"a=rtpmap:100 AV1/90000", "", codecH264}, {"a=rtpmap:100 XAV1/90000", codecAV1, codecH264},
+const testSDPHeader = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+const testAVC = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n"
+const testAllFormats = testSDPHeader + "m=video 9 UDP/TLS/RTP/SAVPF 96 99 100\r\na=rtpmap:96 H264/90000\r\na=rtpmap:99 H265/90000\r\na=rtpmap:100 AV1/90000\r\n"
+
+func TestRTCOfferScope(t *testing.T) {
+	const hevc = "m=video 9 UDP/TLS/RTP/SAVPF 99\r\na=rtpmap:99 H265/90000\r\n"
+	const avc = testSDPHeader + testAVC
+	for _, tc := range []struct{ raw, request, want string }{
+		{testAllFormats, codecH264, codecH264}, {testAllFormats, codecAV1, codecAV1}, {testAllFormats, "", codecHEVC},
+		{avc + hevc + "a=inactive\r\n", codecHEVC, codecH264},
+		{avc + hevc + "a=sendonly\r\n", codecHEVC, codecH264},
+		{avc + hevc + "a=recvonly\r\n", codecHEVC, codecHEVC},
+		{avc + "m=video 0 UDP/TLS/RTP/SAVPF 99\r\na=rtpmap:99 H265/90000\r\n", "", codecH264},
+		{avc + "m=audio 9 UDP/TLS/RTP/SAVPF 99\r\na=rtpmap:99 H265/90000\r\n", "", codecH264},
+		{avc + "a=rtpmap:99 H265/90000\r\n", "", codecH264},
+		{avc + "a=rtpmap:100 AV1/90000\r\n", codecAV1, codecH264},
+		{testSDPHeader + "a=inactive\r\n" + hevc, "", ""},
+		{testSDPHeader + "a=inactive\r\n" + hevc + "a=recvonly\r\n", "", codecHEVC},
+		{testSDPHeader + hevc, codecH264, ""},
+		{"a=rtpmap:99 H265/90000", "", ""},
 	} {
-		if got := rtcOfferCodec(tt.sdp, tt.request); got != tt.want {
-			t.Errorf("request %q: %s", tt.request, got)
+		if got := rtcCaptureCodec(tc.raw, tc.request, "windows", false, false); got != tc.want {
+			t.Errorf("%q request=%s: %q want %q", tc.raw, tc.request, got, tc.want)
 		}
 	}
+}
+
+func TestRTCVideoNegotiation(t *testing.T) {
 	w, err := newRTCWriter(context.Background(), false, codecAV1)
 	if err != nil {
 		t.Fatal(err)

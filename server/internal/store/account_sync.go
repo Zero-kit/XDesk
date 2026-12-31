@@ -103,7 +103,7 @@ func preferenceRows(tx *sql.Tx, user, table string, fields []preferenceField, de
 
 func (s *Store) GetAccountSnapshot(ctx context.Context, user string) (AccountSnapshot, error) {
 	var result AccountSnapshot
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return result, err
 	}

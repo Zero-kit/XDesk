@@ -65,6 +65,7 @@ type Agent struct {
 	consentGate   consent.Gate
 	extension     extensionManager
 	captures      capture.Lifetime
+	displayPower  displayPower
 	displayRoute  sync.RWMutex
 	gpu           capture.Pool
 	codecs        atomic.Uint32
@@ -114,6 +115,9 @@ func NewAgent(cfg Config) *Agent {
 		peers:  make(map[string]*peerSlot),
 	}
 	a.gamepads.Open = a.openGamepad
+	if !cfg.PrivacyScreen && os.Getenv("XDESK_KEEP_DISPLAY_ON") != "0" {
+		a.displayPower.request = platformDisplayRequest
+	}
 	return a
 }
 
@@ -180,15 +184,21 @@ func (a *Agent) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := a.runWebSocketLoop(ctx); errors.Is(err, stream.ErrProtocolMismatch) {
+		err := a.runWebSocketLoop(ctx)
+		if errors.Is(err, stream.ErrProtocolMismatch) {
 			return err
-		} else if err != nil && ctx.Err() == nil {
-			log.Printf("[host] ws disconnected: %v (reconnecting in 3s)", err)
 		}
-		select {
-		case <-ctx.Done():
+		var hint time.Duration
+		var response *stream.SignalingHTTPError
+		if errors.As(err, &response) {
+			hint = response.RetryAfter
+		}
+		delay := retry.Delay(3*time.Second, hint)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("[host] ws disconnected: %v (reconnecting in %s)", err, delay)
+		}
+		if !retry.Wait(ctx, delay) {
 			return ctx.Err()
-		case <-time.After(3 * time.Second):
 		}
 	}
 }
@@ -216,7 +226,7 @@ func (a *Agent) login(ctx context.Context) error {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode != http.StatusOK || out.Token == "" {
-		return &retry.HTTPError{Status: resp.StatusCode, Detail: out.Error}
+		return &retry.HTTPError{RetryAfter: stream.RetryAfter(resp), Status: resp.StatusCode, Detail: out.Error}
 	}
 	a.token = out.Token
 	return nil
@@ -282,7 +292,7 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return &retry.HTTPError{Status: resp.StatusCode}
+		return &retry.HTTPError{RetryAfter: stream.RetryAfter(resp), Status: resp.StatusCode}
 	}
 	return nil
 }

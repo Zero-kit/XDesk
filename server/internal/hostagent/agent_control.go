@@ -75,6 +75,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	if msg.Type == "stream.standby" && ps.relayWS != nil && !ps.headless && msg.Standby != nil {
 		old := ps.standby.Swap(*msg.Standby)
 		if old != *msg.Standby {
+			a.refreshDisplayPower()
 			log.Printf("[transport] host session=%s WS standby=%t", ps.recoveryID, *msg.Standby)
 		}
 		if !old && *msg.Standby {
@@ -111,6 +112,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		case "stream.promote":
 			displayChanged := a.moveHandoverDisplays(ps, true)
 			ps.probing.Store(false)
+			a.refreshDisplayPower()
 			route := "webrtc"
 			if ps.quicConn != nil {
 				route = "quic"

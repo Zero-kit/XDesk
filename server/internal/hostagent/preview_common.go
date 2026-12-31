@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"xdesk/server/internal/stream"
+
+	"golang.org/x/image/draw"
 )
 
 // encodeScaledJPEG downscales src to at most maxWidth pixels wide (preserving aspect ratio)
@@ -33,19 +35,8 @@ func encodeScaledJPEG(src image.Image, maxWidth int, quality int) ([]byte, error
 		dw := maxWidth
 		dh := max(1, (sh*dw)/sw)
 		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-		for y := 0; y < dh; y++ {
-			sy := b.Min.Y + (y*sh)/dh
-			rowOff := y * dst.Stride
-			for x := 0; x < dw; x++ {
-				sx := b.Min.X + (x*sw)/dw
-				r, g, bl, _ := src.At(sx, sy).RGBA()
-				off := rowOff + x*4
-				dst.Pix[off] = uint8(r >> 8)
-				dst.Pix[off+1] = uint8(g >> 8)
-				dst.Pix[off+2] = uint8(bl >> 8)
-				dst.Pix[off+3] = 255
-			}
-		}
+		// Blend neighboring samples to reduce aliasing on small text and thin lines.
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 		out = dst
 	}
 

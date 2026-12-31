@@ -17,6 +17,10 @@ typedef struct {
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC attach;
     PFNGLGETERRORPROC error;
     PFNGLFINISHPROC finish;
+    PFNGLFLUSHPROC flush;
+    PFNEGLCREATESYNCKHRPROC create_fence;
+    PFNEGLCLIENTWAITSYNCKHRPROC wait_fence;
+    PFNEGLDESTROYSYNCKHRPROC destroy_fence;
     int modifiers;
 } DmaAPI;
 
@@ -38,6 +42,14 @@ static int dma_init(DmaAPI *api, SDL_Renderer *ren) {
     api->attach = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)lookup("glEGLImageTargetTexture2DOES");
     api->error = SDL_GL_GetProcAddress("glGetError");
     api->finish = SDL_GL_GetProcAddress("glFinish");
+    const char *fences = getenv("XDESK_LINUX_DMABUF_FENCE");
+    if ((!fences || strcmp(fences, "0")) && strstr(ext, "EGL_KHR_fence_sync")) {
+        api->flush = SDL_GL_GetProcAddress("glFlush");
+        api->create_fence = (PFNEGLCREATESYNCKHRPROC)lookup("eglCreateSyncKHR");
+        api->wait_fence = (PFNEGLCLIENTWAITSYNCKHRPROC)lookup("eglClientWaitSyncKHR");
+        api->destroy_fence = (PFNEGLDESTROYSYNCKHRPROC)lookup("eglDestroySyncKHR");
+        if (!api->flush || !api->wait_fence || !api->destroy_fence) api->create_fence = NULL;
+    }
     return api->create && api->destroy && api->attach && api->error && api->finish;
 }
 

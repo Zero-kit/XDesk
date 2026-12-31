@@ -79,6 +79,5 @@ func (s *Server) validTURNSession(sessionID string) bool {
 	if strings.HasPrefix(sessionID, auth.HostGrantPrefix) {
 		return s.store.HostGrantSessionActive(sessionID)
 	}
-	_, err := s.store.GetSession(sessionID)
-	return err == nil
+	return s.store.SessionExists(sessionID)
 }

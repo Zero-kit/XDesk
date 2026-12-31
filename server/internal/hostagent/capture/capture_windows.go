@@ -60,6 +60,7 @@ var (
 	codecApiAVEncMPVDefaultBP       = windows.GUID{Data1: 0x8d390aac, Data2: 0xdc5c, Data3: 0x4200, Data4: [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
 	codecApiAVEncMPVGOPSize         = windows.GUID{Data1: 0x95f31b26, Data2: 0x95a4, Data3: 0x41aa, Data4: [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
 	codecApiAVEncVideoForceKeyFrame = windows.GUID{Data1: 0x398c1b98, Data2: 0x8353, Data3: 0x475a, Data4: [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
+	mfRateControlMode               = windows.GUID{Data1: 0x1c0608e9, Data2: 0x370c, Data3: 0x4710, Data4: [8]byte{0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23}}
 	codecApiAVEncCommonMeanBitRate  = windows.GUID{Data1: 0xf7222374, Data2: 0x2144, Data3: 0x4815, Data4: [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
 	codecApiAVEncCommonMaxBitRate   = windows.GUID{Data1: 0x9651eae4, Data2: 0x39b9, Data3: 0x4ebf, Data4: [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
 	iidFactory                      = windows.GUID{Data1: 0x770aae78, Data2: 0xf26f, Data3: 0x4dba, Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
@@ -243,7 +244,6 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	hadNativeSuccess := false
 	nativeDisabled := false
 	nativeFailures := 0
-	const maxNativeFailures = 4
 	for ctx.Err() == nil {
 		if !only {
 			tryWindowsVirtualCapture(ctx, track, fps, ctrl.OpenBitrate(bitrateKbps))
@@ -273,7 +273,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 			nativeFailures++
 			log.Printf("[capture] native GPU stopped: %v", nativeErr)
 			shouldRetry := !isNativeGPUUnsupported(nativeErr) && (isDesktopSwitchError(nativeErr) || (hadNativeSuccess && nativeErr != nil))
-			if shouldRetry && nativeFailures < maxNativeFailures {
+			if retryNativeGPU(nativeErr, nativeFailures, shouldRetry) {
 				retryDelay := 400 * time.Millisecond
 				if winservice.WorkerMode() {
 					retryDelay = 150 * time.Millisecond

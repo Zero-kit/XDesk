@@ -13,11 +13,20 @@ import (
 )
 
 func (s *Server) embeddedTURNCredentials() (string, string) {
-	secret, _ := s.store.GetSetting("embedded_turn_secret", "")
-	if secret == "" {
-		secret = auth.RandomID("turn")
-		_ = s.store.SetSetting("embedded_turn_secret", secret)
+	if secret := s.turnSecret.Load(); secret != nil {
+		return "xdesk", *secret
 	}
+	secret, err := s.store.GetSetting("embedded_turn_secret", "")
+	if err != nil {
+		return "", ""
+	}
+	if secret == "" {
+		secret, err = s.store.EnsureSetting("embedded_turn_secret", auth.RandomID("turn"))
+		if err != nil || secret == "" {
+			return "", ""
+		}
+	}
+	s.turnSecret.Store(&secret)
 	return "xdesk", secret
 }
 

@@ -95,13 +95,7 @@ func (c *ICECache) RefreshIfDue(parent context.Context, serverURL, token string,
 	}
 	if c.refreshing == nil {
 		c.refreshing = make(chan struct{})
-		go func() {
-			c.refresh(parent, serverURL, token)
-			c.mu.Lock()
-			close(c.refreshing)
-			c.refreshing = nil
-			c.mu.Unlock()
-		}()
+		go c.refresh(parent, serverURL, token)
 	}
 	// A deployment without STUN or TURN returns a valid empty server list.
 	if expired {
@@ -120,7 +114,7 @@ func (c *ICECache) EnsureFresh(ctx context.Context, serverURL, token string, pro
 		return
 	}
 	if ready := c.Prefetch(serverURL, token); ready != nil {
-		if probe && len(iceconfig.DirectOnly(c.Snapshot())) > 0 {
+		if probe && c.hasDiscovery() {
 			// This direct-only probe can use cached STUN while TURN renews.
 			return
 		}
@@ -140,6 +134,14 @@ func (c *ICECache) EnsureFresh(ctx context.Context, serverURL, token string, pro
 	}
 }
 
+func (c *ICECache) hasDiscovery() bool {
+	c.mu.RLock()
+	// Refresh replaces the entire list. Parse the immutable URLs outside the lock.
+	servers := c.servers
+	c.mu.RUnlock()
+	return iceconfig.HasDiscovery(servers)
+}
+
 func (c *ICECache) refresh(ctx context.Context, serverURL, token string) {
 	fresh, err := iceconfig.Fetch(ctx, serverURL, token)
 	c.mu.Lock()
@@ -148,4 +150,7 @@ func (c *ICECache) refresh(ctx context.Context, serverURL, token string) {
 		c.servers = fresh
 		c.fetched = time.Now()
 	}
+	// Publish the snapshot and wake all waiters under the same lock.
+	close(c.refreshing)
+	c.refreshing = nil
 }

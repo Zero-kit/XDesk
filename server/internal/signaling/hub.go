@@ -2,7 +2,6 @@ package signaling
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/store"
@@ -86,7 +86,6 @@ type peer struct {
 	quicResume     bool
 	revokedBy      string // server-side shutdown reason, protected by Hub.mu
 	writeFailed    atomic.Bool
-	lastHBSig      string
 	conn           *websocket.Conn
 	sendCh         chan []byte
 	done           chan struct{}
@@ -117,19 +116,20 @@ type userRoom struct {
 }
 
 type Hub struct {
-	mu       sync.RWMutex
-	rooms    map[string]*userRoom
-	forward  map[forwardKey]*forwardRoute
-	relays   map[forwardKey]*desktopRelayRoute
-	invites  map[[32]byte]assistanceInvite
-	assists  map[string]*desktopRelayRoute
-	metrics  map[string]HostMetrics
-	previews map[string]*devicePreview
-	power    map[string]pendingPower
-	wake     map[string]*pendingWake
-	store    *store.Store
-	authMgr  *auth.Manager
-	upgrader websocket.Upgrader
+	mu            sync.RWMutex
+	rooms         map[string]*userRoom
+	forward       map[forwardKey]*forwardRoute
+	relays        map[forwardKey]*desktopRelayRoute
+	invites       map[[32]byte]assistanceInvite
+	assists       map[string]*desktopRelayRoute
+	metrics       map[string]HostMetrics
+	previews      map[string]*devicePreview
+	previewFrames *simplelru.LRU[string, *devicePreview]
+	power         map[string]pendingPower
+	wake          map[string]*pendingWake
+	store         *store.Store
+	authMgr       *auth.Manager
+	upgrader      websocket.Upgrader
 }
 
 func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
@@ -231,6 +231,24 @@ func percentSignature(n *int) int {
 		return -1
 	}
 	return *n
+}
+
+type heartbeatSignature struct {
+	resolution, codecs, lanIP, version string
+	refreshRate, cpu, memory           int
+	codecsReported                     bool
+}
+
+func heartbeatStatus(msg Message, lanIP string) heartbeatSignature {
+	status := heartbeatSignature{
+		resolution: msg.Resolution, refreshRate: msg.RefreshRate, lanIP: lanIP,
+		version: strings.TrimSpace(msg.Version), cpu: percentSignature(msg.CPUPercent),
+		memory: percentSignature(msg.MemPercent), codecsReported: msg.Codecs != nil,
+	}
+	if msg.Codecs != nil {
+		status.codecs = *msg.Codecs
+	}
+	return status
 }
 
 func (h *Hub) GetHostMetrics(userID, deviceID string) (cpu, mem *int) {
@@ -533,6 +551,7 @@ func (h *Hub) registerPeer(p *peer) {
 
 func (h *Hub) unregisterPeer(p *peer, readErr error) {
 	removedHost := false
+	var lastHeartbeat time.Time
 	h.mu.Lock()
 	room := h.rooms[p.userID]
 	if room != nil {
@@ -541,6 +560,7 @@ func (h *Hub) unregisterPeer(p *peer, readErr error) {
 				removedHost = true
 				delete(room.hosts, p.deviceID)
 				key := p.userID + ":" + p.deviceID
+				lastHeartbeat = h.metrics[key].sampledAt
 				delete(h.metrics, key)
 				h.clearPreviewLocked(key)
 			}
@@ -566,6 +586,9 @@ func (h *Hub) unregisterPeer(p *peer, readErr error) {
 
 	if p.role == "host" {
 		if removedHost {
+			if !lastHeartbeat.IsZero() {
+				_ = h.store.RecordLastHeartbeat(p.userID, p.deviceID, lastHeartbeat)
+			}
 			h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 		}
 	} else {
@@ -615,6 +638,8 @@ func (h *Hub) writeLoop(p *peer) {
 }
 
 func (h *Hub) readLoop(p *peer) error {
+	var lastStatus heartbeatSignature
+	statusSent := false
 	p.conn.SetReadLimit(512 * 1024)
 	_ = p.conn.SetReadDeadline(time.Now().Add(65 * time.Second))
 	p.conn.SetPongHandler(func(string) error {
@@ -670,20 +695,20 @@ func (h *Hub) readLoop(p *peer) error {
 				if net.ParseIP(lanIP) == nil {
 					lanIP = ""
 				}
-				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, nil)
+				received := time.Now()
+				err := h.store.TouchDeviceHeartbeat(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version)
 				h.mu.Lock()
 				if room := h.rooms[p.userID]; room != nil && room.hosts[p.deviceID] == p {
-					h.metrics[p.userID+":"+p.deviceID] = HostMetrics{sampledAt: time.Now(), CPUPercent: validPercent(msg.CPUPercent), MemPercent: validPercent(msg.MemPercent)}
+					h.metrics[p.userID+":"+p.deviceID] = HostMetrics{sampledAt: received, CPUPercent: validPercent(msg.CPUPercent), MemPercent: validPercent(msg.MemPercent)}
 				}
 				h.mu.Unlock()
 
-				codecSig := ""
-				if msg.Codecs != nil {
-					codecSig = *msg.Codecs
-				}
-				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, codecSig, lanIP, msg.Version, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
-				if hbSig != p.lastHBSig {
-					p.lastHBSig = hbSig
+				status := heartbeatStatus(msg, lanIP)
+				if err != nil {
+					statusSent = false
+				} else if !statusSent || status != lastStatus {
+					lastStatus = status
+					statusSent = true
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 				}
 			}

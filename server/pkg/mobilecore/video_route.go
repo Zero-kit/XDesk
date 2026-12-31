@@ -12,6 +12,31 @@ import (
 // IDs must never be reused, including when a failed probe returns to WS.
 var nextVideoID atomic.Int64
 
+// Frame kinds cross JNI alongside the payload. Keep the values stable for
+// the Android decoder queue, where configuration alone must not end recovery.
+const (
+	videoDelta int32 = iota
+	videoConfig
+	videoKey
+)
+
+func videoFrameKind(data []byte, codec string) int32 {
+	if codec == "AV1" {
+		if stream.AV1DecoderReady(data) {
+			return videoKey
+		}
+		return videoDelta
+	}
+	key, headers := stream.AnnexBFrameKind(data, codec == "H.265")
+	if key {
+		return videoKey
+	}
+	if headers {
+		return videoConfig
+	}
+	return videoDelta
+}
+
 type videoRoute struct {
 	id     int64
 	owner  viewer.VideoOwner

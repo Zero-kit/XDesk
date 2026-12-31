@@ -3,7 +3,9 @@ package signaling
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -38,15 +40,22 @@ func TestPreviewDoesNotReturnStaleImageOnFailure(t *testing.T) {
 		host := &peer{done: make(chan struct{}), sendCh: make(chan []byte, 1)}
 		hub := NewHub(nil, nil)
 		hub.rooms["owner"] = &userRoom{hosts: map[string]*peer{"desktop": host}}
-		hub.previews["owner:desktop"] = &devicePreview{updatedAt: time.Now(), data: []byte("old")}
+		frame := &devicePreview{updatedAt: time.Now(), data: []byte("old")}
 		if !force {
-			hub.previews["owner:desktop"].updatedAt = time.Now().Add(-previewCacheTTL)
+			frame.updatedAt = time.Now().Add(-previewCacheTTL)
 		}
+		hub.mu.Lock()
+		hub.retainPreviewLocked("owner:desktop", frame)
+		hub.mu.Unlock()
 		close(host.done)
 		if data, ok := hub.GetOrRequestPreview(context.Background(), "owner", "desktop", force); ok || data != nil {
 			t.Fatalf("returned stale data on force=%v", force)
 		}
-		if cached := hub.previews["owner:desktop"]; cached.waiters > 0 || len(cached.data) > 0 {
+		hub.mu.RLock()
+		cached := hub.previews["owner:desktop"]
+		stale := cached == nil || cached.waiters > 0 || len(cached.data) > 0 || len(frame.data) != 0
+		hub.mu.RUnlock()
+		if stale {
 			t.Fatalf("stale state after failed refresh: %+v", cached)
 		}
 	}
@@ -188,7 +197,52 @@ func TestPrivacyInvalidatesPreviewAndRejectsStaleMessages(t *testing.T) {
 	if data := <-result; data != "fresh" || hub.ExpectsPreview(host.userID, host.deviceID, next.SessionID) {
 		t.Fatalf("unexpected result %q or request ID accepted twice", data)
 	}
-	if !hub.updatePrivacy(host, begin) || len(hub.previews) != 0 {
+	if !hub.updatePrivacy(host, begin) || len(hub.previews) != 0 || hub.previewFrames.Len() != 0 {
 		t.Fatal("existing cache survived privacy mode")
 	}
+}
+
+func TestPreviewRetentionBoundAndExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewHub(nil, nil)
+		room := &userRoom{hosts: make(map[string]*peer)}
+		hub.rooms["owner"] = room
+		store := func(id string) {
+			room.hosts[id] = &peer{}
+			hub.previews["owner:"+id] = &devicePreview{
+				requestID: "req", lastReqAt: time.Now(), ready: make(chan struct{}),
+			}
+			hub.StorePreview("owner", id, "req", []byte(id))
+		}
+		for i := range previewFrameLimit {
+			store(strconv.Itoa(i))
+		}
+		if data, ok := hub.GetOrRequestPreview(t.Context(), "owner", "0", false); !ok || string(data) != "0" {
+			t.Fatal("missing cached image")
+		}
+		time.Sleep(time.Second)
+		store("extra")
+		hub.mu.RLock()
+		evicted := hub.previewFrames.Len() == previewFrameLimit && hub.previewFrames.Contains("owner:0") &&
+			!hub.previewFrames.Contains("owner:1") && len(hub.previews) == 0
+		hub.mu.RUnlock()
+		if !evicted {
+			t.Fatal("preview cache did not evict the least recently used frame")
+		}
+		time.Sleep(previewCacheTTL - time.Second)
+		synctest.Wait()
+		hub.mu.RLock()
+		onlyExtra := hub.previewFrames.Len() == 1 && hub.previewFrames.Contains("owner:extra")
+		hub.mu.RUnlock()
+		if !onlyExtra {
+			t.Fatal("expiry should follow capture time, independent of reads")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		hub.mu.RLock()
+		defer hub.mu.RUnlock()
+		if hub.previewFrames.Len() != 0 {
+			t.Fatal("idle preview retained after TTL")
+		}
+	})
 }

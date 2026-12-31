@@ -7,13 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 	"xdesk/server/internal/store"
 )
@@ -48,6 +48,13 @@ type Claims struct {
 	Username     string `json:"username"`
 	IsAdmin      bool   `json:"adm"`
 	ExpiresAt    int64  `json:"exp"`
+}
+
+type loginClaims struct {
+	jwt.RegisteredClaims
+	SessionID string `json:"sid"`
+	Username  string `json:"username"`
+	IsAdmin   bool   `json:"adm"`
 }
 
 type wsTicketEntry struct {
@@ -200,15 +207,16 @@ func (m *Manager) SignToken(c Claims) (string, error) {
 	if c.ExpiresAt == 0 {
 		c.ExpiresAt = time.Now().Add(30 * 24 * time.Hour).Unix()
 	}
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	payloadBytes, err := json.Marshal(c)
-	if err != nil {
-		return "", err
+	payload := loginClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   c.UserID,
+			ExpiresAt: jwt.NewNumericDate(time.Unix(c.ExpiresAt, 0)),
+		},
+		SessionID: c.SessionID,
+		Username:  c.Username,
+		IsAdmin:   c.IsAdmin,
 	}
-	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
-	signingInput := header + "." + payload
-	sig := m.signMAC(signingInput)
-	return signingInput + "." + sig, nil
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, payload).SignedString(m.secret)
 }
 
 func (m *Manager) VerifyToken(token string) (Claims, error) {
@@ -217,28 +225,22 @@ func (m *Manager) VerifyToken(token string) (Claims, error) {
 }
 
 func (m *Manager) verifyTokenWithSession(token string) (Claims, store.Session, error) {
-	var c Claims
-	var sess store.Session
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return c, sess, errors.New("malformed token")
-	}
-	signingInput := parts[0] + "." + parts[1]
-	expected := m.signMAC(signingInput)
-	if !hmac.Equal([]byte(parts[2]), []byte(expected)) {
-		return c, sess, errors.New("invalid signature")
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var payload loginClaims
+	_, err := jwt.ParseWithClaims(token, &payload, func(*jwt.Token) (any, error) {
+		return m.secret, nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(), jwt.WithStrictDecoding())
 	if err != nil {
-		return c, sess, err
+		return Claims{}, store.Session{}, err
 	}
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return c, sess, err
+	c := Claims{
+		UserID:    payload.Subject,
+		SessionID: payload.SessionID,
+		Username:  payload.Username,
+		IsAdmin:   payload.IsAdmin,
+		ExpiresAt: payload.ExpiresAt.Unix(),
 	}
-	if time.Now().Unix() >= c.ExpiresAt {
-		return c, sess, errors.New("token expired")
-	}
-	sess, err = m.store.GetSession(c.SessionID)
+	sess, err := m.store.GetSession(c.SessionID)
 	if err != nil {
 		return c, sess, errors.New("session revoked")
 	}

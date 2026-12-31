@@ -16,6 +16,7 @@ func TestLinuxDecoderFailureRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := append([]string{"-std=gnu11", "-O1", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-pthread", "-I.", "testdata/linux_decode.c", "-o", fixture}, strings.Fields(string(flags))...)
+	args = append(args, "-ldl")
 	if data, err := exec.Command("cc", args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile headless decoder fixture: %v %s", err, data)
 	}

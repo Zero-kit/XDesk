@@ -50,6 +50,33 @@ func newTestServer(t *testing.T) *Server {
 	}, st)
 }
 
+func TestEmbeddedTURNUsesOnePersistedSecret(t *testing.T) {
+	srv := newTestServer(t)
+	start := make(chan struct{})
+	const callers = 8
+	results := make(chan string, callers)
+	for range callers {
+		go func() {
+			<-start
+			_, secret := srv.embeddedTURNCredentials()
+			results <- secret
+		}()
+	}
+	close(start)
+	first := <-results
+	if first == "" {
+		t.Error("missing TURN secret")
+	}
+	for range callers - 1 {
+		if <-results != first {
+			t.Error("concurrent callers received different TURN secrets")
+		}
+	}
+	if secret, err := srv.store.GetSetting("embedded_turn_secret", ""); err != nil || secret != first {
+		t.Fatal("TURN secret did not persist")
+	}
+}
+
 func doJSON(t *testing.T, method, url, token string, body any) (int, map[string]any) {
 	t.Helper()
 	var buf bytes.Buffer

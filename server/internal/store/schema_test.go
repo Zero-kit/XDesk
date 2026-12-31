@@ -1,12 +1,102 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestWALReaderSeesOnlyCommittedWrites(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.readers == nil || s.db.Stats().MaxOpenConnections != 1 {
+		t.Fatal("disk store must have a WAL reader pool and a single writer")
+	}
+	if err := s.SetSetting("test", "committed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateUser(User{ID: "owner", Username: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertDevice(Device{ID: "desktop", UserID: "owner", Name: "committed"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE settings SET value='pending' WHERE key='test'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET name='pending' WHERE id='desktop'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET sync_rev=999 WHERE id='owner'`); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := s.readDB().QueryRowContext(ctx, `SELECT value FROM settings WHERE key='test'`).Scan(&got); err != nil || got != "committed" {
+		t.Fatalf("concurrent read got %q: %v", got, err)
+	}
+	observed := make(chan error, 1)
+	go func() {
+		item, err := s.GetDevice("owner", "desktop")
+		list, listErr := s.ListDevices("owner")
+		if err != nil || listErr != nil || item.Name != "committed" || len(list) != 1 || list[0].Name != item.Name {
+			observed <- fmt.Errorf("concurrent device reads: item=%v (%v), list=%v (%v)", item, err, list, listErr)
+			return
+		}
+		snapshot, err := s.GetAccountSnapshot(ctx, "owner")
+		if err != nil || snapshot.SyncRev == 999 {
+			observed <- fmt.Errorf("concurrent account snapshot: revision=%d err=%v", snapshot.SyncRev, err)
+			return
+		}
+		_, inventory, err := s.UpgradeInventory(ctx)
+		if err != nil || len(inventory) != 1 || inventory[0].Name != "committed" {
+			observed <- fmt.Errorf("concurrent inventory: %v (%v)", inventory, err)
+			return
+		}
+		if _, err := s.ListSessions("owner"); err != nil {
+			observed <- err
+			return
+		}
+		if _, err := s.NetworkSettings(); err != nil {
+			observed <- err
+			return
+		}
+		observed <- nil
+	}()
+	select {
+	case err := <-observed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("reads waited on the reserved write connection")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetSetting("test", ""); err != nil || got != "pending" {
+		t.Fatalf("read after commit got %q: %v", got, err)
+	}
+	if item, err := s.GetDevice("owner", "desktop"); err != nil || item.Name != "pending" {
+		t.Fatalf("device read after commit got %q: %v", item.Name, err)
+	}
+	if _, err := s.readDB().ExecContext(ctx, `DELETE FROM settings WHERE key='test'`); err == nil {
+		t.Fatal("read pool unexpectedly accepts writes")
+	}
+}
 
 func schemaAtV5(t *testing.T) string {
 	t.Helper()

@@ -84,3 +84,50 @@ func TestDisableAcknowledgedWithInvalidSavedAllowlist(t *testing.T) {
 		t.Fatalf("start after acknowledged disable: %v", err)
 	}
 }
+
+func TestSettingsWatchRetriesAckAndRevokesOnReadFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "host_config.json")
+	ackPath := path + ".port-forward-applied"
+	if err := os.Mkdir(ackPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"allow_remote_control":true,"port_forward":{"enabled":true}}`)
+	if err := writeFile(path, data); err != nil {
+		t.Fatal(err)
+	}
+	host := WatchSettings(ctx, path)
+	session, err := host.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := os.Remove(ackPath); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.ReadFile(ackPath); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("acknowledgement was not retried")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.Done():
+		if ctx.Err() != nil {
+			t.Fatal("session survived settings removal")
+		}
+	case <-ctx.Done():
+		t.Fatal("missing configuration did not revoke forwarding")
+	}
+	if _, err := host.Begin(ctx); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("begin after settings removal: %v", err)
+	}
+}

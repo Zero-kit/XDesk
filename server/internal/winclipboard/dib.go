@@ -92,6 +92,10 @@ func UnpackDIB(raw []byte) *image.NRGBA {
 			srcY = h - 1 - y
 		}
 		start := int(pixOff) + srcY*stride
+		if compression == 0 && bpp == 32 {
+			unpackBGRX(img.Pix[y*img.Stride:(y+1)*img.Stride], raw[start:start+stride])
+			continue
+		}
 		for x := 0; x < w; x++ {
 			src := start + x*(bpp/8)
 			dst := img.Pix[y*img.Stride+x*4:][:4]
@@ -113,6 +117,23 @@ func UnpackDIB(raw []byte) *image.NRGBA {
 		}
 	}
 	return img
+}
+
+// BI_RGB reserves the fourth byte. Swap red and blue in two pixels at a time
+// and make both opaque, regardless of the reserved bytes supplied by Windows.
+func unpackBGRX(dst, src []byte) {
+	const blue = 0x000000ff000000ff
+	const green = 0x0000ff000000ff00
+	const opaque = 0xff000000ff000000
+	x := 0
+	for ; x+8 <= len(src); x += 8 {
+		pair := binary.LittleEndian.Uint64(src[x:])
+		rgba := (pair&blue)<<16 | (pair>>16)&blue | pair&green | opaque
+		binary.LittleEndian.PutUint64(dst[x:], rgba)
+	}
+	if x < len(src) {
+		dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
+	}
 }
 
 // PackDIB writes a bottom-up 32-bit BI_RGB bitmap compatible with CF_DIB.

@@ -21,7 +21,7 @@ func (r *pcmRing) reset() {
 }
 
 func (r *pcmRing) push(samples []int16) {
-	if len(samples) == 0 {
+	if len(samples) == 0 || len(r.buf) == 0 {
 		return
 	}
 	r.mu.Lock()
@@ -37,10 +37,9 @@ func (r *pcmRing) push(samples []int16) {
 		r.r = (r.r + drop) % capN
 		r.used -= drop
 	}
-	for _, s := range samples {
-		r.buf[r.w] = s
-		r.w = (r.w + 1) % capN
-	}
+	first := copy(r.buf[r.w:], samples)
+	copy(r.buf, samples[first:])
+	r.w = (r.w + len(samples)) % capN
 	r.used += len(samples)
 }
 
@@ -52,10 +51,12 @@ func (r *pcmRing) popInto(dst []int16) int {
 		n = r.used
 	}
 	capN := len(r.buf)
-	for i := 0; i < n; i++ {
-		dst[i] = r.buf[r.r]
-		r.r = (r.r + 1) % capN
+	if n == 0 {
+		return 0
 	}
+	first := copy(dst[:n], r.buf[r.r:])
+	copy(dst[first:n], r.buf)
+	r.r = (r.r + n) % capN
 	r.used -= n
 	return n
 }

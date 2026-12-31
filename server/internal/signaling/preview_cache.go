@@ -6,6 +6,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/hashicorp/golang-lru/v2/simplelru"
+
 	"xdesk/server/internal/auth"
 )
 
@@ -13,6 +15,7 @@ const (
 	previewCacheTTL    = 20 * time.Second
 	previewWaitTimeout = 4500 * time.Millisecond
 	previewMaxBytes    = 256 * 1024
+	previewFrameLimit  = 128 // At most 32 MiB of retained JPEG payloads per Hub.
 )
 
 // Each capture has one completion channel for all requesting device walls.
@@ -24,9 +27,13 @@ type devicePreview struct {
 	requestID string
 	ready     chan struct{}
 	waiters   int
+	expiry    *time.Timer
 }
 
 func (h *Hub) clearPreviewLocked(key string) {
+	if h.previewFrames != nil {
+		h.previewFrames.Remove(key)
+	}
 	if entry := h.previews[key]; entry != nil {
 		delete(h.previews, key)
 		entry.data = nil
@@ -34,6 +41,31 @@ func (h *Hub) clearPreviewLocked(key string) {
 			close(entry.ready)
 		}
 	}
+}
+
+// Only completed captures without waiters compete for cache space. Evicting a
+// different device must never interrupt delivery of a newly captured frame.
+func (h *Hub) retainPreviewLocked(key string, entry *devicePreview) {
+	if entry.waiters != 0 || len(entry.data) == 0 {
+		return
+	}
+	delete(h.previews, key)
+	if h.previewFrames == nil {
+		h.previewFrames, _ = simplelru.NewLRU(previewFrameLimit, func(_ string, old *devicePreview) {
+			old.expiry.Stop()
+			// A stopped timer may still hold its closure until the next timer sweep.
+			old.data = nil
+		})
+	}
+	entry.expiry = time.AfterFunc(time.Until(entry.updatedAt.Add(previewCacheTTL)), func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		// Removal can race a timer that already started before a refresh.
+		if current, _ := h.previewFrames.Peek(key); current == entry {
+			h.previewFrames.Remove(key)
+		}
+	})
+	h.previewFrames.Add(key, entry)
 }
 
 func (room *userRoom) previewHost(deviceID string) *peer {
@@ -83,13 +115,12 @@ func (h *Hub) StorePreview(userID, deviceID, requestID string, jpegData []byte) 
 	entry.requestID = ""
 	close(entry.ready)
 	entry.ready = nil
+	h.retainPreviewLocked(userID+":"+deviceID, entry)
 }
 
 // GetOrRequestPreview returns a fresh cached frame or joins a single capture.
 func (h *Hub) GetOrRequestPreview(ctx context.Context, userID, deviceID string, force bool) ([]byte, bool) {
 	key := userID + ":" + deviceID
-	now := time.Now()
-
 	h.mu.Lock()
 	host := h.rooms[userID].previewHost(deviceID)
 	if host == nil || ctx.Err() != nil {
@@ -97,6 +128,10 @@ func (h *Hub) GetOrRequestPreview(ctx context.Context, userID, deviceID string, 
 		return nil, false
 	}
 	entry := h.previews[key]
+	now := time.Now()
+	if entry == nil && h.previewFrames != nil {
+		entry, _ = h.previewFrames.Get(key)
+	}
 	if !force && entry != nil && len(entry.data) > 0 && now.Sub(entry.updatedAt) < previewCacheTTL {
 		out := entry.data
 		h.mu.Unlock()
@@ -128,7 +163,11 @@ func (h *Hub) GetOrRequestPreview(ctx context.Context, userID, deviceID string, 
 	defer h.mu.Unlock()
 	entry.waiters--
 	// A waiter can wake just as the host enables privacy or reconnects.
-	if h.previews[key] != entry || ctx.Err() != nil {
+	if h.previews[key] != entry {
+		return nil, false
+	}
+	h.retainPreviewLocked(key, entry)
+	if ctx.Err() != nil {
 		return nil, false
 	}
 	return entry.data, len(entry.data) > 0

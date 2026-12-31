@@ -1,4 +1,5 @@
 #import "audio_tap_darwin.h"
+#import "audio_resample_darwin.h"
 
 #import <CoreAudio/CoreAudio.h>
 #import <Foundation/Foundation.h>
@@ -84,13 +85,38 @@ typedef struct {
     _Atomic uint32_t writeIndex;
     _Atomic bool started;
     _Atomic bool stopping;
+    _Atomic bool workerWaiting;
+    void *wake; // Retained dispatch semaphore for the experimental wake path.
     uint64_t handle;
     double sampleRate;
     UInt32 channels;
     bool floatingPoint;
     bool planar;
+    StereoResampler resampler; // Used only by the worker after the ring is published.
+    UInt32 outputCapacity;
+    int16_t *converted;
+    int16_t pcm[TapMaxFrames * 2];
     TapPacket packets[TapSlots];
 } TapRing;
+
+static void freeTapRing(TapRing *ring) {
+    if (!ring) return;
+    resetResampler(&ring->resampler);
+    free(ring->converted);
+    if (ring->wake) (void)CFBridgingRelease(ring->wake);
+    free(ring);
+}
+
+static inline void wakeTapWorker(TapRing *ring) {
+    if (ring->wake && atomic_exchange_explicit(&ring->workerWaiting, false, memory_order_acq_rel)) {
+        dispatch_semaphore_signal((__bridge dispatch_semaphore_t)ring->wake);
+    }
+}
+
+static void stopTapWorker(TapRing *ring) {
+    atomic_store_explicit(&ring->stopping, true, memory_order_release);
+    wakeTapWorker(ring);
+}
 
 @interface XDeskCoreAudioTapSession : NSObject {
 @public
@@ -104,7 +130,7 @@ typedef struct {
 
 @implementation XDeskCoreAudioTapSession
 - (void)dealloc {
-    free(ring);
+    freeTapRing(ring);
 }
 @end
 
@@ -160,6 +186,7 @@ static void queueTapAudio(TapRing *ring, const AudioBufferList *abl) {
     packet->channels = channels;
     packet->separateRight = right != NULL;
     atomic_store_explicit(&ring->writeIndex, write + 1, memory_order_release);
+    wakeTapWorker(ring);
 }
 
 static float tapSample(const TapRing *ring, const unsigned char *plane, size_t index) {
@@ -180,52 +207,53 @@ static float tapChannel(const TapRing *ring, const TapPacket *packet, UInt32 fra
     return tapSample(ring, packet->left, index);
 }
 
-static void dispatchTapPacket(const TapRing *ring, const TapPacket *packet, int16_t **pcm, size_t *capacity) {
-    double ratio = ring->sampleRate / 48000.0;
-    UInt32 frames = (UInt32)llround(packet->frames / ratio);
-    if (!frames) return;
-    size_t bytes = (size_t)frames * 2 * sizeof(int16_t);
-    if (*capacity < bytes) {
-        int16_t *larger = realloc(*pcm, bytes);
-        if (!larger) return;
-        *pcm = larger;
-        *capacity = bytes;
-    }
-    for (UInt32 i = 0; i < frames; i++) {
-        double pos = fmin(i * ratio, packet->frames - 1);
-        UInt32 first = (UInt32)pos;
-        UInt32 next = first + (first + 1 < packet->frames);
-        float fraction = pos - first;
+static void dispatchTapPacket(TapRing *ring, const TapPacket *packet) {
+    for (UInt32 i = 0; i < packet->frames; i++) {
         for (int right = 0; right < 2; right++) {
-            float a = tapChannel(ring, packet, first, right != 0);
-            float value = a;
-            if (fraction > 0) {
-                float b = tapChannel(ring, packet, next, right != 0);
-                value = a * (1.0f - fraction) + b * fraction;
-            }
-            (*pcm)[i * 2 + right] = (int16_t)(fmaxf(-1, fminf(1, value)) * 32767.0f);
+            float value = tapChannel(ring, packet, i, right != 0);
+            ring->pcm[i * 2 + right] = (int16_t)(fmaxf(-1, fminf(1, value)) * 32767.0f);
         }
     }
-    xdeskOnTapAudioPCM(ring->handle, *pcm, (int)bytes);
+    if (ring->sampleRate == 48000) {
+        xdeskOnTapAudioPCM(ring->handle, ring->pcm, packet->frames * 4);
+        return;
+    }
+    UInt32 frames = ring->outputCapacity;
+    if (!prepareStereoResampler(&ring->resampler, ring->sampleRate) ||
+        !convertStereo48k(&ring->resampler, ring->pcm, packet->frames, ring->converted, &frames)) {
+        return;
+    }
+    if (frames) xdeskOnTapAudioPCM(ring->handle, ring->converted, frames * 4);
 }
 
 static void *consumeTapAudio(void *arg) {
     TapRing *ring = arg;
-    int16_t *pcm = NULL;
-    size_t capacity = 0;
     const struct timespec pause = { .tv_nsec = 4000000 };
     while (!atomic_load_explicit(&ring->stopping, memory_order_acquire)) {
         uint32_t read = atomic_load_explicit(&ring->readIndex, memory_order_relaxed);
         uint32_t write = atomic_load_explicit(&ring->writeIndex, memory_order_acquire);
         if (read == write || !atomic_load_explicit(&ring->started, memory_order_acquire)) {
-            // Keep scheduling and system calls off the CoreAudio thread.
-            nanosleep(&pause, NULL);
+            if (!ring->wake) {
+                nanosleep(&pause, NULL);
+                continue;
+            }
+            // Arm before rechecking the ring so an enqueue or shutdown
+            // cannot race the transition from an empty queue to sleep.
+            atomic_exchange_explicit(&ring->workerWaiting, true, memory_order_acq_rel);
+            bool shouldWait = !atomic_load_explicit(&ring->stopping, memory_order_acquire) &&
+                (read == atomic_load_explicit(&ring->writeIndex, memory_order_acquire) ||
+                 !atomic_load_explicit(&ring->started, memory_order_acquire));
+            if (!shouldWait && atomic_exchange_explicit(&ring->workerWaiting, false, memory_order_acq_rel)) {
+                continue;
+            }
+            // If the producer already claimed the wake, consume its signal
+            // even when the recheck found work. This keeps the count bounded.
+            dispatch_semaphore_wait((__bridge dispatch_semaphore_t)ring->wake, DISPATCH_TIME_FOREVER);
             continue;
         }
-        dispatchTapPacket(ring, &ring->packets[read % TapSlots], &pcm, &capacity);
+        dispatchTapPacket(ring, &ring->packets[read % TapSlots]);
         atomic_store_explicit(&ring->readIndex, read + 1, memory_order_release);
     }
-    free(pcm);
     return NULL;
 }
 
@@ -252,16 +280,33 @@ static TapRing *createTapRing(uint64_t handle, AudioStreamBasicDescription forma
     atomic_init(&ring->writeIndex, 0);
     atomic_init(&ring->started, false);
     atomic_init(&ring->stopping, false);
+    atomic_init(&ring->workerWaiting, false);
+    const char *eventWake = getenv("XDESK_COREAUDIO_TAP_WAKE");
+    if (eventWake && strcmp(eventWake, "1") == 0) {
+        ring->wake = (__bridge_retained void *)dispatch_semaphore_create(0);
+    }
     ring->handle = handle;
     ring->sampleRate = format.mSampleRate;
     ring->channels = format.mChannelsPerFrame;
     ring->floatingPoint = floating;
     ring->planar = planar;
+    if (!prepareStereoResampler(&ring->resampler, ring->sampleRate)) {
+        freeTapRing(ring);
+        return NULL;
+    }
+    if (ring->resampler.converter) {
+        ring->outputCapacity = stereo48kCapacity(TapMaxFrames, ring->sampleRate);
+        ring->converted = malloc((size_t)ring->outputCapacity * 4);
+        if (!ring->converted) {
+            freeTapRing(ring);
+            return NULL;
+        }
+    }
     return ring;
 }
 
 static void stopTapSession(XDeskCoreAudioTapSession *sess) {
-    if (sess->ring) atomic_store_explicit(&sess->ring->stopping, true, memory_order_release);
+    if (sess->ring) stopTapWorker(sess->ring);
     if (sess.ioProcID) {
         AudioDeviceStop(sess.aggID, sess.ioProcID);
         AudioDeviceDestroyIOProcID(sess.aggID, sess.ioProcID);
@@ -399,6 +444,7 @@ int xdesk_mac_coreaudio_tap_start(uint64_t handle) {
             startStatus = AudioDeviceStart(aggID, ioProcID);
             if (startStatus == noErr) {
                 atomic_store_explicit(&sess->ring->started, true, memory_order_release);
+                wakeTapWorker(sess->ring);
             } else {
                 [gTapSessions removeObjectForKey:@(handle)];
             }

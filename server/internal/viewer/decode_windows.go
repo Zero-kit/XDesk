@@ -208,7 +208,8 @@ func (r *winRenderer) run() {
 		if r.gpuLost && !r.recoverVideoDevice() {
 			return
 		}
-		pollAsync := r.mft.Async() && time.Now().Before(r.asyncPollUntil)
+		eventWake := r.mft.EventWake()
+		pollAsync := eventWake == nil && r.mft.Async() && time.Now().Before(r.asyncPollUntil)
 		if pollAsync && asyncWake == nil {
 			asyncTimer.Reset(12 * time.Millisecond)
 			asyncWake = asyncTimer.C
@@ -223,10 +224,9 @@ func (r *winRenderer) run() {
 			req <- r.snapshotBackBuffer()
 		case <-asyncWake:
 			asyncWake = nil
-			r.pumpAsyncEvents(false, false)
-			if r.mftOutputFailed {
-				r.recoverDecoder(r.mftCodec)
-			}
+			r.drainAsyncEvents()
+		case <-eventWake:
+			r.drainAsyncEvents()
 		case <-r.resizeWake:
 			if r.applyPendingResize() && r.presentedCount > 0 && !r.mftOutputFailed {
 				r.drawNV12()
@@ -528,6 +528,10 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 	for i := 0; i < 64; i++ {
 		evType, err := r.mft.PollEvent()
 		if err != nil {
+			if r.mft.EventWake() != nil {
+				log.Printf("[viewer/win] MFT callback event failed: %v", err)
+				r.mftOutputFailed = true
+			}
 			return
 		}
 		if evType == 0 {
@@ -537,10 +541,16 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 			if (!needWaitIn && !needWaitOut) || time.Now().After(deadline) {
 				return
 			}
+			wake := r.mft.EventWake()
+			delay := time.Until(deadline)
+			if wake == nil {
+				delay = min(delay, time.Millisecond)
+			}
 			select {
 			case <-r.stopCh:
 				return
-			case <-time.After(time.Millisecond):
+			case <-wake:
+			case <-time.After(delay):
 			}
 			continue
 		}
@@ -558,9 +568,19 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 	}
 }
 
+func (r *winRenderer) drainAsyncEvents() {
+	r.pumpAsyncEvents(false, false)
+	if r.mftOutputFailed {
+		r.recoverDecoder(r.mftCodec)
+	}
+}
+
 func (r *winRenderer) feedMFT(annexB []byte) error {
 	if r.mft.Async() {
 		r.pumpAsyncEvents(true, false)
+		if r.mftOutputFailed {
+			return fmt.Errorf("async MFT event delivery failed")
+		}
 		if r.asyncNeedInput <= 0 {
 			return fmt.Errorf("async MFT did not emit METransformNeedInput")
 		}

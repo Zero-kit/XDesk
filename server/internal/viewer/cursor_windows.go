@@ -3,13 +3,13 @@
 package viewer
 
 import (
-	cursorimg "xdesk/server/internal/viewer/cursor"
-
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sync"
 	"unsafe"
+
+	lru "github.com/hashicorp/golang-lru/v2"
+	cursorimg "xdesk/server/internal/viewer/cursor"
 )
 
 var (
@@ -18,9 +18,9 @@ var (
 	procCreateIconIndirect = user32DLL.NewProc("CreateIconIndirect")
 	procDestroyIcon        = user32DLL.NewProc("DestroyIcon")
 
-	winCursorCacheMu    sync.Mutex
-	winCursorCache      = make(map[string]uintptr)
-	winCursorCacheOrder []string
+	winCursorCache, _ = lru.NewWithEvict[string, uintptr](maxWinCursorHandles, func(_ string, handle uintptr) {
+		procDestroyIcon.Call(handle)
+	})
 )
 
 const maxWinCursorHandles = 32
@@ -42,18 +42,9 @@ func buildWinCursorFromPNG(pngBase64 string, hotX, hotY int) uintptr {
 	sum := sha256.Sum256([]byte(pngBase64))
 	key := fmt.Sprintf("%s:%d:%d", hex.EncodeToString(sum[:8]), hotX, hotY)
 
-	winCursorCacheMu.Lock()
-	if h, ok := winCursorCache[key]; ok && h != 0 {
-		for i, k := range winCursorCacheOrder {
-			if k == key {
-				winCursorCacheOrder = append(append(winCursorCacheOrder[:i], winCursorCacheOrder[i+1:]...), key)
-				break
-			}
-		}
-		winCursorCacheMu.Unlock()
+	if h, ok := winCursorCache.Get(key); ok {
 		return h
 	}
-	winCursorCacheMu.Unlock()
 
 	rgba := cursorimg.DecodeBitmap(pngBase64)
 	if rgba == nil {
@@ -114,41 +105,14 @@ func buildWinCursorFromPNG(pngBase64 string, hotX, hotY int) uintptr {
 		return 0
 	}
 
-	var evicted uintptr
-	winCursorCacheMu.Lock()
-	if existing, ok := winCursorCache[key]; ok && existing != 0 {
-		winCursorCacheMu.Unlock()
+	// Another decoder may have installed the same cursor while we built it.
+	if existing, found, _ := winCursorCache.PeekOrAdd(key, hCur); found {
 		procDestroyIcon.Call(hCur)
 		return existing
-	}
-	if len(winCursorCacheOrder) >= maxWinCursorHandles {
-		oldKey := winCursorCacheOrder[0]
-		winCursorCacheOrder = winCursorCacheOrder[1:]
-		evicted = winCursorCache[oldKey]
-		delete(winCursorCache, oldKey)
-	}
-	winCursorCache[key] = hCur
-	winCursorCacheOrder = append(winCursorCacheOrder, key)
-	winCursorCacheMu.Unlock()
-
-	if evicted != 0 {
-		procDestroyIcon.Call(evicted)
 	}
 	return hCur
 }
 
 func clearWinCursorCache() {
-	winCursorCacheMu.Lock()
-	handles := make([]uintptr, 0, len(winCursorCache))
-	for _, h := range winCursorCache {
-		if h != 0 {
-			handles = append(handles, h)
-		}
-	}
-	winCursorCache = make(map[string]uintptr)
-	winCursorCacheOrder = nil
-	winCursorCacheMu.Unlock()
-	for _, h := range handles {
-		procDestroyIcon.Call(h)
-	}
+	winCursorCache.Purge()
 }

@@ -215,15 +215,14 @@ func recoverPrivacyPipe(in io.Reader, restore func(privacyUndo) error, wait func
 
 func applyPrivacyUndo(undo privacyUndo) error {
 	switch undo.Kind {
-	case "mac-audio":
-		_, err := audioCommand("osascript", "-e", "set volume output muted false")
-		return err
+	case "mac-audio", "coreaudio":
+		return restoreMacAudio(undo)
 	case "pulse-audio":
 		_, err := audioCommand("pactl", "set-sink-mute", undo.Target, "0")
 		return err
 	case "windows-audio":
 		return restoreWindowsPrivacyAudio(undo.Target)
-	case "mac-display", "mutter-display", "x11-display":
+	case "mac-display", "mutter-display", "x11-display", "x11-gamma":
 		return restorePrivacyDisplay(undo)
 	default:
 		return fmt.Errorf("unknown privacy recovery action %q", undo.Kind)

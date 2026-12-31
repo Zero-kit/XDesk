@@ -14,6 +14,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "capture_darwin.h"
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 @interface XDeskMacCapturer : NSObject <SCStreamOutput, SCStreamDelegate>
 @property (nonatomic, assign) uint64_t handle;
@@ -40,6 +43,22 @@ static inline int16_t xdeskFloatToPCM16(float v) {
     if (v > 1.0f) v = 1.0f;
     else if (v < -1.0f) v = -1.0f;
     return (int16_t)(v * 32767.0f);
+}
+
+static void xdeskStereoFloatToPCM16(const float *src, int16_t *dst, UInt32 samples) {
+    UInt32 i = 0;
+#if defined(__ARM_NEON)
+    // Preserve the scalar path's symmetric clipping and truncation toward zero.
+    const float32x4_t low = vdupq_n_f32(-1.0f), high = vdupq_n_f32(1.0f);
+    for (; samples - i >= 8; i += 8) {
+        float32x4_t a = vminq_f32(high, vmaxq_f32(low, vld1q_f32(src + i)));
+        float32x4_t b = vminq_f32(high, vmaxq_f32(low, vld1q_f32(src + i + 4)));
+        int16x4_t first = vmovn_s32(vcvtq_s32_f32(vmulq_n_f32(a, 32767.0f)));
+        int16x4_t second = vmovn_s32(vcvtq_s32_f32(vmulq_n_f32(b, 32767.0f)));
+        vst1q_s16(dst + i, vcombine_s16(first, second));
+    }
+#endif
+    for (; i < samples; i++) dst[i] = xdeskFloatToPCM16(src[i]);
 }
 
 static NSMutableDictionary<NSNumber *, XDeskMacCapturer *> *gCapturers = nil;
@@ -606,9 +625,13 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
             if (frames > 0) {
                 pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
                 int16_t *dst = (int16_t *)pcm16.mutableBytes;
-                for (UInt32 i = 0; i < frames; i++) {
-                    dst[i * 2] = xdeskFloatToPCM16(src[i * ch]);
-                    dst[i * 2 + 1] = xdeskFloatToPCM16(src[i * ch + 1]);
+                if (ch == 2) {
+                    xdeskStereoFloatToPCM16(src, dst, frames * 2);
+                } else {
+                    for (UInt32 i = 0; i < frames; i++) {
+                        dst[i * 2] = xdeskFloatToPCM16(src[i * ch]);
+                        dst[i * 2 + 1] = xdeskFloatToPCM16(src[i * ch + 1]);
+                    }
                 }
             }
         }

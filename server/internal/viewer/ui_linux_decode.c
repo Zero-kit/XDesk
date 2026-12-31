@@ -3,6 +3,7 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 
 #include "ui_linux_internal.h"
+#include "../mediaconvert/libyuv_linux.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
@@ -103,6 +104,14 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
     if (!plane_has_rows(f, 0, w, h) || !plane_has_rows(f, 1, uv_stride, uv_rows) ||
         (!is_nv12 && !plane_has_rows(f, 2, uv_stride, uv_rows))) return AVERROR_INVALIDDATA;
 
+    // The experimental libyuv path matches our measured limited-range
+    // BT.709 conversion. Keep all other matrices and layouts on the LUT.
+    const XDeskLibyuv *yuv = NULL;
+    if (f->format == AV_PIX_FMT_YUV444P && f->color_range != AVCOL_RANGE_JPEG &&
+        (f->colorspace == AVCOL_SPC_BT709 || f->colorspace == AVCOL_SPC_UNSPECIFIED) &&
+        f->linesize[0] > 0 && f->linesize[1] > 0 && f->linesize[2] > 0) {
+        yuv = xdesk_libyuv_api(); // Resolve outside the frame publication lock.
+    }
     pthread_mutex_lock(&g_state.mu);
     if (g_state.mapped_nv12) {
         av_frame_free(&g_state.mapped_nv12);
@@ -114,12 +123,17 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
         if (allocated) {
             int bt601 = f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M;
             int full_range = (f->format == AV_PIX_FMT_YUVJ444P || f->color_range == AVCOL_RANGE_JPEG);
-            for (int y = 0; y < h; y++) {
-                const uint8_t *py = frame_row(f, 0, y);
-                const uint8_t *pu = frame_row(f, 1, y);
-                const uint8_t *pv = frame_row(f, 2, y);
-                uint8_t *dst = g_state.plane_y + (size_t)y * (size_t)w * 4;
-                convert_yuv444_to_rgba32(dst, py, pu, pv, w, full_range, bt601);
+            // ABGR is R,G,B,A in little-endian bytes, which SDL_RGBA32 expects.
+            if (!yuv || !yuv->h444_to_abgr ||
+                yuv->h444_to_abgr(f->data[0], f->linesize[0], f->data[1], f->linesize[1],
+                                  f->data[2], f->linesize[2], g_state.plane_y, w*4, w, h) != 0) {
+                for (int y = 0; y < h; y++) {
+                    const uint8_t *py = frame_row(f, 0, y);
+                    const uint8_t *pu = frame_row(f, 1, y);
+                    const uint8_t *pv = frame_row(f, 2, y);
+                    uint8_t *dst = g_state.plane_y + (size_t)y * (size_t)w * 4;
+                    convert_yuv444_to_rgba32(dst, py, pu, pv, w, full_range, bt601);
+                }
             }
             g_state.stride_y = w * 4;
             g_state.stride_u = 0;

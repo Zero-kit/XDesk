@@ -17,30 +17,32 @@ func (h *Hub) resumeQUICSignal(next *peer, peerID, session string) bool {
 	if !next.quicResume || next.mobileDeviceID != "" || next.sessionID == "" || session == "" {
 		return false
 	}
+	h.mu.RLock()
+	_, old := h.quicResumePeerLocked(next, peerID, session)
+	if old == nil {
+		h.mu.RUnlock()
+		return false
+	}
+	host, device := old.quicHost, old.auditTargetID
+	h.mu.RUnlock()
+
+	// This join checks both the grant identity and device permission. An
+	// SQLite wait must not hold up unrelated signaling rooms.
+	if !h.store.HostGrantActive(next.userID, device, host.sessionID) {
+		return false
+	}
+
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	room := h.rooms[next.userID]
-	if room == nil {
+	room, current := h.quicResumePeerLocked(next, peerID, session)
+	if current != old || old.quicHost != host || old.auditTargetID != device {
+		h.mu.Unlock()
 		return false
 	}
-	old := room.controllers[peerID]
-	now := time.Now()
-	if old == nil || !old.quicResume || old.sessionID != next.sessionID || old.auditSessionID != session ||
-		old.quicHost == nil || room.hosts[old.auditTargetID] != old.quicHost ||
-		!now.Before(old.expires) || (!old.resumeUntil.IsZero() && !now.Before(old.resumeUntil)) {
-		return false
-	}
-	// A stopped peer is eligible only if this hub explicitly parked it.
-	select {
-	case <-old.done:
-		if old.resumeUntil.IsZero() {
-			return false
-		}
-	default:
-	}
-	dev, err := h.store.GetDevice(next.userID, old.auditTargetID)
-	if err != nil || !dev.AllowRemoteControl ||
-		!h.store.HostGrantActive(next.userID, old.auditTargetID, old.quicHost.sessionID) {
+	welcome, _ := json.Marshal(Message{
+		Type: "ws.ready", To: old.id, QUICResume: true, ResumedSession: session,
+	})
+	if !next.enqueue(welcome) {
+		h.mu.Unlock()
 		return false
 	}
 	next.id = old.id
@@ -48,16 +50,42 @@ func (h *Hub) resumeQUICSignal(next *peer, peerID, session string) bool {
 	next.activeAudit, next.candidateOf, next.quicHost = old.activeAudit, old.candidateOf, old.quicHost
 	old.activeAudit, old.candidateOf, old.quicHost = nil, nil, nil
 	old.resumeUntil = time.Time{}
-	welcome, _ := json.Marshal(Message{
-		Type: "ws.ready", To: next.id, QUICResume: true, ResumedSession: session,
-	})
-	if !next.enqueue(welcome) {
-		return false
-	}
 	room.controllers[next.id] = next
 	old.stop()
+	h.mu.Unlock()
+	// The writer has not started. Recheck the grant after publishing the
+	// peer in case authorization changed between the lookup and the swap.
+	if !h.store.HostGrantActive(next.userID, device, host.sessionID) {
+		h.revokeSignalPeer(next)
+		h.unregisterPeer(next, nil)
+		return false
+	}
 	log.Printf("[signaling] QUIC signaling resumed session=%q", session)
 	return true
+}
+
+// Caller holds Hub.mu for reading or writing.
+func (h *Hub) quicResumePeerLocked(next *peer, peerID, session string) (*userRoom, *peer) {
+	room := h.rooms[next.userID]
+	if room == nil {
+		return nil, nil
+	}
+	old := room.controllers[peerID]
+	now := time.Now()
+	if old == nil || !old.quicResume || old.sessionID != next.sessionID || old.auditSessionID != session ||
+		old.quicHost == nil || room.hosts[old.auditTargetID] != old.quicHost ||
+		!now.Before(old.expires) || (!old.resumeUntil.IsZero() && !now.Before(old.resumeUntil)) {
+		return nil, nil
+	}
+	// A stopped peer is eligible only if this hub explicitly parked it.
+	select {
+	case <-old.done:
+		if old.resumeUntil.IsZero() {
+			return nil, nil
+		}
+	default:
+	}
+	return room, old
 }
 
 func (h *Hub) parkQUICSignal(p *peer, err error) bool {

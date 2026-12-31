@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,50 +19,87 @@ import (
 	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtcp"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/transport/v3/stdnet"
 	"github.com/pion/webrtc/v4"
 
 	"xdesk/server/internal/hostagent/adaptation"
 )
 
-func rtcOfferCodec(sdp, requested string) string {
-	requested = normalizeTargetCodec(requested)
-	av1, hevc := false, false
-	for _, line := range strings.Split(sdp, "\n") {
-		if !strings.HasPrefix(line, "a=rtpmap:") {
-			continue
-		}
-		_, fmt, ok := strings.Cut(line, " ")
-		if !ok {
-			continue
-		}
-		switch strings.ToUpper(strings.TrimSpace(fmt)) {
-		case "AV1/90000":
-			av1 = true
-		case "H265/90000":
-			hevc = true
+func canReceiveVideo(attrs []sdp.Attribute, inherited bool) bool {
+	for _, attr := range attrs {
+		switch attr.Key {
+		case "inactive", "sendonly":
+			return false
+		case "recvonly", "sendrecv":
+			inherited = true
 		}
 	}
-	if requested == codecAV1 && av1 {
-		return codecAV1
-	}
-	if hevc && requested != codecH264 && requested != codecAV1 {
-		return codecHEVC
-	}
-	return codecH264
+	return inherited
 }
 
-// A negotiated RTP payload is immutable. Do not start a track the host
-// cannot encode, even if the viewer offers it ahead of AVC.
-func rtcCaptureCodec(sdp, request, platform string, wayland, nativeOnly bool) string {
-	codec := rtcOfferCodec(sdp, request)
-	if codec == codecAV1 && (platform != "windows" && platform != "linux" || wayland || nativeOnly) {
-		codec = rtcOfferCodec(sdp, "")
+// Check rtpmap against its own m-line. Payload numbers can be reused by
+// different sections, including rejected tracks and audio.
+func rtcVideoFormats(raw string) map[string]bool {
+	var offer sdp.SessionDescription
+	if offer.Unmarshal([]byte(raw)) != nil {
+		return nil
 	}
-	if codec == codecHEVC && platform != "windows" && platform != "darwin" {
+	allowed := canReceiveVideo(offer.Attributes, true)
+	formats := make(map[string]bool, 3)
+	for _, md := range offer.MediaDescriptions {
+		m := md.MediaName
+		if m.Media != "video" || m.Port.Value <= 0 || !canReceiveVideo(md.Attributes, allowed) {
+			continue
+		}
+		var payloads [128]bool
+		for _, format := range m.Formats {
+			if pt, err := strconv.ParseUint(format, 10, 7); err == nil {
+				payloads[pt] = true
+			}
+		}
+		for _, a := range md.Attributes {
+			if a.Key != "rtpmap" {
+				continue
+			}
+			parts := strings.Fields(a.Value)
+			if len(parts) != 2 {
+				continue
+			}
+			pt, err := strconv.ParseUint(parts[0], 10, 7)
+			if err != nil || !payloads[pt] {
+				continue
+			}
+			switch strings.ToUpper(parts[1]) {
+			case "H264/90000":
+				formats[codecH264] = true
+			case "H265/90000":
+				formats[codecHEVC] = true
+			case "AV1/90000":
+				formats[codecAV1] = true
+			}
+		}
+	}
+	return formats
+}
+
+// A negotiated RTP payload is immutable. Only fall back to an offered codec.
+func rtcCaptureCodec(raw, request, platform string, wayland, nativeOnly bool) string {
+	formats := rtcVideoFormats(raw)
+	request = normalizeTargetCodec(request)
+	if request == codecAV1 && formats[codecAV1] {
+		if (platform == "windows" || platform == "linux") && !wayland && !nativeOnly {
+			return codecAV1
+		}
+		request = ""
+	}
+	if request != codecH264 && request != codecAV1 && formats[codecHEVC] && (platform == "windows" || platform == "darwin") {
+		return codecHEVC
+	}
+	if formats[codecH264] {
 		return codecH264
 	}
-	return codec
+	return ""
 }
 
 func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
@@ -80,6 +118,11 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	nativeOnly := runtime.GOOS == "windows" && prefs.Codec == codecAV1 && capture.NativeWindows(winservice.EncoderPreference(a.cfg.SessionSettings))
 	codec := rtcCaptureCodec(offer.SDP, prefs.Codec, runtime.GOOS, capture.IsWayland(), nativeOnly)
 
+	if codec == "" {
+		log.Print("[host] offer has no compatible receiving video track")
+		a.retirePeer(slot)
+		return
+	}
 	a.ice.EnsureFresh(rootCtx, a.cfg.ServerURL, a.token, env.Candidate)
 	if rootCtx.Err() != nil {
 		return

@@ -58,6 +58,16 @@ func TestColdICEJoinsPreloadAndBoundsOfferDelay(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("ICE preload never started")
 	}
+	ready := pendingICE(&c)
+	joined := make(chan (<-chan struct{}), 32)
+	for range cap(joined) {
+		go func() { joined <- c.Prefetch(srv.URL, "test") }()
+	}
+	for range cap(joined) {
+		if got := <-joined; got == nil || got != ready {
+			t.Fatal("prefetch failed to join the shared lookup")
+		}
+	}
 	start := time.Now()
 	c.EnsureFresh(ctx, srv.URL, "test", true)
 	if elapsed := time.Since(start); elapsed > 700*time.Millisecond || calls.Load() != 1 {
@@ -113,17 +123,23 @@ func TestICECacheRefresh(t *testing.T) {
 			t.Fatal("refresh did not complete")
 		}
 	}
-	c.refresh(ctx, srv.URL, "test")
+	c.RefreshIfDue(ctx, srv.URL, "test", true)
+	if done := pendingICE(&c); done != nil {
+		<-done
+	}
 	if calls.Load() != 3 || len(c.Snapshot()[0].URLs) != 1 {
 		t.Fatal("empty or malformed response replaced cached ICE servers")
 	}
 	srv.Close()
-	c.refresh(ctx, srv.URL, "test")
+	c.RefreshIfDue(ctx, srv.URL, "test", true)
+	if done := pendingICE(&c); done != nil {
+		<-done
+	}
 	if len(c.Snapshot()) != 2 {
 		t.Fatal("transport failure replaced cache")
 	}
 	var cold ICECache
-	cold.refresh(ctx, srv.URL, "test")
+	<-cold.Prefetch(srv.URL, "test")
 	if len(cold.Snapshot()) != 0 || !cold.fetched.IsZero() {
 		t.Fatal("cold start must not inject any ICE endpoints")
 	}

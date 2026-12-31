@@ -42,7 +42,7 @@ func ReadUpgradeInventory(ctx context.Context, path string) (int, []UpgradeDevic
 }
 
 func (s *Store) UpgradeInventory(ctx context.Context) (int, []UpgradeDevice, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, nil, err
 	}

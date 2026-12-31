@@ -23,6 +23,7 @@ import (
 	"xdesk/server/internal/hostagent/capture"
 	"xdesk/server/internal/hostagent/capturepipe"
 	hostinput "xdesk/server/internal/hostagent/input"
+	"xdesk/server/internal/hostagent/portaldbus"
 	"xdesk/server/internal/messages"
 )
 
@@ -81,7 +82,7 @@ func tryWaylandNativeCapture(ps *peerSession, inputs *heldInputs, ctx context.Co
 			return true
 		}
 		log.Printf("[capture] linux wayland portal unavailable: %v", err)
-		if ctx.Err() != nil || err == errPortalDenied || capture.WaylandMediaEnabled() {
+		if ctx.Err() != nil || errors.Is(err, errPortalDenied) || capture.WaylandMediaEnabled() {
 			return true
 		}
 	}
@@ -123,6 +124,7 @@ type waylandPortal struct {
 	ctx                   context.Context
 	visibility            waylandVisibility
 	done                  chan struct{}
+	direct                *portaldbus.Session
 	cursorWG              sync.WaitGroup
 	conn                  *net.UnixConn
 	cmd                   *exec.Cmd
@@ -214,7 +216,11 @@ func (p *waylandPortal) openCursor() {
 }
 
 func (p *waylandPortal) close() {
-	_ = p.conn.Close()
+	if p.direct != nil {
+		p.direct.Close()
+	} else {
+		_ = p.conn.Close()
+	}
 	p.cursorMu.Lock()
 	p.closed = true
 	watch := p.watch
@@ -223,12 +229,34 @@ func (p *waylandPortal) close() {
 	if watch != nil {
 		watch.close()
 	}
-	_ = p.cmd.Process.Kill()
-	<-p.done
+	if p.direct == nil {
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
 	p.cursorWG.Wait()
 }
 
+// Decide before requesting access. Never launch a second Portal client
+// after the first has presented a system picker or received a denial.
+func directWaylandPortal(nativeMedia bool) bool {
+	mode := os.Getenv("XDESK_WAYLAND_GODBUS")
+	return mode == "1" || (mode == "" && nativeMedia)
+}
+
 func openWaylandPortal(ctx context.Context, drawMouse bool) (*waylandPortal, error) {
+	if directWaylandPortal(capture.WaylandMediaEnabled()) {
+		metadata := waylandCursorSupported && (!drawMouse || capture.OptionsFrom(ctx).CursorOverlay)
+		direct, err := portaldbus.Open(ctx, drawMouse, metadata)
+		if err != nil {
+			// Do not start another capture path after an attempted portal grant.
+			return nil, errors.Join(errPortalDenied, err)
+		}
+		log.Printf("[capture] Wayland Portal via godbus, devices=%d cursor=%d", direct.Granted, direct.Cursor)
+		return &waylandPortal{
+			direct: direct, ctx: direct.Context(), node: direct.Node,
+			granted: direct.Granted, cursorMode: direct.Cursor,
+		}, nil
+	}
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -285,12 +313,19 @@ func openWaylandPortal(ctx context.Context, drawMouse bool) (*waylandPortal, err
 		p.close()
 		return nil, fmt.Errorf("invalid portal response")
 	}
+	log.Printf("[capture] Wayland Portal via Python/Gio, devices=%d cursor=%d", p.granted, p.cursorMode)
 	return p, nil
 }
 
 // One message per input sample. The authorized portal is the only input
 // target here. Close a stalled session rather than dropping a button-up.
 func (p *waylandPortal) send(kind byte, x, y float64) {
+	if p.direct != nil {
+		if p.direct.Send(kind, x, y) && p.cursorMode == portalCursorMetadata {
+			p.motion.Record(kind, x, y)
+		}
+		return
+	}
 	if p.ctx != nil && p.ctx.Err() != nil {
 		return
 	}
@@ -319,6 +354,9 @@ func (p *waylandPortal) send(kind byte, x, y float64) {
 func (p *waylandPortal) PipewireFD() (*os.File, error) {
 	p.remoteMu.Lock()
 	defer p.remoteMu.Unlock()
+	if p.direct != nil {
+		return p.direct.PipewireFD()
+	}
 	p.writeMu.Lock()
 	_ = p.conn.SetWriteDeadline(time.Now().Add(time.Second))
 	_, err := p.conn.Write([]byte{'F'})

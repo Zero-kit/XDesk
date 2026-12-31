@@ -355,10 +355,21 @@ typedef struct {
     int want_lock;
 } LinuxEventTargets;
 
+enum { DMA_RETIRE_LIMIT = 4 };
+
+typedef struct {
+    SDL_Texture *texture;
+    AVFrame *surface;
+    EGLSyncKHR fence;
+} LinuxRetiredTexture;
+
 typedef struct {
     SDL_Texture *texture;
     DmaAPI dma;
     AVFrame *surface;
+    LinuxRetiredTexture retired[DMA_RETIRE_LIMIT];
+    int retired_count;
+    int retire_delay_ms;
     int width;
     int height;
     int format;
@@ -671,10 +682,71 @@ static int process_window_events(SDL_Window *win, LinuxGamepadSlot *gamepads, in
     return handled;
 }
 
-static void release_video_texture(SDL_Renderer *ren, LinuxVideoTexture *video) {
+static void destroy_retired_texture(DmaAPI *dma, LinuxRetiredTexture *retired) {
+    dma->destroy_fence(dma->display, retired->fence);
+    SDL_DestroyTexture(retired->texture);
+    av_frame_free(&retired->surface);
+}
+
+static void drain_retired_textures(LinuxVideoTexture *video) {
+    video->dma.finish();
+    for (int i = 0; i < video->retired_count; i++)
+        destroy_retired_texture(&video->dma, &video->retired[i]);
+    video->retired_count = 0;
+}
+
+static void reap_retired_textures(LinuxVideoTexture *video) {
+    DmaAPI *dma = &video->dma;
+    int complete = 0;
+    while (complete < video->retired_count) {
+        LinuxRetiredTexture *retired = &video->retired[complete];
+        EGLint status = dma->wait_fence(dma->display, retired->fence, 0, 0);
+        if (status == EGL_TIMEOUT_EXPIRED_KHR) {
+            // SDL wakes immediately on new frames. Back off while the desktop is still.
+            if (video->retire_delay_ms < 64) video->retire_delay_ms *= 2;
+            break;
+        }
+        if (status != EGL_CONDITION_SATISFIED_KHR) {
+            dma->create_fence = NULL;
+            fprintf(stderr, "[viewer/linux] EGL fence wait failed, using synchronous DMA-BUF retirement\n");
+            dma->finish();
+            while (complete < video->retired_count)
+                destroy_retired_texture(dma, &video->retired[complete++]);
+            break;
+        }
+        destroy_retired_texture(dma, retired);
+        video->retire_delay_ms = 4;
+        complete++;
+    }
+    if (complete) {
+        video->retired_count -= complete;
+        memmove(video->retired, video->retired + complete,
+                video->retired_count * sizeof(*video->retired));
+    }
+}
+
+static void release_video_texture(SDL_Renderer *ren, LinuxVideoTexture *video, int retiring) {
     if (video->surface) {
         SDL_RenderFlush(ren);
-        video->dma.finish(); // release the decoder surface only after the last GPU read
+        DmaAPI *dma = &video->dma;
+        if (retiring && dma->create_fence && video->retired_count < DMA_RETIRE_LIMIT) {
+            EGLSyncKHR fence = dma->create_fence(dma->display, EGL_SYNC_FENCE_KHR, NULL);
+            if (fence != EGL_NO_SYNC_KHR) {
+                // Submit the fence even if no further frames arrive.
+                dma->flush();
+                video->retire_delay_ms = 4;
+                video->retired[video->retired_count++] = (LinuxRetiredTexture){
+                    .texture = video->texture, .surface = video->surface, .fence = fence,
+                };
+                video->texture = NULL;
+                video->surface = NULL;
+                return;
+            }
+            dma->create_fence = NULL;
+            fprintf(stderr, "[viewer/linux] EGL fence creation failed, using synchronous DMA-BUF retirement\n");
+        }
+        // Keep the decoder surface alive until the last GPU read, even on fallback.
+        drain_retired_textures(video);
     }
     if (video->texture) SDL_DestroyTexture(video->texture);
     video->texture = NULL;
@@ -693,7 +765,7 @@ static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) 
             SDL_Texture *next = atomic_load(&g_state.dma_enabled) ? dma_import(&video->dma, ren, src) : NULL;
             if (next) {
                 if (!video->surface) fprintf(stderr, "[viewer/linux] VAAPI DMA-BUF import active\n");
-                release_video_texture(ren, video);
+                release_video_texture(ren, video, 1);
                 video->texture = next;
                 video->surface = src;
                 video->width = src->width;
@@ -717,7 +789,7 @@ static uint64_t upload_video_frame(SDL_Renderer *ren, LinuxVideoTexture *video) 
             g_state.mapped_nv12 = cpu;
         }
         if (!video->texture || video->width != g_state.frame_w || video->height != g_state.frame_h || video->format != g_state.frame_is_nv12) {
-            release_video_texture(ren, video);
+            release_video_texture(ren, video, 1);
             Uint32 fmt = g_state.frame_is_nv12 == 2 ? SDL_PIXELFORMAT_RGBA32 : (g_state.frame_is_nv12 == 1 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV);
             video->texture = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STREAMING, g_state.frame_w, g_state.frame_h);
             video->width = g_state.frame_w;
@@ -897,6 +969,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     int last_rotation = 0;
     xdeskLinuxDisplaysReady();
     while (1) {
+        reap_retired_textures(&video);
         pthread_mutex_lock(&g_state.mu);
         if (g_state.stream_hint_dirty) {
             g_state.stream_hint_dirty = 0;
@@ -1240,6 +1313,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         // A processed event may have changed input policy or queued UI work.
         if (handled || frame_owner) continue;
         int timeout = wake_event ? -1 : 32;
+        if (video.retired_count) limit_wait(&timeout, video.retire_delay_ms);
         if (gamepad_polling) limit_wait(&timeout, 8);
         if (metrics_visible && metrics_motion.running) limit_wait(&timeout, 16);
         if (tab_edge_since && !tabs_visible) {
@@ -1306,7 +1380,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     if (metrics_tex) SDL_DestroyTexture(metrics_tex);
     if (stream_hint) SDL_DestroyTexture(stream_hint);
     for (int i = 0; i < 4; i++) if (view_textures[i]) SDL_DestroyTexture(view_textures[i]);
-    release_video_texture(ren, &video);
+    release_video_texture(ren, &video, 0);
+    if (video.retired_count) drain_retired_textures(&video);
     if (video.dma.lib) SDL_UnloadObject(video.dma.lib);
     for (int i = 0; i < 4; i++) {
         if (gp_slots[i].ctrl) {

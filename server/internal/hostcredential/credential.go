@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"xdesk/server/internal/stream"
 )
@@ -39,7 +40,10 @@ func DeviceOwner(token, id string) string {
 	return c.User
 }
 
-type HTTPError struct{ Status int }
+type HTTPError struct {
+	Status     int
+	RetryAfter time.Duration
+}
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("device enrollment HTTP %d", e.Status) }
 
@@ -58,7 +62,7 @@ func Exchange(ctx context.Context, server, device, login string) (string, error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", &HTTPError{Status: resp.StatusCode}
+		return "", &HTTPError{Status: resp.StatusCode, RetryAfter: stream.RetryAfter(resp)}
 	}
 	var reply struct {
 		Token string `json:"token"`

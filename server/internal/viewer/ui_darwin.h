@@ -41,7 +41,7 @@ int xdesk_av1_supported(void);
 int xdesk_hdr10_supported(void);
 extern void xdeskViewerOnDecoderUnavailable(uint64_t owner, int format);
 void xdesk_viewer_enqueue_frame(uint64_t owner, int independent, const uint8_t *data, int len, int format, const uint8_t *config, int configLen, int width, int height);
-void xdesk_viewer_set_status(const char *status_text, const char *stats_text);
+void xdesk_viewer_set_status(const char *status_text, const char *stats_text, const char *summary_text);
 void xdesk_viewer_restore_pointer(void);
 void xdesk_viewer_set_cursor_shape(const char *shape);
 void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y);

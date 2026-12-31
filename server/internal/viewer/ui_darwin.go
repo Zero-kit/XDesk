@@ -13,9 +13,11 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"xdesk/server/internal/stream"
@@ -340,7 +342,7 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 func ShowNativeStreamHint() { C.xdesk_viewer_show_stream_hint() }
 
 func SetNativeStatus(statusText, statsText string) {
-	var cStatus, cStats *C.char
+	var cStatus, cStats, cSummary *C.char
 	if statusText != "\x00" {
 		cStatus = C.CString(statusText)
 		defer C.free(unsafe.Pointer(cStatus))
@@ -348,11 +350,28 @@ func SetNativeStatus(statusText, statsText string) {
 	if statsText != "\x00" {
 		cStats = C.CString(statsText)
 		defer C.free(unsafe.Pointer(cStats))
+		if s := currentMacViewerSession(); statsText != "" && s != nil {
+			cSummary = C.CString(nativeStatusSummary(s.routed()))
+			defer C.free(unsafe.Pointer(cSummary))
+		}
 	}
-	C.xdesk_viewer_set_status(cStatus, cStats)
+	C.xdesk_viewer_set_status(cStatus, cStats, cSummary)
 	if statsText != "\x00" && statsText != "" {
 		refreshNativeMetrics()
 	}
+}
+
+func nativeStatusSummary(s *Session) string {
+	s.modeMu.RLock()
+	mode, fps, rtt := s.lastModeLabel, s.lastFPS, s.recentRTT(time.Now())
+	s.modeMu.RUnlock()
+	if mode == "" {
+		return Localized("连接中…", "Connecting…")
+	}
+	if rtt < 0 {
+		return fmt.Sprintf("%s  ·  %d FPS", mode, fps)
+	}
+	return fmt.Sprintf("%s  ·  %d ms  ·  %d FPS", mode, rtt, fps)
 }
 
 var nativeMetricsVisible atomic.Bool

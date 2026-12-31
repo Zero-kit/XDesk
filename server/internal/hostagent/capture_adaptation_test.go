@@ -85,7 +85,7 @@ func TestRTCCodecMatchesHostCapture(t *testing.T) {
 	if new(Agent).applyVideoPreferences(ps, videoPreferences{Codec: codecAV1}) || !ps.autoAV1 {
 		t.Fatal("in-band preferences restarted a negotiated AV1 track")
 	}
-	sdp := "a=rtpmap:96 H264/90000\na=rtpmap:98 H265/90000\na=rtpmap:100 AV1/90000\n"
+	sdp := testAllFormats
 	for _, tc := range []struct {
 		os, request         string
 		wayland, nativeOnly bool

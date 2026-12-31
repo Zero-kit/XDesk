@@ -48,23 +48,23 @@ type catalogAsset struct {
 
 const releaseDownloadBase = "https://github.com/Zero-kit/XDesk/releases/download/"
 
-var androidBuildMarker = regexp.MustCompile(`^XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt$`)
+var androidBuildMarker = regexp.MustCompile(`^(?:90-)?XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt$`)
 
 func resolveAndroidTarget(release catalogRelease, target store.UpdateTask) (store.UpdateTask, bool) {
 	if release.Tag == "" || semver.Canonical(release.Tag) != release.Tag || release.BuildCode <= 0 || release.BuildCode > 1<<31-1 {
 		return target, false
 	}
-	name := "XDesk-android-" + release.Tag + ".apk"
+	legacyName := "XDesk-android-" + release.Tag + ".apk"
 	var apk catalogAsset
 	for _, asset := range release.Assets {
-		if asset.State == "uploaded" && asset.Name == name {
+		if asset.State == "uploaded" && (asset.Name == legacyName || asset.Name == "04-"+legacyName) {
 			if apk.Name != "" {
 				return target, false
 			}
 			apk = asset
 		}
 	}
-	if apk.Name == "" || apk.URL != releaseDownloadBase+release.Tag+"/"+name {
+	if apk.Name == "" || apk.URL != releaseDownloadBase+release.Tag+"/"+apk.Name {
 		return target, false
 	}
 
@@ -93,7 +93,7 @@ func resolveAndroidTarget(release catalogRelease, target store.UpdateTask) (stor
 		return target, false
 	}
 	target.BuildCode = highest
-	target.AssetName, target.AssetURL, target.SHA256 = name, apk.URL, strings.TrimPrefix(apk.Digest, "sha256:")
+	target.AssetName, target.AssetURL, target.SHA256 = apk.Name, apk.URL, strings.TrimPrefix(apk.Digest, "sha256:")
 	return target, true
 }
 
@@ -152,15 +152,25 @@ func (c *releaseCache) get(ctx context.Context, channel string, fetch func(conte
 
 func loadReleaseCatalog(ctx context.Context, channel string) (releaseCatalog, error) {
 	var catalog releaseCatalog
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://zero-kit.github.io/XDesk/manifest-"+channel+".json", nil)
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(prefix string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			"https://zero-kit.github.io/XDesk/"+prefix+channel+".json", nil)
+		if err != nil {
+			return nil, err
+		}
+		return client.Do(req)
+	}
+	resp, err := get("manifest-v2-")
 	if err != nil {
 		return catalog, err
 	}
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err != nil {
-		return catalog, err
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		resp, err = get("manifest-")
+		if err != nil {
+			return catalog, err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -220,6 +230,37 @@ func matchesDesktopAssetArch(name, arch, defaultArch string) bool {
 		}
 	}
 	return arch == defaultArch
+}
+
+func hasSortedAssets(release catalogRelease) bool {
+	for _, asset := range release.Assets {
+		before, _, ok := strings.Cut(asset.Name, "-")
+		if !ok {
+			continue
+		}
+		switch before {
+		case "01", "02", "03", "04", "10", "90", "91":
+			return true
+		}
+	}
+	return false
+}
+
+// A device that missed the compatibility release must install it before a
+// remote task can point it to files only understood by the new updater.
+func catalogForDevice(catalog releaseCatalog, policy store.DeviceUpdatePolicy) releaseCatalog {
+	legacy := releaseCatalog{Schema: catalog.Schema}
+	for _, release := range catalog.Releases {
+		if !hasSortedAssets(release) {
+			legacy.Releases = append(legacy.Releases, release)
+		}
+	}
+	bridge, ok := resolveUpdateTarget(legacy, policy.Effective, "android", "")
+	installed := "v" + policy.Version
+	if !ok || !semver.IsValid(installed) || semver.Compare(installed, "v"+bridge.Version) < 0 {
+		return legacy
+	}
+	return catalog
 }
 
 func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer string) (store.UpdateTask, bool) {
@@ -295,7 +336,7 @@ func (s *Server) handleCreateUpdateTask(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadGateway, "update_catalog_unavailable")
 		return
 	}
-	target, available := resolveUpdateTarget(catalog, policy.Effective, platform, policy.Installer)
+	target, available := resolveUpdateTarget(catalogForDevice(catalog, policy), policy.Effective, platform, policy.Installer)
 	if !available {
 		writeErr(w, http.StatusConflict, "update_asset_unavailable")
 		return

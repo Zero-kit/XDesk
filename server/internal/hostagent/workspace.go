@@ -228,6 +228,7 @@ func (a *Agent) moveHandoverDisplays(ps *peerSession, promote bool) bool {
 	// The candidate may still be shutting down. Release its gamepad slots
 	// before the relay can replay held input on the same virtual devices.
 	from.standby.Store(true)
+	a.refreshDisplayPower()
 	a.inputs.transfer(from, ps)
 	from.resetGamepads()
 	return m.transferDisplays(from, ps)

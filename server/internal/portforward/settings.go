@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 type configFile struct {
@@ -23,6 +25,19 @@ type appliedSettings struct {
 
 func WatchSettings(ctx context.Context, path string) *Host {
 	h := NewHost(Policy{})
+	// Subscribe before the first read. The desktop replaces the file by rename.
+	watchedPath := filepath.Clean(path)
+	dir := filepath.Dir(path)
+	var events <-chan fsnotify.Event
+	var failures <-chan error
+	watcher, err := fsnotify.NewWatcher()
+	if err == nil {
+		if watcher.Add(dir) == nil {
+			events, failures = watcher.Events, watcher.Errors
+		} else {
+			watcher.Close()
+		}
+	}
 	var previous configFile
 	var previousError string
 	applied := false
@@ -53,16 +68,43 @@ func WatchSettings(ctx context.Context, path string) *Host {
 	}
 	update()
 	go func() {
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
+		stopWatching := func() {
+			if events != nil {
+				events, failures = nil, nil
+				watcher.Close()
+			}
+		}
+		defer stopWatching()
+		interval := func() time.Duration {
+			// Only slow down when nothing can be forwarded. Keep the original
+			// revocation bound even on filesystems that lose notifications.
+			if events != nil && applied && previousError == "" &&
+				(!previous.RemoteAllowed || !previous.Settings.Enabled) {
+				return 2 * time.Second
+			}
+			return 250 * time.Millisecond
+		}
+		timer := time.NewTimer(interval())
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				h.Apply(Policy{}, false)
 				return
-			case <-ticker.C:
-				update()
+			case event, ok := <-events:
+				if !ok || (event.Name == dir && event.Has(fsnotify.Remove|fsnotify.Rename)) {
+					stopWatching()
+				} else if event.Name != watchedPath {
+					continue
+				}
+			case _, ok := <-failures:
+				if !ok {
+					stopWatching()
+				}
+			case <-timer.C:
 			}
+			update()
+			timer.Reset(interval())
 		}
 	}()
 	return h

@@ -321,12 +321,9 @@ static void xdesk_mac_type_unicode(const uint16_t *chars, int count) {
 import "C"
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"image"
-	"image/png"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -539,11 +536,9 @@ func CaptureCursorImage() (hostinput.CursorImage, bool) {
 			Stride: int(w) * 4,
 			Rect:   image.Rect(0, 0, int(w), int(h)),
 		}
-		var pngBuf bytes.Buffer
-		if err := png.Encode(&pngBuf, img); err != nil {
+		if err := out.EncodePNG(img); err != nil {
 			return hostinput.CursorImage{}, false
 		}
-		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
 	}
 
 	macLastCursorAt = time.Now()

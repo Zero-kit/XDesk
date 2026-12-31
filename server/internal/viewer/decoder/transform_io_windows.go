@@ -24,6 +24,21 @@ const (
 // PollEvent reads one pending async notification without blocking the UI.
 // Zero means the event queue is empty.
 func (d *Transform) PollEvent() (uint32, error) {
+	if c := d.eventCallback; c != nil {
+		kind, err, received := c.next()
+		if !received {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		if err := c.arm(); err != nil {
+			// There is no subscription pending after BeginGetEvent fails.
+			c.stop()
+			d.eventCallback = nil
+		}
+		return kind, nil
+	}
 	const noEvents = uint32(0xc00d3e80)
 	var ev *wincom.Object
 	hr := d.events.Call(3, uint32(1), unsafe.Pointer(&ev)) // IMFMediaEventGenerator::GetEvent(NO_WAIT)
@@ -37,6 +52,10 @@ func (d *Transform) PollEvent() (uint32, error) {
 		return 0, fmt.Errorf("GetEvent returned no event")
 	}
 	defer ev.Release()
+	return mftEventType(ev)
+}
+
+func mftEventType(ev *wincom.Object) (uint32, error) {
 	var kind uint32
 	if err := ev.Invoke("GetType", 33, unsafe.Pointer(&kind)); err != nil {
 		return 0, err

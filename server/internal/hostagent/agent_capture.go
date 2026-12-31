@@ -212,6 +212,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32, displays 
 		displays = ListDisplays()
 	}
 	hz := 0
+	physical := false
 	for _, d := range displays {
 		selected := d.ID == displayID
 		if displayID == 0 {
@@ -221,6 +222,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32, displays 
 		}
 		if selected {
 			hz = d.RefreshRate
+			physical = d.ID != 0 && !d.IsVirtual && !d.Managed && !d.Automatic
 			if displayID == 0 && resolvePrimaryID {
 				displayID = d.ID
 			}
@@ -336,6 +338,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32, displays 
 			}
 			// Do not feed a native AVC encoder into a negotiated AV1 track.
 			if !ctrl.AV1 || runtime.GOOS == "windows" || runtime.GOOS == "linux" || !isRTC {
+				defer a.trackDisplayPower(capCtx, ps, physical)()
 				capture.StartScreenCaptureOnDisplay(withCapturePlatform(capCtx, a, ps), track, audio, displayID, fps, bitrate)
 			}
 			if capCtx.Err() == nil {

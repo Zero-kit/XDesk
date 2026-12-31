@@ -221,10 +221,11 @@
     CGFloat pillX = tabX + (tabW ? tabW + 8 : 0);
     self.hudPill.hidden = self.leftGroup.bounds.size.width - pillX < 96;
     CGFloat maxW = MAX(96.0, self.leftGroup.bounds.size.width - pillX);
-    NSSize fit = [self.hudLabel sizeThatFits:NSMakeSize(MAX(40.0, maxW - 41.0), 16.0)];
-    CGFloat pillW = MIN(maxW, MAX(96.0, ceil(fit.width) + 42.0));
+    CGFloat chromeWidth = 46.0;
+    NSSize fit = [self.hudLabel sizeThatFits:NSMakeSize(maxW - chromeWidth, 16.0)];
+    CGFloat pillW = MIN(maxW, MAX(96.0, ceil(fit.width) + chromeWidth));
     self.hudPill.frame = NSMakeRect(pillX, 7.0, pillW, 26.0);
-    self.hudLabel.frame = NSMakeRect(21.0, 5.0, MAX(40.0, pillW - 41.0), 16.0);
+    self.hudLabel.frame = NSMakeRect(22.0, 5.0, pillW - chromeWidth, 16.0);
     if (self.hudChevron) {
         self.hudChevron.frame = NSMakeRect(pillW - 18.0, 5.0, 12.0, 16.0);
     }
@@ -1371,6 +1372,7 @@ void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio
         gController.statusDot = dot;
 
         NSTextField *hudLabel = makeHudTextField(XDText(@"连接中...", @"Connecting…"), 11.0, [NSColor secondaryLabelColor]);
+        hudLabel.font = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightMedium];
         hudLabel.frame = NSMakeRect(21, 5, 80, 16);
         hudLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [hudPill addSubview:hudLabel];
@@ -1549,10 +1551,11 @@ void xdesk_viewer_show_stream_hint(void) {
     });
 }
 
-void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
+void xdesk_viewer_set_status(const char *status_text, const char *stats_text, const char *summary_text) {
     @autoreleasepool {
         NSString *stStr = status_text ? [NSString stringWithUTF8String:status_text] : nil;
         NSString *hdStr = stats_text ? [NSString stringWithUTF8String:stats_text] : nil;
+        NSString *summary = summary_text ? [NSString stringWithUTF8String:summary_text] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!gController) return;
             if (stStr != nil) {
@@ -1560,7 +1563,7 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
                     gController.statusBanner.hidden = YES;
                 } else {
                     gController.hudLabel.stringValue = @"—";
-                    gController.hudLabel.toolTip = nil;
+                    gController.hudPill.toolTip = XDText(@"点击切换性能监控", @"Toggle performance panel");
                     [gController layoutHudPill];
                     gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0].CGColor;
                     gController.statusLabel.stringValue = stStr;
@@ -1576,8 +1579,9 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
                 if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
                     displayHud = [NSString stringWithFormat:@"%@ · %d×%d", hdStr, gController.videoView.videoWidth, gController.videoView.videoHeight];
                 }
-                gController.hudLabel.stringValue = displayHud;
-                gController.hudPill.toolTip = [displayHud stringByAppendingString:XDText(@"\n点击切换性能监控", @"\nToggle performance panel")];
+                gController.hudLabel.stringValue = summary ?: @"—";
+                NSArray<NSString *> *details = [displayHud componentsSeparatedByString:@" · "];
+                gController.hudPill.toolTip = [[details componentsJoinedByString:@"\n"] stringByAppendingString:XDText(@"\n\n点击切换性能监控", @"\n\nToggle performance panel")];
                 [gController layoutHudPill];
                 gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0].CGColor;
             }

@@ -88,12 +88,13 @@ func (h *Hub) parkQUICSignal(p *peer, err error) bool {
 	}
 	p.stop()
 	log.Printf("[signaling] QUIC signaling interrupted session=%q reason=%s", p.auditSessionID, reason)
-	time.AfterFunc(time.Until(p.resumeUntil), func() { h.unregisterPeer(p) })
+	time.AfterFunc(time.Until(p.resumeUntil), func() { h.unregisterPeer(p, nil) })
 	return true
 }
 
 func (h *Hub) revokeSignalPeer(p *peer) {
 	h.mu.Lock()
+	p.revokedBy = "session_revoked"
 	p.resumeUntil = time.Time{}
 	h.retireQUICSignalLocked(p)
 	p.stop()

@@ -84,6 +84,7 @@ type peer struct {
 	quicHost       *peer
 	resumeUntil    time.Time
 	quicResume     bool
+	revokedBy      string // server-side shutdown reason, protected by Hub.mu
 	writeFailed    atomic.Bool
 	lastHBSig      string
 	conn           *websocket.Conn
@@ -269,12 +270,16 @@ func (h *Hub) DisconnectSession(userID, sessionID string) {
 }
 
 func (h *Hub) DisconnectHost(userID, deviceID string) {
-	h.mu.RLock()
+	h.mu.Lock()
 	var host *peer
 	if room := h.rooms[userID]; room != nil {
 		host = room.hosts[deviceID]
+		// The socket reader can retire the grant before BroadcastDeviceUpdate.
+		if host != nil {
+			host.revokedBy = "device_revoked"
+		}
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 	if host != nil {
 		_ = host.conn.Close()
 	}
@@ -457,9 +462,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		h.registerPeer(p)
 	}
 	parked := false
+	var readErr error
 	defer func() {
 		if !parked {
-			h.unregisterPeer(p)
+			h.unregisterPeer(p, readErr)
 		}
 	}()
 	if quicResume {
@@ -488,12 +494,14 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go h.writeLoop(p)
-	parked = h.parkQUICSignal(p, h.readLoop(p))
+	readErr = h.readLoop(p)
+	parked = h.parkQUICSignal(p, readErr)
 }
 
 func (h *Hub) registerPeer(p *peer) {
 	h.mu.Lock()
 	var old *websocket.Conn
+	var ended endedTools
 	room := h.rooms[p.userID]
 	if room == nil {
 		room = &userRoom{
@@ -506,7 +514,7 @@ func (h *Hub) registerPeer(p *peer) {
 		if previous := room.hosts[p.deviceID]; previous != nil && previous != p {
 			// Retire the old generation before the replacement can receive
 			// any offers. The old socket's read loop may exit much later.
-			h.closePeerRelaysLocked(previous)
+			ended = h.closePeerRelaysLocked(previous)
 			old = previous.conn
 		}
 		key := p.userID + ":" + p.deviceID
@@ -519,10 +527,11 @@ func (h *Hub) registerPeer(p *peer) {
 	h.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
+		ended.log("host", "signal_replaced")
 	}
 }
 
-func (h *Hub) unregisterPeer(p *peer) {
+func (h *Hub) unregisterPeer(p *peer, readErr error) {
 	removedHost := false
 	h.mu.Lock()
 	room := h.rooms[p.userID]
@@ -543,11 +552,17 @@ func (h *Hub) unregisterPeer(p *peer) {
 		}
 	}
 	h.retireQUICSignalLocked(p)
-	h.closePeerRelaysLocked(p)
+	ended := h.closePeerRelaysLocked(p)
+	revocation := p.revokedBy
 	h.mu.Unlock()
 
 	h.removeForwardRoutes(p)
 	p.stop()
+	if revocation != "" {
+		ended.log("server", revocation)
+	} else if len(ended) > 0 {
+		ended.log(p.role, p.signalEndReason(readErr))
+	}
 
 	if p.role == "host" {
 		if removedHost {
@@ -560,6 +575,19 @@ func (h *Hub) unregisterPeer(p *peer) {
 		}
 		h.logControllerDisconnect(p, "远程连接已断开")
 	}
+}
+
+func (p *peer) signalEndReason(err error) string {
+	if !p.expires.IsZero() && !time.Now().Before(p.expires) {
+		return "signal_expired"
+	}
+	if p.writeFailed.Load() {
+		return "signal_write_failed"
+	}
+	if detail := stream.WSFailure(err); detail != "" {
+		return "signal_read_" + strings.ReplaceAll(detail, "=", "_")
+	}
+	return "signal_closed"
 }
 
 func (h *Hub) writeLoop(p *peer) {
@@ -755,9 +783,10 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		valid := sender.role == "host" && target.role == "controller" && room != nil &&
 			room.hosts[sender.deviceID] == sender && room.controllers[target.id] == target && msg.SessionID != "" &&
 			target.auditSessionID == msg.SessionID && target.auditTargetID == sender.deviceID
+		var ended endedTools
 		if valid {
 			target.quicHost = nil
-			h.closePeerRelaysLocked(target)
+			ended = h.closePeerRelaysLocked(target)
 		}
 		if valid && target.candidateOf != nil {
 			// The host has retired this probe. A late hangup from its
@@ -768,6 +797,7 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		if !valid {
 			return
 		}
+		ended.log("host", msg.Type)
 		if msg.Type == "host.disconnect" && msg.Purpose != "transport_cleanup" {
 			if dev, err := h.store.GetDevice(sender.userID, sender.deviceID); err == nil {
 				_ = h.store.AddAuditLog(store.AuditLog{UserID: sender.userID, DeviceID: dev.ID, DeviceName: dev.Name,

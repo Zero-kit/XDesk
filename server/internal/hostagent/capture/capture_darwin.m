@@ -429,6 +429,15 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
         OSStatus rateStatus = applyEncoderBitrate(session, bitrateKbps);
         if (rateStatus != noErr) { [self stop]; return -6; }
 
+        if (!applied444) {
+            OSStatus primaries = VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+            OSStatus matrix = VTSessionSetProperty(session, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+            OSStatus transfer = VTSessionSetProperty(session, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB);
+            if (primaries || matrix || transfer) {
+                NSLog(@"[xdesk-mac] SDR color properties rejected (primaries=%d matrix=%d transfer=%d)",
+                      (int)primaries, (int)matrix, (int)transfer);
+            }
+        }
         VTCompressionSessionPrepareToEncodeFrames(session);
 
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
@@ -436,6 +445,11 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
         cfg.width = (size_t)width;
         cfg.height = (size_t)height;
         cfg.pixelFormat = applied444 ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        if (!applied444) {
+            // Convert the display gamut at capture, before the 420v encoder sees the pixels.
+            cfg.colorSpaceName = kCGColorSpaceSRGB;
+            cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+        }
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
         cfg.showsCursor = NO;
         cfg.queueDepth = 6;
@@ -690,6 +704,13 @@ static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
         self.needsSettleRefresh = YES;
     }
     xdeskFreshFrame(self.handle);
+    // ScreenCaptureKit can label sRGB 420v samples with the matrix's
+    // transfer function. Match the buffer to the requested capture space
+    // so VideoToolbox does not convert the luma a second time.
+    if (CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+        CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
+    }
     self.lastImage = (__bridge id)pixelBuffer;
     [self encodeLatestImage];
     }

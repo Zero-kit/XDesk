@@ -140,6 +140,9 @@ func (g *desktopGPU) open(ctx context.Context, fps, kbps int, id uint32) error {
 		}
 		return g.setupSourceFormat(dxgiRGBA16F)
 	}
+	if err := g.configureSDR(); err != nil {
+		return err
+	}
 	return g.setupSourceFormat(87)
 }
 

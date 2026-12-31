@@ -59,11 +59,13 @@ type Candidate struct {
 
 const amdH264Readback = "ddagrab+hwdownload+h264_amf_vbr"
 
+const readbackPrefix = ",hwdownload,format=bgra," + desktopScale + ",format="
+const readbackNV12 = readbackPrefix + "nv12," + desktopSDR
+
 // WithAMDVideoProcessor keeps the unmodified CPU readback candidate for
 // older FFmpeg builds and drivers. Preserve capture, codec and rate options.
 func WithAMDVideoProcessor(candidates []Candidate) []Candidate {
-	const readback = ",hwdownload,format=bgra,format=nv12"
-	const vpp = ",vpp_amf=format=nv12:color_profile=bt709,format=amf,setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+	const vpp = ",vpp_amf=format=nv12:color_profile=bt709,format=amf," + desktopSDR
 	for _, candidate := range candidates {
 		if !strings.HasSuffix(candidate.Name, "+hwdownload+h264_amf_vbr") || candidate.AV1 || candidate.HEVC {
 			continue
@@ -72,7 +74,7 @@ func WithAMDVideoProcessor(candidates []Candidate) []Candidate {
 		if i < 0 || i+1 >= len(candidate.Args) {
 			break
 		}
-		grab, ok := strings.CutSuffix(candidate.Args[i+1], readback)
+		grab, ok := strings.CutSuffix(candidate.Args[i+1], readbackNV12)
 		if !ok {
 			break
 		}
@@ -250,7 +252,7 @@ func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []Candidate {
 		c.Name = strings.Replace(c.Name, "ddagrab+", "ddagrab+hwdownload+", 1)
 		for i, arg := range c.Args {
 			if arg == "-filter_complex" {
-				c.Args[i+1] = grab + ",hwdownload,format=bgra,format=nv12"
+				c.Args[i+1] = grab + readbackNV12
 				break
 			}
 		}
@@ -260,7 +262,7 @@ func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []Candidate {
 }
 
 func buildChroma444Candidates(gopStr, brStr, bufStr, grab string, preferHEVC bool) []Candidate {
-	dl444 := grab + ",hwdownload,format=bgra,format=yuv444p"
+	dl444 := grab + readbackPrefix + "yuv444p," + desktopSDR
 	var cands []Candidate
 	if preferHEVC {
 		cands = append(cands, Candidate{
@@ -297,7 +299,7 @@ func buildChroma444Candidates(gopStr, brStr, bufStr, grab string, preferHEVC boo
 			Args: []string{
 				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
-				"-filter_complex", grab + ",hwdownload,format=bgra,format=vuyx",
+				"-filter_complex", grab + readbackPrefix + "vuyx," + desktopSDR,
 				"-c:v", "hevc_qsv", "-profile:v", "rext", "-preset", "veryfast", "-async_depth", "1",
 				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
 				"-g", gopStr, "-bf", "0", "-f", "hevc", "pipe:1",
@@ -359,7 +361,7 @@ func WindowsCandidates(fps, bitrateKbps int, preferHEVC, preferAV1, chroma444 bo
 	all = append(all, buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab, false)...)
 	// Stage-2 fallback: download BGRA from D3D11 and convert to NV12 when a
 	// driver rejects direct D3D11 BGRA frames in h264_amf / h264_nvenc.
-	dlFilter := grab + ",hwdownload,format=bgra,format=nv12"
+	dlFilter := grab + readbackNV12
 	if preferHEVC {
 		all = append(all,
 			Candidate{

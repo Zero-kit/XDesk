@@ -260,11 +260,9 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec windows.GUI
 		if err != nil {
 			return err
 		}
-		if g.hdr10 {
-			if err := describeHDR10(out); err != nil {
-				out.Release()
-				return err
-			}
+		if err := describeVideoColor(out, g.hdr10); err != nil {
+			out.Release()
+			return err
 		}
 		e = m.Invoke("SetOutputType", 16, 0, out, 0)
 		out.Release()
@@ -280,10 +278,8 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec windows.GUI
 		return e
 	}
 	defer in.Release()
-	if g.hdr10 {
-		if err := describeHDR10(in); err != nil {
-			return err
-		}
+	if err := describeVideoColor(in, g.hdr10); err != nil {
+		return err
 	}
 	if e = m.Invoke("SetInputType", 15, 0, in, 0); e != nil {
 		return e
@@ -499,6 +495,11 @@ func (g *desktopGPU) encode(ctx context.Context, a *wincom.Object, track SampleW
 				return err
 			}
 			isKey := decoderReady(data, isHEVC)
+			if isKey && !g.hdr10 {
+				// The MFT may accept MFVideoTransFunc_sRGB yet emit BT.709.
+				// The encoded sample is still exclusively owned here.
+				stream.MarkDesktopSRGB(data, isHEVC)
+			}
 			if first {
 				if !isKey {
 					return fmt.Errorf("first sample lacks Annex B codec headers or keyframe")

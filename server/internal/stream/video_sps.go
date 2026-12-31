@@ -10,7 +10,7 @@ const (
 func HDR10SPS(frame []byte) bool {
 	var rbsp [4096]byte
 	r := spsReader{data: spsRBSP(frame, codecHEVC, rbsp[:])}
-	return r.main10PQ()
+	return r.hevcVUI(2, 2) && r.videoColor(9, 16, 9)
 }
 
 // Chroma444SPS checks the encoded chroma_format_idc instead of inferring support from a
@@ -37,7 +37,7 @@ func Chroma444SPS(frame []byte, codec string) bool {
 	return r.ue() == 3 && !r.invalid
 }
 
-func spsRBSP(frame []byte, codec string, dst []byte) []byte {
+func spsPayload(frame []byte, codec string) []byte {
 	for nalu := range AnnexBNALUs(frame) {
 		switch codec {
 		case codecHEVC:
@@ -53,26 +53,38 @@ func spsRBSP(frame []byte, codec string, dst []byte) []byte {
 		default:
 			return nil
 		}
-		n, zeros := 0, 0
-		for _, b := range nalu {
-			if n == len(dst) {
-				return nil
-			}
-			if zeros == 2 && b == 3 {
-				zeros = 0
-				continue
-			}
-			dst[n] = b
-			n++
-			if b == 0 {
-				zeros++
-			} else {
-				zeros = 0
-			}
-		}
-		return dst[:n]
+		return nalu
 	}
 	return nil
+}
+
+func spsRBSP(frame []byte, codec string, dst []byte) []byte {
+	return unescapeSPS(spsPayload(frame, codec), dst, nil)
+}
+
+// Optionally keep the original byte offsets for in-place VUI edits.
+func unescapeSPS(payload, dst []byte, offsets []uint16) []byte {
+	n, zeros := 0, 0
+	for i, b := range payload {
+		if n == len(dst) {
+			return nil
+		}
+		if zeros == 2 && b == 3 {
+			zeros = 0
+			continue
+		}
+		if offsets != nil {
+			offsets[n] = uint16(i)
+		}
+		dst[n] = b
+		n++
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+	}
+	return dst[:n]
 }
 
 type spsReader struct {
@@ -107,8 +119,7 @@ func (r *spsReader) ue() int {
 	return 0
 }
 
-// Rec. H.265 sections 7.3.2.2.1, 7.3.3 and E.2.1. Restrict this
-// hardware path to 4:2:0 Main10 with explicit limited-range PQ metadata.
+// Rec. H.265 sections 7.3.2.2.1, 7.3.3 and E.2.1.
 func (r *spsReader) hevcProfile() (int, int, bool) {
 	r.bits(4)
 	layers := r.bits(3)
@@ -133,9 +144,9 @@ func (r *spsReader) hevcProfile() (int, int, bool) {
 	return profile, layers, !r.invalid
 }
 
-func (r *spsReader) main10PQ() bool {
+func (r *spsReader) hevcVUI(wantProfile, depthMinus8 int) bool {
 	profile, layers, ok := r.hevcProfile()
-	if !ok || profile != 2 {
+	if !ok || profile != wantProfile {
 		return false
 	}
 	r.ue() // SPS id
@@ -147,7 +158,7 @@ func (r *spsReader) main10PQ() bool {
 			r.ue()
 		}
 	}
-	if r.ue() != 2 || r.ue() != 2 {
+	if r.ue() != depthMinus8 || r.ue() != depthMinus8 {
 		return false
 	}
 	pocBits := 4 + r.ue()
@@ -212,9 +223,11 @@ func (r *spsReader) main10PQ() bool {
 		r.bits(n * (pocBits + 1))
 	}
 	r.bits(2)
-	if r.bits(1) == 0 {
-		return false
-	} // vui_parameters_present_flag
+	return r.bits(1) != 0 && !r.invalid // vui_parameters_present_flag
+}
+
+// AVC and HEVC share the same VUI prefix through matrix_coefficients.
+func (r *spsReader) videoColor(primaries, transfer, matrix int) bool {
 	if r.bits(1) != 0 && r.bits(8) == 255 {
 		r.bits(32)
 	}
@@ -225,5 +238,5 @@ func (r *spsReader) main10PQ() bool {
 		return false
 	} // video_signal_type_present_flag
 	r.bits(3)
-	return r.bits(1) == 0 && r.bits(1) == 1 && r.bits(8) == 9 && r.bits(8) == 16 && r.bits(8) == 9 && !r.invalid
+	return r.bits(1) == 0 && r.bits(1) == 1 && r.bits(8) == primaries && r.bits(8) == transfer && r.bits(8) == matrix && !r.invalid
 }

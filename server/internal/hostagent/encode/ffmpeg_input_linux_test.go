@@ -28,7 +28,7 @@ func TestLinuxCLIChromaAndRate(t *testing.T) {
 		switch c.Name {
 		case "x11grab+libx264_444", "x11grab+h264_nvenc_444":
 			found++
-			if !slices.Contains(args, IdleFilterFor(120, "yuv444p")) {
+			if !slices.Contains(args, desktopIdleFilter(120, "yuv444p")) {
 				t.Fatal(args)
 			}
 		}

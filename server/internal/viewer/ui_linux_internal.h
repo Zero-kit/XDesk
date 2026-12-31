@@ -63,6 +63,7 @@ typedef struct {
     int frame_ready;
     uint64_t frame_owner;
     int frame_is_nv12;
+    SDL_YUV_CONVERSION_MODE frame_yuv_mode;
     int frame_w;
     int frame_h;
     uint8_t *plane_y;
@@ -99,5 +100,8 @@ typedef struct {
 
 extern LinuxViewerState g_state;
 void xdesk_linux_wake(void);
+int xdesk_linux_full709(const struct AVFrame *frame);
+// Caller holds g_state.mu and supplies a readable NV12 or planar 4:2:0 frame.
+int xdesk_linux_store_full709(const struct AVFrame *frame);
 void *xdesk_linux_decode_worker(void *arg);
 uint16_t xdesk_linux_scancode_to_vk(SDL_Scancode sc);

@@ -86,6 +86,47 @@ static const uint8_t *frame_row(const AVFrame *f, int index, int row) {
     return f->data[index] + (ptrdiff_t)row * f->linesize[index];
 }
 
+static int uses_bt601(const AVFrame *f) {
+    return f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M;
+}
+
+static int uses_full_range(const AVFrame *f) {
+    return f->color_range == AVCOL_RANGE_JPEG ||
+           f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_YUVJ444P;
+}
+
+int xdesk_linux_full709(const AVFrame *f) {
+    return uses_full_range(f) && !uses_bt601(f);
+}
+
+static SDL_YUV_CONVERSION_MODE sdl_yuv_mode(const AVFrame *f) {
+    if (uses_full_range(f)) return SDL_YUV_CONVERSION_JPEG;
+    return uses_bt601(f) ? SDL_YUV_CONVERSION_BT601 : SDL_YUV_CONVERSION_BT709;
+}
+
+// SDL2's JPEG mode is full-range BT.601 only. Use the existing conversion
+// tables for full-range BT.709 when EGL cannot import the surface directly.
+int xdesk_linux_store_full709(const AVFrame *f) {
+    int w = f->width, h = f->height, nv12 = f->format == AV_PIX_FMT_NV12;
+    if (!ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * h * 4)) return 0;
+    pthread_once(&g_yuv444_lut_once, init_yuv444_luts);
+    const YuvTable *lut = &yuv444[0][1];
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *py = frame_row(f, 0, y);
+        const uint8_t *pu = frame_row(f, 1, y / 2);
+        const uint8_t *pv = nv12 ? pu + 1 : frame_row(f, 2, y / 2);
+        uint8_t *dst = g_state.plane_y + (size_t)y * w * 4;
+        for (int x = 0; x < w; ++x) {
+            int i = (x / 2) * (nv12 ? 2 : 1);
+            YUV444_PIXEL_TO_RGBA(dst + (size_t)x * 4, py[x], pu[i], pv[i]);
+        }
+    }
+    g_state.stride_y = w * 4;
+    g_state.stride_u = g_state.stride_v = 0;
+    g_state.frame_is_nv12 = 2;
+    return 1;
+}
+
 static int publish_avframe(AVFrame *f, uint64_t owner) {
     if (owner != atomic_load(&g_state.q_owner)) return 0;
     if (!f || f->width <= 0 || f->height <= 0) return AVERROR_INVALIDDATA;
@@ -117,12 +158,12 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
         av_frame_free(&g_state.mapped_nv12);
         g_state.frame_ready = 0;
     }
-    if (is_yuv444) {
+    int bt601 = uses_bt601(f), full_range = uses_full_range(f);
+    if (is_yuv444 || (full_range && !bt601)) {
         // Convert full-chroma YUV444P directly to RGBA32 (mode=2) so SDL2 renders crisp 4:4:4 text.
-        int allocated = ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h * 4);
-        if (allocated) {
-            int bt601 = f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M;
-            int full_range = (f->format == AV_PIX_FMT_YUVJ444P || f->color_range == AVCOL_RANGE_JPEG);
+        int allocated = is_yuv444 ? ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * h * 4)
+                                  : xdesk_linux_store_full709(f);
+        if (allocated && is_yuv444) {
             // ABGR is R,G,B,A in little-endian bytes, which SDL_RGBA32 expects.
             if (!yuv || !yuv->h444_to_abgr ||
                 yuv->h444_to_abgr(f->data[0], f->linesize[0], f->data[1], f->linesize[1],
@@ -139,6 +180,8 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
             g_state.stride_u = 0;
             g_state.stride_v = 0;
             g_state.frame_is_nv12 = 2;
+        }
+        if (allocated) {
             g_state.frame_w = w;
             g_state.frame_h = h;
             g_state.video_w = w;
@@ -175,6 +218,7 @@ static int publish_avframe(AVFrame *f, uint64_t owner) {
             g_state.stride_v = ch_w;
         }
         g_state.frame_is_nv12 = is_nv12;
+        g_state.frame_yuv_mode = sdl_yuv_mode(f);
         g_state.frame_w = w;
         g_state.frame_h = h;
         g_state.video_w = w;
@@ -277,6 +321,7 @@ static int publish_mapped_nv12(AVFrame *mapped, uint64_t owner) {
     g_state.video_w = g_state.frame_w = w;
     g_state.video_h = g_state.frame_h = h;
     g_state.frame_is_nv12 = 1;
+    g_state.frame_yuv_mode = sdl_yuv_mode(held);
     g_state.frame_ready = 1;
     pthread_mutex_unlock(&g_state.mu);
     xdesk_linux_wake();
@@ -296,15 +341,23 @@ static int drain_decoded_frames(AVCodecContext *ctx, AVFrame *frame, AVFrame *sw
                 published = publish_mapped_nv12(sw_frame, owner);
                 av_frame_unref(sw_frame);
             }
-            if (!published && direct && !strcmp(direct, "1") && frame->format == AV_PIX_FMT_VAAPI) {
+            if (!published && direct && !strcmp(direct, "1") &&
+                frame->format == AV_PIX_FMT_VAAPI && !xdesk_linux_full709(frame)) {
                 sw_frame->format = AV_PIX_FMT_NV12;
-                if (av_hwframe_map(sw_frame, frame, AV_HWFRAME_MAP_READ | AV_HWFRAME_MAP_DIRECT) == 0)
+                if (av_hwframe_map(sw_frame, frame, AV_HWFRAME_MAP_READ | AV_HWFRAME_MAP_DIRECT) == 0) {
+                    sw_frame->colorspace = frame->colorspace;
+                    sw_frame->color_range = frame->color_range;
                     published = publish_mapped_nv12(sw_frame, owner);
+                }
             }
             if (!published) {
                 av_frame_unref(sw_frame);
                 rc = av_hwframe_transfer_data(sw_frame, frame, 0);
-                if (rc == 0) rc = publish_avframe(sw_frame, owner);
+                if (rc == 0) {
+                    sw_frame->colorspace = frame->colorspace;
+                    sw_frame->color_range = frame->color_range;
+                    rc = publish_avframe(sw_frame, owner);
+                }
             }
         } else {
             rc = publish_avframe(frame, owner);

@@ -134,10 +134,11 @@ float2 mapUV(float2 uv) {
 float4 yuvToRGBA(float y, float2 cbcr) {
     bool fullRange = (colorMode >= 1.5);
     bool bt601 = (colorMode > 0.5 && colorMode < 1.5) || (colorMode >= 2.5);
-    float yf = fullRange ? y : 1.164383 * max(y - 0.062745, 0.0);
-    float2 uvScaleC = fullRange ? float2(1.0, 1.0) : float2(1.138393, 1.138393);
-    float cb = cbcr.x * uvScaleC.x;
-    float cr = cbcr.y * uvScaleC.y;
+    float yf = fullRange ? y : (y * 255.0 - 16.0) / 219.0;
+    // Both NV12 and AYUV use code 128 for neutral chroma.
+    float2 c = (cbcr * 255.0 - 128.0) / (fullRange ? 255.0 : 224.0);
+    float cb = c.x;
+    float cr = c.y;
     float r, g, b;
     if (bt601) {
         r = yf + 1.402000 * cr;
@@ -171,7 +172,7 @@ float sharpLuma(float2 uv, float center, bool packed) {
 float4 PSMain(VSOut i) : SV_Target {
     float2 uv = mapUV(i.uv);
     float y = sharpLuma(uv, texY.Sample(samp, uv), false);
-    float2 cbcr = texUV.Sample(samp, uv) - float2(0.5, 0.5);
+    float2 cbcr = texUV.Sample(samp, uv);
     return yuvToRGBA(y, cbcr);
 }
 
@@ -193,7 +194,7 @@ float4 PSMainAYUV(VSOut i) : SV_Target {
     float2 uv = mapUV(i.uv);
     // DXGI_FORMAT_AYUV viewed as R8G8B8A8_UNORM stores (V, U, Y, A) in (r, g, b, a).
     float4 s = texAYUV.Sample(samp, uv);
-    return yuvToRGBA(sharpLuma(uv, s.b, true), float2(s.g - 0.5, s.r - 0.5));
+    return yuvToRGBA(sharpLuma(uv, s.b, true), float2(s.g, s.r));
 }
 `
 

@@ -408,7 +408,7 @@ XDESK_MEDIA_API XDeskEncContext *xdesk_enc_open(const XDeskEncConfig *cfg) {
             avctx->color_range     = AVCOL_RANGE_MPEG;
         } else {
             avctx->color_primaries = AVCOL_PRI_BT709;
-            avctx->color_trc       = AVCOL_TRC_BT709;
+            avctx->color_trc       = AVCOL_TRC_IEC61966_2_1;
             avctx->colorspace      = AVCOL_SPC_BT709;
             avctx->color_range     = AVCOL_RANGE_MPEG;
         }
@@ -507,6 +507,11 @@ XDESK_MEDIA_API int xdesk_enc_get_caps(const XDeskEncContext *ctx, XDeskEncCaps 
 
 static int submit_frame(XDeskEncContext *ctx, int64_t pts, XDeskEncodedPacket *out_pkt) {
     ctx->frame->pts = pts;
+    // A fresh hardware frame may not inherit the encoder's color description.
+    ctx->frame->color_primaries = ctx->avctx->color_primaries;
+    ctx->frame->color_trc = ctx->avctx->color_trc;
+    ctx->frame->colorspace = ctx->avctx->colorspace;
+    ctx->frame->color_range = ctx->avctx->color_range;
     mark_frame_keyframe(ctx->frame, atomic_take_flag(&ctx->force_keyframe) != 0);
     int ret = avcodec_send_frame(ctx->avctx, ctx->frame);
     if (ret < 0) {

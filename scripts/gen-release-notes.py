@@ -35,7 +35,7 @@ def find_prev_tag(tag: str) -> str:
     # compare against the last stable tag, previews against the last build.
     tags = git("tag", "--list", "v*").splitlines()
     earlier = [(version, name) for name in tags if (version := semver(name))
-               and version < current and (not current[3] or version[3])]
+               and version < current and (current.prerelease is not None or version.prerelease is None)]
     return max(earlier)[1] if earlier else ""
 
 
@@ -52,6 +52,43 @@ def public_commit_body(body: str) -> str:
         r"^(?:Verified-From|Release-Hotfix)[ \t]*:[^\n]*(?:\n[ \t]+[^\n]*)*\n?",
         "", body, flags=re.IGNORECASE | re.MULTILINE,
     ).strip()
+
+
+def download_section(tag: str, repo: str) -> str:
+    version = tag.removeprefix("v")
+    desktop = f"XDesk_{version}"
+    base = f"https://github.com/{repo}/releases/download/{tag}"
+
+    def link(label: str, name: str) -> str:
+        return f"[{label}]({base}/{name})"
+
+    windows = " · ".join([
+        link("安装程序 (.exe)", f"{desktop}_x64-setup.exe"),
+        link("企业部署 (.msi)", f"{desktop}_x64_en-US.msi"),
+    ])
+    linux = " · ".join([
+        link("Debian / Ubuntu (.deb)", f"{desktop}_amd64.deb"),
+        link("Fedora / RHEL (.rpm)", f"XDesk-{version}-1.x86_64.rpm"),
+        link("AppImage", f"{desktop}_amd64.AppImage"),
+    ])
+    servers = " · ".join([
+        link("Windows x64", "xdesk-server-windows-amd64.exe"),
+        link("macOS Apple 芯片", "xdesk-server-darwin-arm64"),
+        link("Linux x64", "xdesk-server-linux-amd64"),
+        link("Linux ARM64", "xdesk-server-linux-arm64"),
+    ])
+    return "\n".join([
+        "### 客户端下载",
+        "",
+        f"- **Windows x64** · {windows}",
+        f"- **macOS（Apple 芯片）** · {link('磁盘映像 (.dmg)', f'{desktop}_aarch64.dmg')}",
+        f"- **Linux x64** · {linux}",
+        f"- **Android** · {link('安装包 (.apk)', f'XDesk-android-{tag}.apk')}",
+        "",
+        "### 服务端下载",
+        "",
+        servers,
+    ])
 
 
 def build_notes(tag: str, repo: str) -> str:
@@ -87,7 +124,7 @@ def build_notes(tag: str, repo: str) -> str:
         lines.append(f"> {summary}")
         lines.append("")
 
-    lines.append("### 更新内容")
+    lines.extend([download_section(tag, repo), "", "### 更新内容"])
     if tag_body:
         lines.append(tag_body)
         other_commits = [(sha, subj) for sha, subj in commits if sha != tag_sha]
@@ -136,13 +173,6 @@ def build_notes(tag: str, repo: str) -> str:
             "```",
             "",
             "也可以先停止容器，再备份完整数据目录或命名卷。更多部署说明见 [部署指南](https://github.com/" + repo + "/blob/" + tag + "/docs/deployment.md#升级与数据备份)。",
-            "",
-            "### 客户端下载",
-            "- **Windows**: `*-setup.exe` / `*.msi`",
-            "- **macOS (Apple Silicon)**: `*.dmg`",
-            "- **Linux**: `*.deb` / `*.rpm` / `*.AppImage`",
-            "- **Android**: `XDesk-android-*.apk`",
-            "- **服务端二进制**: `xdesk-server-*`（校验文件见 `SHA256SUMS.txt`）",
             "",
         ]
     )

@@ -1,24 +1,22 @@
 """Shared version and asset rules for publishing XDesk releases."""
 
+from __future__ import annotations
+
 import re
 
+from semver import Version
 
-NUMBER = r"(?:0|[1-9][0-9]*)"
-PRERELEASE_ID = rf"(?:{NUMBER}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
-TAG = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-({PRERELEASE_ID}(?:\.{PRERELEASE_ID})*))?")
-ANDROID_MARKER = re.compile(r"XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt")
+ANDROID_MARKER = re.compile(r"(?:90-)?XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt")
+SORTED_PREFIXES = ("01-", "02-", "03-", "04-", "10-", "90-", "91-")
 
 
-def semver(tag):
-    match = TAG.fullmatch(tag)
-    if match is None:
+def semver(tag: str) -> Version | None:
+    if not tag.startswith("v") or "+" in tag or tag != tag.strip():
         return None
-    major, minor, patch, pre = match.groups()
-    identifiers = tuple(
-        (False, int(part)) if part.isascii() and part.isdigit() else (True, part)
-        for part in pre.split(".")
-    ) if pre else ()
-    return int(major), int(minor), int(patch), pre is None, identifiers
+    try:
+        return Version.parse(tag[1:])
+    except ValueError:
+        return None
 
 
 def check_published_baseline(pages, tag, build_code):
@@ -41,8 +39,8 @@ def check_published_baseline(pages, tag, build_code):
                         f"Android build code {build_code} must exceed published build "
                         f"{previous_code} ({published_tag})"
                     )
-    latest_stable = max(((version, name) for version, name in history if version[3]), default=None)
-    if not candidate[3] and latest_stable and candidate <= latest_stable[0]:
+    latest_stable = max(((version, name) for version, name in history if version.prerelease is None), default=None)
+    if candidate.prerelease is not None and latest_stable and candidate <= latest_stable[0]:
         raise ValueError(f"Preview {tag} must be newer than published stable release {latest_stable[1]}")
     return history
 
@@ -71,7 +69,7 @@ def check_release(release, tag, draft):
     if release["isDraft"] != draft:
         state = "a draft" if draft else "public"
         raise ValueError(f"Release {tag} must be {state}")
-    if release["isPrerelease"] != (not version[3]):
+    if release["isPrerelease"] != (version.prerelease is not None):
         raise ValueError(f"Prerelease flag does not match {tag}")
 
     names = {
@@ -84,12 +82,21 @@ def check_release(release, tag, draft):
         "SHA256SUMS-windows.txt", "SHA256SUMS-macos.txt", "SHA256SUMS-linux.txt",
         f"XDesk-android-{tag}.apk",
     }
-    # Historical releases may predate signing. Every new draft must include
-    # a nonempty detached signature for each self-update package.
-    if draft:
-        suffixes = ("-setup.exe", ".msi", ".dmg", ".deb", ".appimage", ".rpm", ".apk")
-        required.update(f"{name}.ed25519" for name in names if name.lower().endswith(suffixes))
-    missing = sorted(required - names)
+    def published_name(name):
+        prefix = "90-" if name.startswith("SHA256SUMS") else "10-" if name.startswith("xdesk-server-") else "04-"
+        return name in names or prefix + name in names
+
+    missing = sorted(name for name in required if not published_name(name))
+    # Historical releases may predate signing. Sorted installers are always
+    # signed, including when validating an already public Release.
+    suffixes = ("-setup.exe", ".msi", ".dmg", ".deb", ".appimage", ".rpm", ".apk")
+    for name in sorted(names):
+        if not name.lower().endswith(suffixes):
+            continue
+        sorted_installer = name.startswith(SORTED_PREFIXES[:4])
+        sidecar = ("91-" if sorted_installer else "") + name + ".ed25519"
+        if (draft or sorted_installer) and sidecar not in names:
+            missing.append(sidecar)
     missing.extend(f"*{suffix}" for suffix in ("-setup.exe", ".msi", ".dmg", ".deb", ".AppImage")
                    if not any(name.endswith(suffix) for name in names))
     if not any(ANDROID_MARKER.fullmatch(name) for name in names):
@@ -104,7 +111,11 @@ def android_build_code(assets, tag):
 
 def android_build_marker(assets, tag):
     uploaded = [asset for asset in assets if asset["state"] == "uploaded" and asset["size"] > 0]
-    apk = next((asset for asset in uploaded if asset["name"] == f"XDesk-android-{tag}.apk"), {})
+    legacy = f"XDesk-android-{tag}.apk"
+    apks = [asset for asset in uploaded if asset["name"] in (legacy, "04-" + legacy)]
+    if len(apks) != 1:
+        raise ValueError(f"Release {tag} must provide exactly one Android APK")
+    apk = apks[0]
     matches = [(int(match[1]), asset["name"]) for asset in uploaded
                if (match := ANDROID_MARKER.fullmatch(asset["name"]))
                and apk.get("digest") == f"sha256:{match[2]}"]

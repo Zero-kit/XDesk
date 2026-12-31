@@ -67,20 +67,24 @@ if [[ -n "$BASELINE" && ( ! -r "$BASELINE" || "$HAS_VMAF" != 1 ) ]]; then
   exit 2
 fi
 
+# Decode both inputs once. Keep FFmpeg's SSIM All and PSNR average
+# filters so existing baselines keep their original channel weighting.
 VMAF_SCORE=""
+filters="[0:v][1:v]ssim;[0:v][1:v]psnr"
 if (( HAS_VMAF == 1 )); then
   VMAF_JSON="$(mktemp)"
   trap 'rm -f "$VMAF_JSON"' EXIT
-  ffmpeg -hide_banner -loglevel error -i "$DIST" -i "$REF" \
-    -lavfi "[0:v][1:v]libvmaf=log_fmt=json:log_path=${VMAF_JSON}:n_threads=4" \
-    -f null -
-  VMAF_SCORE="$(python3 -c 'import json,sys; print("%.3f" % json.load(open(sys.argv[1]))["pooled_metrics"]["vmaf"]["mean"])' "$VMAF_JSON")"
+  filters="[0:v]split=3[d1][d2][d3];[1:v]split=3[r1][r2][r3];"
+  filters+="[d1][r1]ssim;[d2][r2]psnr;[d3][r3]libvmaf=log_fmt=json:log_path=${VMAF_JSON}:n_threads=4"
 fi
 
 if ! SSIM_PSNR_OUT="$(ffmpeg -hide_banner -nostats -i "$DIST" -i "$REF" \
-  -lavfi "[0:v][1:v]ssim;[0:v][1:v]psnr" -f null - 2>&1)"; then
+  -lavfi "$filters" -f null - 2>&1)"; then
   printf '%s\n' "$SSIM_PSNR_OUT" >&2
   exit 1
+fi
+if (( HAS_VMAF == 1 )); then
+  VMAF_SCORE="$(python3 -c 'import json,sys; print("%.3f" % json.load(open(sys.argv[1]))["pooled_metrics"]["vmaf"]["mean"])' "$VMAF_JSON")"
 fi
 
 SSIM_ALL="$(printf '%s\n' "$SSIM_PSNR_OUT" | sed -n 's/.*All:\([0-9.]*\).*/\1/p' | tail -n 1)"

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import json
 from pathlib import Path
 import runpy
 import unittest
@@ -15,6 +16,21 @@ REPO = "Zero-kit/XDesk"
 
 
 class ReleasePolicyTests(unittest.TestCase):
+    def test_generated_files_use_the_selected_ref(self):
+        def show(command, spec):
+            self.assertEqual(command, "show")
+            self.assertTrue(spec.startswith("preview:"))
+            path = spec.split(":", 1)[1]
+            data = Path(path).read_text(encoding="utf-8")
+            if path == "client/src-tauri/tauri.conf.json":
+                return data.replace("XDesk", "PreviewFixture")
+            return data
+
+        release = json.loads(Path(policy.RELEASE_CONFIG).read_text(encoding="utf-8"))
+        with patch.object(policy, "git", side_effect=show):
+            files = policy.generated_from("preview", release)
+        self.assertIn("PreviewFixture", files["client/src-tauri/tauri.conf.json"])
+
     def test_prepare_requires_a_main_ci_run_but_can_build_while_it_runs(self):
         completed = {"status": "completed", "conclusion": "success", "html_url": "https://example.com/ci"}
         with patch.object(policy, "git", return_value="tagged-commit\n"):

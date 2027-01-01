@@ -98,6 +98,11 @@ XDESK_TEST_X11_DISPLAY=:72 XDESK_TEST_NO_SHM=1 go test ./internal/hostagent/capt
 
 需要对照丢包、冻结和重连时，见[串流恢复对照测试](stream-recovery.md)。
 
+## Windows 原生 Viewer 呈现调度
+
+- 支持等待的 DXGI 交换链默认将最大在途帧数设为 1。等待期间继续向 MFT 送帧，只合并已解码的画面。解码输出新画面时也会检查异步等待是否已完成，避免连续收帧时推迟提交。没有新画面时，渲染循环仍可收到等待结果并提交最后一帧。等待失败或超时（80 ms）时允许本帧即时提交，下一帧重试。连续两次失败后，改用 3 帧队列，先即时提交。持续无信号时，每 1/60 秒至多提交一次，期间继续解码。每次有画面待提交时，以零超时检查原句柄，收到信号即恢复等待调度和 12 帧队列。交换链不支持等待时直接使用即时提交。诊断构建可用 `XDESK_WIN_PACING=0` 对照即时提交，普通和 dev 发布包忽略该变量。
+- 在 Windows 图形会话的 `server` 目录设置 `XDESK_TEST_WINDOWS_VISUAL=1`，运行 `go test -tags=xdesk_diagnostics -count=1 -v ./internal/viewer -run '^TestWinSystemMemoryNV12Presentation$'`。核对两组均实际执行、缩放成功、突发结束后最后一帧已提交。跳过等待模式时不能据此判定通过。
+
 ## Web 和桌面 WebView 的帧率口径
 
 | 面板读数 | 计数位置 |

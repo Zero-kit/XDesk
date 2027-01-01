@@ -267,11 +267,21 @@ func (r *winRenderer) initD3D11() error {
 		Scaling:     0, // DXGI_SCALING_STRETCH
 		SwapEffect:  4, // DXGI_SWAP_EFFECT_FLIP_DISCARD
 		AlphaMode:   3, // DXGI_ALPHA_MODE_IGNORE
+		Flags:       pacingFlags(),
 	}
-	r.swapChain, err = factory.GetObject("CreateSwapChainForHwnd", 15, r.dev, r.hwnd, unsafe.Pointer(&desc), 0, 0)
+	create := func() (*wincom.Object, error) {
+		return factory.GetObject("CreateSwapChainForHwnd", 15, r.dev, r.hwnd, unsafe.Pointer(&desc), 0, 0)
+	}
+	r.swapChain, err = create()
+	if err != nil && desc.Flags != 0 {
+		desc.Flags = 0
+		r.swapChain, err = create()
+	}
 	if err != nil {
 		return err
 	}
+	r.pacer.init(r.swapChain, desc.Flags)
+	r.queue.SetWindowsPacing(r.pacer.handle != 0)
 	r.swapW, r.swapH = w, h
 
 	if err := r.createRTV(); err != nil {
@@ -412,7 +422,7 @@ func (r *winRenderer) resizeBackBuffer(w, h uint32, hdr bool) bool {
 	if hdr {
 		format = 24 // DXGI_FORMAT_R10G10B10A2_UNORM
 	}
-	hr := r.swapChain.Call(13, uint32(2), w, h, format, uint32(0))
+	hr := r.swapChain.Call(13, uint32(2), w, h, format, r.pacer.flags)
 	if r.deviceLost(hr) {
 		return false
 	}
@@ -516,6 +526,9 @@ func (r *winRenderer) clearBlack() {
 	if r.rtv == nil || r.swapChain == nil {
 		return
 	}
+	if r.pacer.handle != 0 {
+		return
+	} // reserve the initial credit for the first decoded frame
 	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
 	r.dc.Call(50, r.rtv, unsafe.Pointer(&bg[0]))
 	r.deviceLost(r.swapChain.Call(8, 0, 0))
@@ -559,13 +572,18 @@ func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
 
 func (r *winRenderer) drawNV12() bool {
 	if !r.drawCurrentVideo() {
+		r.pacer.credit = r.pacer.paced()
 		return false
 	}
-	hr := r.swapChain.Call(8, 0, 0)
+	interval := 0
+	if r.pacer.paced() {
+		interval = 1
+	}
+	hr := r.swapChain.Call(8, interval, 0)
 	if !r.deviceLost(hr) && int32(hr) < 0 && r.swapPQ {
 		r.mftOutputFailed = true
 	}
-	return int32(hr) >= 0
+	return int32(hr) >= 0 && hr != 0x087a0001 // DXGI_STATUS_OCCLUDED
 }
 
 func (r *winRenderer) drawCurrentVideo() bool {
@@ -787,6 +805,7 @@ func (r *winRenderer) releaseAll() {
 		r.rtv.Release()
 		r.rtv = nil
 	}
+	r.pacer.close()
 	if r.swapChain != nil {
 		r.swapChain.Release()
 		r.swapChain = nil

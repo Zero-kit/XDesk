@@ -19,8 +19,9 @@ import (
 
 type winRenderer struct {
 	winHDRRenderer
-	hwnd uintptr
-	sess *Session
+	pacer winPacer
+	hwnd  uintptr
+	sess  *Session
 
 	queue    decoder.Queue[*attempt]
 	stopCh   chan struct{}
@@ -110,7 +111,7 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 	r := &winRenderer{
 		hwnd:        hwnd,
 		sess:        sess,
-		queue:       decoder.New[*attempt](3),
+		queue:       decoder.NewWindows[*attempt](),
 		stopCh:      make(chan struct{}),
 		resizeWake:  make(chan struct{}, 1),
 		screenshots: make(chan chan winScreenshot, 1),
@@ -227,9 +228,23 @@ func (r *winRenderer) run() {
 			r.drainAsyncEvents()
 		case <-eventWake:
 			r.drainAsyncEvents()
+		case <-r.pacer.fallbackWake:
+			r.pacer.fallbackWake = nil
+			if r.pacer.pending && r.readyToPresent() {
+				r.flushPresentation()
+				if r.mftOutputFailed {
+					r.recoverDecoder(r.mftCodec)
+				}
+			}
+		case ok := <-r.pacer.wake:
+			r.finishFrameWait(ok)
+			r.flushPresentation()
+			if r.mftOutputFailed {
+				r.recoverDecoder(r.mftCodec)
+			}
 		case <-r.resizeWake:
-			if r.applyPendingResize() && r.presentedCount > 0 && !r.mftOutputFailed {
-				r.drawNV12()
+			if r.applyPendingResize() && r.presentedCount > 0 && !r.mftOutputFailed && !r.pacer.pending {
+				r.presentDecoded("", 0, 0)
 			}
 			if r.mftOutputFailed {
 				r.recoverDecoder(r.mftCodec)
@@ -330,7 +345,7 @@ func (r *winRenderer) handleFrame(f decoder.Frame[*attempt]) {
 		return
 	}
 
-	if r.presentedCount == 0 {
+	if r.presentedCount == 0 && !r.pacer.pending {
 		r.fedWithoutPresent++
 		if r.fedWithoutPresent >= 15 {
 			r.recoverDecoder(f.Codec)
@@ -619,6 +634,7 @@ func (r *winRenderer) drainMFTOnce() bool {
 		case decoder.NoOutput:
 			return false
 		case decoder.StreamChanged:
+			r.pacer.pending = false
 			// One async notification can cover a format change and the sample.
 			r.updateOutputDimensions()
 		}
@@ -631,15 +647,10 @@ func (r *winRenderer) drainMFTOnce() bool {
 // Count both DXVA textures and system-memory output. Otherwise the startup
 // watchdog resets a working software decoder after every 15 input frames.
 func (r *winRenderer) presentDecoded(path string, w, h uint32) {
-	if !r.drawNV12() {
-		return
-	}
-	if r.presentedCount == 0 {
-		log.Printf("[viewer/win] first frame presented via %s (%dx%d)", path, w, h)
-	}
-	r.presentedCount++
-	if r.sess != nil {
-		r.sess.routed().presentedWithHDR10(r.mftOwner, r.mftCodec, r.mftHDR10)
+	p := &r.pacer
+	p.path, p.w, p.h, p.pending = path, w, h, true
+	if r.readyToPresent() {
+		r.flushPresentation()
 	}
 }
 
@@ -809,6 +820,7 @@ func (r *winRenderer) uploadNV12Plane(texture *wincom.Object, src []byte, width,
 }
 
 func (r *winRenderer) releaseMFT() {
+	r.pacer.pending = false
 	r.mft.Close()
 	r.mft = nil
 	r.asyncPollUntil = time.Time{}

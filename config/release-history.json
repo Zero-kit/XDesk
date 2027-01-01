@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.6.4-dev.9",
+    "changes": [
+      "Windows 控制端等待显示刷新时继续解码，合并尚未显示的画面，减少拖动窗口和滚动时的卡顿。",
+      "DXGI 等待连续失败时限制提交频率，信号恢复后自动回到正常调度，无需重新连接。",
+      "补充 H.264 和 HEVC 双机对照与回退恢复记录。协议、权限和数据库结构不变，Android 构建号为 56。"
+    ],
+    "summaryEn": "The Windows viewer continues decoding while waiting for display refresh, presenting the latest decoded frame. After repeated DXGI wait failures it limits submissions and automatically resumes normal pacing when signals return. Includes H.264 and HEVC test results. Protocol, permissions and database schema remain unchanged. Android build 56."
+  },
+  {
     "version": "0.6.4-dev.8",
     "changes": [
       "修正 Windows 和 macOS 被控端的 SDR 色彩转换与编码标记，改善暗部、高光和中灰显示。建议两端同时更新。",
